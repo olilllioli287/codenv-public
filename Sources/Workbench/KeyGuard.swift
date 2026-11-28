@@ -320,7 +320,7 @@ enum KeyGuard {
         pop.target = tg; pop.action = #selector(Toggler.changed)
         a.accessoryView = box
         while true {
-            let r = withExtendedLifetime(tg) { a.runModal() }
+            let r = withExtendedLifetime(tg) { AlertFieldFocus.runModal(a, field: name, initiallyFocused: false) }
             switch r {
             case .alertFirstButtonReturn:
                 let i = pop.indexOfSelectedItem

@@ -426,9 +426,56 @@ details.args > .out { margin-top: 4px; }
 .notice.divider::before, .notice.divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .line-note { font-size: 12.5px; color: var(--faint); }
 .line-note.warn { color: var(--yellow); }
-.turn-foot { font-size: 12px; color: var(--faint); margin-top: 12px !important; font-variant-numeric: tabular-nums; }
+.turn-foot {
+  --turn-foot-btn: 32px;
+  --turn-foot-icon: 15px;
+  --turn-foot-gap: 10px;
+  /* 兩顆按鈕的點擊區剛好相接、不重疊：圖示靠相接的那一側各留 gap/2，另一側留剩下的 */
+  --turn-foot-pad: calc(var(--turn-foot-gap) / 2);
+  --turn-foot-outer: calc(var(--turn-foot-btn) - var(--turn-foot-icon) - var(--turn-foot-pad));
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--faint);
+  margin-top: 12px !important;
+  font-variant-numeric: tabular-nums;
+}
 .turn-foot.err { color: var(--red); }
-.turn-copy { border: 0; background: transparent; color: var(--muted); padding: 3px 5px; margin: 0 4px 0 -5px; border-radius: 6px; cursor: pointer; line-height: 0; vertical-align: middle; }
+.turn-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: var(--turn-foot-btn);
+  height: var(--turn-foot-btn);
+  min-width: var(--turn-foot-btn);
+  min-height: var(--turn-foot-btn);
+  box-sizing: border-box;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 0 0 var(--turn-foot-outer);
+  margin: 0 0 0 calc(-1 * var(--turn-foot-outer));
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 0;
+  vertical-align: middle;
+}
+.turn-foot .quote-toggle {
+  width: var(--turn-foot-btn);
+  height: var(--turn-foot-btn);
+  min-width: var(--turn-foot-btn);
+  min-height: var(--turn-foot-btn);
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  box-sizing: border-box;
+  padding: 0 0 0 var(--turn-foot-pad);
+  margin: 0;
+}
+.turn-foot .quote-toggle:first-child { margin-left: calc(-1 * var(--turn-foot-pad)); }
+.turn-foot-meta { margin-left: calc(var(--turn-foot-gap) - var(--turn-foot-outer)); }
+.turn-foot-meta:first-child { margin-left: 0; }
 .icon-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .icon-btn .ic-done, .icon-btn.done .ic-copy { display: none; }
 .icon-btn.done .ic-done { display: inline; }

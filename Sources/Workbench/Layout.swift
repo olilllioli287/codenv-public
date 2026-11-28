@@ -155,10 +155,16 @@ struct SessionLayout: Codable, Identifiable, Equatable {
     /// 總指揮類型："single"＝整個總指揮是一個專案；"multi"＝底下的子群組各是一個子專案；nil＝依群組結構推斷（有子群組＝multi）
     var commanderKind: String? = nil
     var graphLayout: GraphLayoutSettings? = nil
+    /// 側欄名稱顏色語意鍵（red／orange／yellow／green／cyan／blue／purple／pink）；nil＝預設。未知字串原樣保留。
+    var nameColor: String? = nil
 }
 
-/// 舊存檔沒有總指揮欄位，照 WindowLayout 的慣例用手寫解碼保留相容性
+/// 舊存檔沒有總指揮欄位，照 WindowLayout 的慣例用手寫解碼保留相容性；選「預設」時以 encodeIfPresent 省略 nameColor 鍵
 extension SessionLayout {
+    enum CodingKeys: String, CodingKey {
+        case id, name, windows, current, area, groups, chief, commanderKind, graphLayout, nameColor
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
@@ -169,17 +175,48 @@ extension SessionLayout {
         groups = try c.decodeIfPresent([UUID].self, forKey: .groups)
         chief = try c.decodeIfPresent(UUID.self, forKey: .chief)
         commanderKind = try c.decodeIfPresent(String.self, forKey: .commanderKind)
-        graphLayout = try c.decodeIfPresent(GraphLayoutSettings.self, forKey: .graphLayout)
+        let decodedGraphLayout = try c.decodeIfPresent(GraphLayoutSettings.self, forKey: .graphLayout)
+        graphLayout = (decodedGraphLayout == .legacyDefaults) ? nil : decodedGraphLayout
+        nameColor = try c.decodeIfPresent(String.self, forKey: .nameColor)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(windows, forKey: .windows)
+        try c.encodeIfPresent(current, forKey: .current)
+        try c.encodeIfPresent(area, forKey: .area)
+        try c.encodeIfPresent(groups, forKey: .groups)
+        try c.encodeIfPresent(chief, forKey: .chief)
+        try c.encodeIfPresent(commanderKind, forKey: .commanderKind)
+        try c.encodeIfPresent(graphLayout, forKey: .graphLayout)
+        try c.encodeIfPresent(nameColor, forKey: .nameColor)
     }
 }
 
 /// 各總指揮的關聯圖力導向參數，存在既有 sessions[] state 結構。
 struct GraphLayoutSettings: Codable, Equatable {
-    var commanderToArea: Double = 100
-    var areaToSubarea: Double = 80
-    var areaToChat: Double = 55
-    var repulsion: Double = 1700
+    var commanderToArea: Double = 145
+    var areaToSubarea: Double = 115
+    var areaToChat: Double = 85
+    var repulsion: Double = 2800
     static let defaults = GraphLayoutSettings()
+    static let legacyDefaults = GraphLayoutSettings(commanderToArea: 100, areaToSubarea: 80, areaToChat: 55, repulsion: 1700)
+
+    /// 將異常值（0、負數、NaN、無窮大或極端過大值）鉗制到安全正數區間。
+    func sanitized() -> GraphLayoutSettings {
+        func clamp(_ value: Double, fallback: Double, min lo: Double, max hi: Double) -> Double {
+            guard value.isFinite else { return fallback }
+            return Swift.min(hi, Swift.max(lo, value))
+        }
+        return GraphLayoutSettings(
+            commanderToArea: clamp(commanderToArea, fallback: Self.defaults.commanderToArea, min: 30, max: 400),
+            areaToSubarea: clamp(areaToSubarea, fallback: Self.defaults.areaToSubarea, min: 24, max: 360),
+            areaToChat: clamp(areaToChat, fallback: Self.defaults.areaToChat, min: 24, max: 320),
+            repulsion: clamp(repulsion, fallback: Self.defaults.repulsion, min: 100, max: 12000)
+        )
+    }
 
     static func interpolatedAverage(_ distances: [Double]) -> Double? {
         guard !distances.isEmpty else { return nil }
@@ -213,7 +250,7 @@ extension Store {
     func inArea(_ s: SessionLayout) -> Bool { s.area == areaKey }
     var areaSessions: [SessionLayout] { sessions.filter(inArea) }
 
-    func setGraphLayout(_ value: GraphLayoutSettings, sessionID: UUID) {
+    func setGraphLayout(_ value: GraphLayoutSettings?, sessionID: UUID) {
         guard let i = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         sessions[i].graphLayout = value
         scheduleSave()

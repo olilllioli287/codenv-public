@@ -57,11 +57,22 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     enum Mode: Int, CaseIterable {
         case below = 1, swap, popup, noAI
         var title: String { [L("上下分"), L("F10 換畫面"), L("F10 開視窗"), L("不用 AI")][rawValue - 1] }
-        var detail: String {
-            [L("左邊 AI，右上程式碼、右下執行結果"),
-             L("左邊 AI，右邊程式碼；F10 整塊換成執行畫面，跑完按任意鍵回來"),
-             L("左邊 AI，右邊程式碼；F10 跳出執行視窗，跑完按任意鍵關掉"),
-             L("不用 AI：左邊程式碼、右邊執行結果")][rawValue - 1]
+        var detail: String { detail(aiOnRight: Prefs.shared.codeLabAIOnRight) }
+        func detail(aiOnRight: Bool) -> String {
+            if aiOnRight {
+                return [
+                    L("左上程式碼、左下執行結果，右邊 AI"),
+                    L("左邊程式碼、右邊 AI；F10 整塊換成執行畫面，跑完按任意鍵回來"),
+                    L("左邊程式碼、右邊 AI；F10 跳出執行視窗，跑完按任意鍵關掉"),
+                    L("不用 AI：左邊程式碼、右邊執行結果"),
+                ][rawValue - 1]
+            }
+            return [
+                L("左邊 AI，右上程式碼、右下執行結果"),
+                L("左邊 AI，右邊程式碼；F10 整塊換成執行畫面，跑完按任意鍵回來"),
+                L("左邊 AI，右邊程式碼；F10 跳出執行視窗，跑完按任意鍵關掉"),
+                L("不用 AI：左邊程式碼、右邊執行結果"),
+            ][rawValue - 1]
         }
     }
     let directory: String
@@ -69,21 +80,61 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     private let web: WKWebView
     let runPanel: RunPanel
     private let split = NSSplitView()
+    private let fileBar = CodeLabFileBarView(frame: .zero)
+    private let fileBarDivider = CodeLabFileBarDivider(frame: .zero)
+    private let dragRefOverlay = CodeLabDragRefOverlayView(frame: .zero)
+    private lazy var dragRefController = CodeLabDragRefController(
+        directory: directory,
+        overlay: dragRefOverlay,
+        hasCurrentFile: { [weak self] in self?.file != nil },
+        isShowingRun: { [weak self] in self?.showingRun ?? false },
+        isAppActive: { CodeLabView.isAppForegroundForDragRefFocus() },
+        isFocusInsideHost: { [weak self] in self?.isFocusInsideCodeLabView() ?? false },
+        openRefAtPath: { [weak self] path in self?.openRefFile(path, persist: true) ?? false },
+        focusEditor: { [weak self] in self?.focusEditor() },
+        onInvalidWorkspacePath: { [weak self] in self?.setStatus(RefError.notFound.message) },
+        onDragFinished: { [weak self] in self?.restoreFileBarSelectionAfterDragRef() }
+    )
+    private var resignActiveSink: AnyCancellable?
+    private var fileBarUserCollapsed: Bool
+    private var fileBarUserWidth: CGFloat?
+    private var fileBarAutoCollapsed = false
+    private var fileBarEffectiveCollapsed = false
+    private var fileBarLastThreshold: CGFloat = 0
+    private var fileBarScanTruncated = false
+    private var fileBarScanCapExceeded = false
+    private var fileBarScanLimit = CodeLabFileBarModel.defaultMaxFiles
+    private var knownFileRelativePaths: Set<String> = []
+    private var activeReusableScan: CodeLabFileScanResult?
+    private var fileScanCount = 0
     private let bar = NSView()
     private let filePopup = NSPopUpButton()
-    private let newButton = NSButton()
     private let checkButton = NSButton()
     private let runButton = NSButton()
     private let backButton = NSButton()     // F10 換畫面：執行畫面蓋著時，提供可見的按鈕切回程式碼
-    private let modePopup = NSPopUpButton()
+    private let modePopup = NSPopUpButton(frame: .zero, pullsDown: true)
     private let inputPopup = NSPopUpButton(frame: .zero, pullsDown: true)   // 下拉式：按鈕上顯示短標題，選單裡是完整說明
     private let moreButton = NSButton()    // 「⋯」：視窗太窄時收不下的放這裡
-    private var moreMenu = NSMenu()
+    private let moreMenu = NSMenu()
     private var scaleSink: AnyCancellable?
+    private var fontSink: AnyCancellable?
     private var moreKey = ""
+    private var inputFullTitle = L("輸入資料：打字")
+    private var inputUsingFile = false
+    // MARK: 對照打字狀態
+    private let refKey: String
+    private let lastRefKey: String
+    private let refPopup = NSPopUpButton(frame: .zero, pullsDown: true)
+    private var refFullTitle = L("對照範例")
+    private(set) var refFile: String?
+    private(set) var refFromClipboard = false
+    private var lastRefClipboardText: String?
+    var refActive: Bool { refFile != nil || refFromClipboard }
+    private var activeSink: AnyCancellable?
+    private var lastRefExistenceCheck: TimeInterval = 0
     /// 測試：snap= 動作把圖寫到這裡（--codelab-snap-path 給）
     var snapPath: String { CommandLine.arguments.firstIndex(of: "--codelab-snap-path").flatMap { $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1] : nil } ?? "/tmp/codelab-snap.png" }
-    /// 工具列目前收到第幾級（測試用）：0 全部、1 只剩圖示、2 版面進 ⋯、3 輸入也進 ⋯、4 新檔案也進 ⋯
+    /// 工具列目前收到第幾級（測試用）：0 全部（圖示＋文字）、1 收文字留圖示、2 版面進 ⋯、3 輸入資料與對照範例也進 ⋯
     private(set) var barLevel = 0
     private let askButton = NSButton()
     /// 「問 AI」按下去：把整理好的訊息交給旁邊的聊天室放進輸入框；回傳 false＝沒有聊天室可放
@@ -100,7 +151,10 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     private(set) var lastInput: String?
     private let status = NSTextField(labelWithString: "")
     private(set) var file: String? {
-        didSet { if file != oldValue { updateAskButton() } }
+        didSet {
+            if file != oldValue { updateAskButton() }
+            if file == nil { dragRefController.handleCurrentFileChanged(false) }
+        }
     }
     private var ready = false
     private var cursorLine = 1
@@ -112,6 +166,8 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     }
     private var diskBaseline: String?
     private var editorToken = UUID().uuidString
+    /// 測試用唯讀存取（--codelab layoutb）：確認切換設定時未重建編輯器／未重開檔。
+    var editorTokenForTest: String { editorToken }
     private struct RecoveryCopy: Codable {
         let path: String
         let text: String
@@ -138,16 +194,27 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     /// 換檔途中也算：舊檔還在存，dirty 可能已經被新檔的 open 清掉，不能當成「沒東西要存」
     var hasUnsaved: Bool { dirty || isSwitchingFile }
 
+    private var lastCanAskAI = false
     private var canAskAI: Bool {
         guard file != nil else { return false }
         if problem != nil || hasCleanRun { return true }
         return !selection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private func updateAskButton() {
-        let hide = !canAskAI
-        if askButton.isHidden != hide {
-            askButton.isHidden = hide
+        let canAsk = canAskAI
+        moreKey = ""
+        if canAsk != lastCanAskAI {
+            lastCanAskAI = canAsk
             needsLayout = true
+        }
+        if barLevel < 3 {
+            let hide = !canAsk
+            if askButton.isHidden != hide {
+                askButton.isHidden = hide
+                needsLayout = true
+            }
+        } else if !askButton.isHidden {
+            askButton.isHidden = true
         }
     }
 
@@ -200,7 +267,13 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     /// 版面換了（不用 AI 的版面要 ChatPane 把聊天收起來）
     var onModeChange: (() -> Void)?
     private var showingRun = false {    // F10 換畫面：執行畫面正蓋在程式碼上
-        didSet { if showingRun != oldValue { needsLayout = true } }
+        didSet {
+            if showingRun != oldValue {
+                moreKey = ""
+                needsLayout = true
+                if showingRun { dragRefController.handleShowingRunChanged(true) }
+            }
+        }
     }
     private var runWindow: NSWindow?    // F10 開視窗
     private var keyMonitor: Any?        // 執行完等「任意鍵」
@@ -218,7 +291,11 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     init(directory: String, key: String, theme: Theme) {
         self.directory = directory
         self.fileKey = "codelab.file." + key
+        self.refKey = Self.refPersistenceKey(prefix: "codelab.ref.", chatKey: key)
+        self.lastRefKey = Self.refPersistenceKey(prefix: "codelab.lastRef.", chatKey: key)
         self.theme = theme
+        self.fileBarUserCollapsed = CodeLabFileBarPrefs.readCollapsed()
+        self.fileBarUserWidth = CodeLabFileBarPrefs.readWidth()
         mode = Mode(rawValue: Prefs.shared.codeLabLayout) ?? .below
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
@@ -227,58 +304,76 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         runPanel = RunPanel(theme: theme)
         super.init(frame: .zero)
         wantsLayer = true
+        focusDiag = CodeLabFocusDiag(lab: self, web: web)
         config.userContentController.add(CodeLabHandler(self), name: "codelab")
         web.navigationDelegate = self
         web.setValue(false, forKey: "drawsBackground")
         web.loadFileURL(Self.folder.appendingPathComponent("editor.html"), allowingReadAccessTo: Self.folder)
 
-        // 工具列：檔案、新檔案、檢查、執行（執行中變停止）、返回程式碼、狀態
+        // 工具列：檔案下拉（含新檔案）、▶ 執行 F10（唯一實心綠／執行中變紅 ■ 停止）、✓ 檢查 F9、輸入資料、⇆ 對照範例、問 AI、最右 ⧉ 版面（或 ⋯）
         filePopup.bezelStyle = .inline
+        filePopup.autoenablesItems = false
         filePopup.target = self
         filePopup.action = #selector(pickFile)
         filePopup.menu?.delegate = self
-        for (b, title, sym, sel, tip) in [(newButton, L("新檔案"), "doc.badge.plus", #selector(newFile), L("在這個資料夾開一個新檔案")),
-                                          (checkButton, L("檢查"), "checkmark.circle", #selector(check), L("存檔並檢查有沒有打錯（F9）")),
-                                          (runButton, L("執行"), "play.fill", #selector(run), L("存檔、編譯並執行，結果在下面（F10）")),
-                                          (backButton, L("返回程式碼"), "chevron.backward", #selector(backToCode), L("收起執行畫面，回到程式碼編輯器"))] {
+        filePopup.toolTip = L("切換檔案或建立新檔案")
+        filePopup.setAccessibilityIdentifier("codelab.file")
+        bar.addSubview(filePopup)
+
+        runButton.isBordered = false
+        runButton.setButtonType(.momentaryChange)
+        (runButton.cell as? NSButtonCell)?.highlightsBy = .contentsCellMask
+        runButton.target = self
+        runButton.setAccessibilityIdentifier("codelab.run")
+        bar.addSubview(runButton)
+
+        for (b, title, sym, sel, tip, aid) in [(checkButton, L("檢查 F9"), "checkmark.circle", #selector(check), L("存檔並檢查有沒有打錯（F9）"), "codelab.check"),
+                                               (backButton, L("返回程式碼"), "chevron.backward", #selector(backToCode), L("收起執行畫面，回到程式碼編輯器"), "codelab.back"),
+                                               (askButton, L("問 AI"), "questionmark.bubble", #selector(askAI), L("把目前的錯誤、執行結果或選取的程式碼整理進聊天框（看過、改過再送出）"), "codelab.ask")] {
             b.title = title
-            b.image = NSImage(systemSymbolName: sym, accessibilityDescription: title)
+            b.image = Self.symbolImage(sym, size: 12.5 * sc, description: title)
             b.imagePosition = .imageLeading
             b.bezelStyle = .inline
             b.target = self
             b.action = sel
             b.toolTip = tip
+            b.setAccessibilityIdentifier(aid)
             bar.addSubview(b)
         }
         backButton.isHidden = true
-        bar.addSubview(filePopup)
-        modePopup.bezelStyle = .inline
-        for m in Mode.allCases { modePopup.addItem(withTitle: m.title); modePopup.lastItem?.toolTip = m.detail }
-        modePopup.target = self
-        modePopup.action = #selector(pickMode)
-        modePopup.toolTip = L("版面（預設在 ⌘ , 的「對話」頁改）")
-        bar.addSubview(modePopup)
+        askButton.isHidden = true
+
         inputPopup.bezelStyle = .inline
+        inputPopup.imagePosition = .imageLeading
         inputPopup.toolTip = L("執行時的輸入：用檔案當輸入（<檔名>.in 或 input.txt，在程式旁邊），或自己在執行結果裡打字")
         inputPopup.menu?.delegate = self
+        inputPopup.setAccessibilityIdentifier("codelab.input")
         bar.addSubview(inputPopup)
-        askButton.title = L("問 AI")
-        askButton.image = NSImage(systemSymbolName: "questionmark.bubble", accessibilityDescription: L("問 AI"))
-        askButton.imagePosition = .imageLeading
-        askButton.bezelStyle = .inline
-        askButton.target = self
-        askButton.action = #selector(askAI)
-        askButton.toolTip = L("把目前的錯誤、執行結果或選取的程式碼整理進聊天框（看過、改過再送出）")
-        askButton.isHidden = true
-        bar.addSubview(askButton)
+
+        refPopup.bezelStyle = .inline
+        refPopup.imagePosition = .imageLeading
+        refPopup.toolTip = L("對照打字：左邊顯示唯讀範本、右邊照著打並即時標出差異")
+        refPopup.menu?.delegate = self
+        refPopup.setAccessibilityIdentifier("codelab.ref")
+        bar.addSubview(refPopup)
+
+        modePopup.bezelStyle = .inline
+        modePopup.imagePosition = .imageLeading
+        modePopup.menu?.delegate = self
+        modePopup.setAccessibilityIdentifier("codelab.mode")
+        bar.addSubview(modePopup)
+
         moreButton.bezelStyle = .inline
-        moreButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: L("更多"))
+        moreButton.image = Self.symbolImage("ellipsis.circle", size: 12.5 * sc, description: L("更多"))
         moreButton.imagePosition = .imageOnly
         moreButton.target = self
         moreButton.action = #selector(showMore)
         moreButton.isHidden = true
         moreButton.toolTip = L("更多")
+        moreButton.setAccessibilityIdentifier("codelab.more")
         bar.addSubview(moreButton)
+        moreMenu.delegate = self
+        moreMenu.autoenablesItems = false
         // 狀態文字自己一行（在工具列下面），完整顯示；太長時滑鼠停上去看全文
         status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingTail
@@ -287,12 +382,40 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         scaleSink = UIScale.shared.$factor.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
             self?.applyBarFonts(); self?.needsLayout = true
         }
+        fontSink = Prefs.shared.$interfaceFont.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.applyBarFonts(); self?.needsLayout = true
+        }
         addSubview(bar)
+
+        fileBar.onSelectFile = { [weak self] rel in
+            self?.switchToFile(relativePath: rel, focusAfter: true)
+        }
+        fileBar.onToggleCollapse = { [weak self] in
+            self?.userToggleFileBar()
+        }
+        fileBar.onRefresh = { [weak self] in
+            self?.refreshFileBarByUser()
+        }
+        fileBar.onDragBegan = { [weak self] rel in
+            self?.beginDragRef(relativePath: rel)
+        }
+        fileBar.onDragEnded = { [weak self] _ in
+            self?.endDragRef()
+        }
+        fileBarDivider.onDrag = { [weak self] winX in
+            guard let self else { return }
+            let localX = self.convert(NSPoint(x: winX, y: 0), from: nil).x
+            self.userResizeFileBar(to: localX)
+        }
+        addSubview(fileBar)
+        addSubview(fileBarDivider)
 
         split.isVertical = false
         split.dividerStyle = .thin
         split.delegate = self
         addSubview(split)
+        addSubview(dragRefOverlay)
+        _ = dragRefController
         arrange()
         runPanel.onFinish = { [weak self] code in self?.finished(code) }
         // ⌘ , 改了預設版面：每個練習跟著換
@@ -301,7 +424,16 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         }
         reloadFiles()
         refreshInput()
+        refreshRefMenu()
+        refreshModeMenu()
+        applyRunButtonStyle(iconOnly: false)
+        applyRefPopupStyle()
+        setupRefObservers()
+        setupDragRefObservers()
     }
+
+    /// 診斷：聊天輸入框與編輯器同時有游標（CodeLabFocusDiag.swift）
+    private(set) var focusDiag: CodeLabFocusDiag?
 
     deinit {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -318,9 +450,19 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            handleWillLeaveWindowForDragRef()
             // 切到別的對話分頁或收起格子時，把浮在主視窗上的執行視窗一起收起來
             stopWaiting()
             closeRunWindow(focus: false)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusDiag?.attach(to: window)   // 雙游標診斷（CodeLabFocusDiag.swift）
+        if window != nil {
+            checkRefStillExists()   // 對照範本檔是否被刪
+            reloadFiles()
         }
     }
 
@@ -340,13 +482,28 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         js("cl.focus()")
     }
 
-    @objc private func pickMode() {
-        if let m = Mode(rawValue: modePopup.indexOfSelectedItem + 1) { setMode(m) }
+    private func refreshModeMenu() {
+        moreKey = ""
+        modePopup.removeAllItems()
+        let iconOnly = barLevel >= 1
+        modePopup.addItem(withTitle: iconOnly ? "" : L("版面"))
+        modePopup.item(at: 0)?.image = Self.symbolImage("square.on.square", size: 12.5 * sc, description: L("版面"))
+        modePopup.imagePosition = iconOnly ? .imageOnly : .imageLeading
+        for md in Mode.allCases {
+            let item = NSMenuItem(title: md.title, action: #selector(pickModeItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = md.rawValue
+            item.toolTip = md.detail
+            item.state = md == mode ? .on : .off
+            modePopup.menu?.addItem(item)
+        }
+        modePopup.menu?.font = barFont
+        modePopup.toolTip = L("版面：\(mode.title)") + "\n" + L("版面（預設在 ⌘ , 的「對話」頁改）")
     }
 
     /// 照版面把程式碼、執行結果排進分隔視圖：上下分＝上下、不用 AI＝左右、另外兩種只有程式碼（執行時才拿出來）
     private func arrange() {
-        modePopup.selectItem(at: mode.rawValue - 1)
+        refreshModeMenu()
         for v in split.arrangedSubviews { split.removeArrangedSubview(v); v.removeFromSuperview() }
         runPanel.removeFromSuperview()
         closeRunWindow(focus: false)
@@ -418,14 +575,49 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         return false
     }
 
-    private func updateRunButton() {
+    private func applyRunButtonStyle(iconOnly: Bool) {
         let running = runPanel.isRunning
-        let title = running ? L("停止") : L("執行")
+        let fullTitle = running ? L("停止") : L("執行 F10")
         let sym = running ? "stop.fill" : "play.fill"
-        runButton.image = NSImage(systemSymbolName: sym, accessibilityDescription: title)
+        runButton.image = Self.symbolImage(sym, size: 12.5 * sc, weight: .semibold, description: fullTitle)
+        runButton.imagePosition = iconOnly ? .imageOnly : .imageLeading
         runButton.action = running ? #selector(stopRun) : #selector(run)
         runButton.toolTip = running ? L("停掉正在執行的程式") : L("存檔、編譯並執行，結果在下面（F10）")
-        runButton.contentTintColor = running ? .systemRed : nil
+        runButton.contentTintColor = .white
+        let displayTitle = iconOnly ? "" : fullTitle
+        runButton.attributedTitle = NSAttributedString(
+            string: displayTitle,
+            attributes: [.font: barFont, .foregroundColor: NSColor.white]
+        )
+        runButton.wantsLayer = true
+        runButton.layer?.cornerRadius = (6 * min(sc, 1.35)).rounded()
+        runButton.layer?.masksToBounds = true
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let bg: NSColor = running
+            ? (dark ? NSColor(srgbRed: 0.82, green: 0.22, blue: 0.22, alpha: 1) : NSColor(srgbRed: 0.84, green: 0.20, blue: 0.18, alpha: 1))
+            : (dark ? NSColor(srgbRed: 0.14, green: 0.56, blue: 0.27, alpha: 1) : NSColor(srgbRed: 0.12, green: 0.56, blue: 0.26, alpha: 1))
+        runButton.layer?.backgroundColor = bg.cgColor
+    }
+
+    private func applyRefPopupStyle() {
+        refPopup.wantsLayer = true
+        refPopup.layer?.cornerRadius = (6 * min(sc, 1.35)).rounded()
+        refPopup.layer?.masksToBounds = true
+        if refActive {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                refPopup.layer?.borderWidth = 1.5
+                refPopup.layer?.borderColor = NSColor.controlAccentColor.cgColor
+                refPopup.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+            }
+        } else {
+            refPopup.layer?.borderWidth = 0
+            refPopup.layer?.borderColor = nil
+            refPopup.layer?.backgroundColor = nil
+        }
+    }
+
+    private func updateRunButton() {
+        applyRunButtonStyle(iconOnly: barLevel >= 1)
         needsLayout = true
     }
 
@@ -542,21 +734,73 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         keyMonitor = nil
     }
 
-    /// ⌃ A 方向鍵在聊天和程式碼區之間移動：聊天往右進編輯器；編輯器和執行結果之間照版面（上下分是上下、不用 AI 是左右）；
-    /// 程式碼區往左回聊天輸入框。回傳 false＝這個方向出了這一格，交給外面切到隔壁格
+    enum FocusMoveAction: Equatable {
+        case none
+        case focusEditor
+        case focusRun
+        case focusChatInput
+        case focusFiles
+    }
+
+    /// ⌃ A 方向鍵在聊天、檔案欄、編輯器與執行結果間的焦點移動決策（純邏輯，依 AI 在左／右自動調整水平方向）。
+    static func resolveFocusMove(
+        dx: Int,
+        dy: Int,
+        inCodeLab: Bool,
+        inChat: Bool,
+        inRun: Bool,
+        runShown: Bool,
+        splitIsVertical: Bool,
+        chatShown: Bool,
+        aiOnRight: Bool,
+        inFiles: Bool = false,
+        filesShown: Bool = false
+    ) -> FocusMoveAction {
+        let toCodeDX = aiOnRight ? -1 : 1
+        let toChatDX = -toCodeDX
+        if !inCodeLab {
+            guard chatShown, inChat, (toCodeDX > 0 ? dx > 0 : dx < 0) else { return .none }
+            return .focusEditor
+        }
+        if inFiles {
+            if dx > 0 { return .focusEditor }
+            if dx < 0, chatShown, toChatDX < 0 { return .focusChatInput }
+            return .none
+        }
+        if runShown, !inRun, splitIsVertical ? dx > 0 : dy > 0 { return .focusRun }
+        if runShown, inRun, splitIsVertical ? dx < 0 : dy < 0 { return .focusEditor }
+        if chatShown, (toChatDX > 0 ? dx > 0 : dx < 0) { return .focusChatInput }
+        if !inRun, filesShown, dx < 0 { return .focusFiles }
+        return .none
+    }
+
+    /// ⌃ A 方向鍵在聊天和程式碼區之間移動：依 AI 在右／左決定進入與離開程式碼區的水平方向；
+    /// 檔案欄在最左：焦點在檔案欄按 → 先進編輯器（不跳過編輯器）；編輯器和執行結果之間照版面（上下分是上下、不用 AI 是左右）。回傳 false＝這個方向出了這一格，交給外面切到隔壁格
     func moveFocus(dx: Int, dy: Int, chat: ChatPane) -> Bool {
         guard let w = window, let v = w.firstResponder as? NSView else { return false }
-        let runShown = runPanel.superview === split        // 上下分、不用 AI 才有固定的執行結果區
-        let chatShown = mode != .noAI
-        if !v.isDescendant(of: self) {
-            guard chatShown, dx > 0, v.isDescendant(of: chat) else { return false }
-            focusEditor(); return true
+        let inCodeLab = v.isDescendant(of: self)
+        let inFiles = inCodeLab && (v === fileBar || v.isDescendant(of: fileBar))
+        let filesShown = !fileBarEffectiveCollapsed && !fileBar.isHidden && fileBar.frame.width > 0
+        let action = Self.resolveFocusMove(
+            dx: dx,
+            dy: dy,
+            inCodeLab: inCodeLab,
+            inChat: v.isDescendant(of: chat),
+            inRun: inCodeLab && v.isDescendant(of: runPanel),
+            runShown: runPanel.superview === split,
+            splitIsVertical: split.isVertical,
+            chatShown: mode != .noAI,
+            aiOnRight: Prefs.shared.codeLabAIOnRight,
+            inFiles: inFiles,
+            filesShown: filesShown
+        )
+        switch action {
+        case .none: return false
+        case .focusEditor: focusEditor(); return true
+        case .focusRun: w.makeFirstResponder(runPanel.terminal); return true
+        case .focusChatInput: return chat.focusInput()
+        case .focusFiles: return fileBar.focusOutlineView()
         }
-        let inRun = v.isDescendant(of: runPanel)
-        if runShown, !inRun, split.isVertical ? dx > 0 : dy > 0 { w.makeFirstResponder(runPanel.terminal); return true }
-        if runShown, inRun, split.isVertical ? dx < 0 : dy < 0 { focusEditor(); return true }
-        if chatShown, dx < 0 { return chat.focusInput() }
-        return false
     }
 
     func focusEditor() {
@@ -576,24 +820,407 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// 工具列和狀態列的字級：跟整體文字大小（UIScale）一起放大，大約等於聊天輸入框的字
+    // MARK: 工具列字型與排版純邏輯（可單測，寬度門檻隨字型與 UIScale 動態計算）
+
+    enum ToolbarControlID: Hashable, CaseIterable {
+        case file, run, check, back, input, ref, ask, mode, more
+    }
+
+    struct ToolbarLayoutInput {
+        var availableWidth: CGFloat
+        var scale: CGFloat
+        var font: NSFont
+        var runTitle: String
+        var checkTitle: String
+        var backTitle: String
+        var askTitle: String
+        var inputTitle: String
+        var refTitle: String
+        var modeTitle: String
+        var showBack: Bool
+        var showAsk: Bool
+        /// AppKit 實際量測到的最小寬度下限（選填）
+        var minControlWidths: [ToolbarControlID: CGFloat] = [:]
+    }
+
+    struct ToolbarLayoutItem: Equatable {
+        let id: ToolbarControlID
+        let frame: NSRect
+        let iconOnly: Bool
+    }
+
+    struct ToolbarLayoutResult: Equatable {
+        /// 0 全部（圖示＋文字）、1 收文字留圖示、2 版面進 ⋯、3 輸入資料與對照範例也進 ⋯
+        let barLevel: Int
+        let iconOnly: Bool
+        let barHeight: CGFloat
+        let controlHeight: CGFloat
+        let items: [ToolbarLayoutItem]
+
+        func item(_ id: ToolbarControlID) -> ToolbarLayoutItem? {
+            items.first { $0.id == id }
+        }
+    }
+
+    struct ToolbarReportControl: Codable, Equatable {
+        let id: String
+        let hidden: Bool
+        let title: String
+        let frame: [String: Double]
+    }
+
+    struct ToolbarReportRunState: Codable, Equatable {
+        let running: Bool
+        let title: String
+        let fullTitle: String
+        let solidColor: String
+        let layerBackgroundColor: String
+
+        init(running: Bool, title: String, fullTitle: String, solidColor: String, layerBackgroundColor: String = "") {
+            self.running = running
+            self.title = title
+            self.fullTitle = fullTitle
+            self.solidColor = solidColor
+            self.layerBackgroundColor = layerBackgroundColor
+        }
+    }
+
+    struct ToolbarReportMenuItem: Codable, Equatable {
+        let title: String
+        let checked: Bool
+        let items: [ToolbarReportMenuItem]?
+    }
+
+    struct ToolbarReport: Codable, Equatable {
+        let width: Double
+        let scale: Double
+        let font: String
+        let barLevel: Int
+        let iconOnly: Bool
+        let runState: ToolbarReportRunState
+        let refBorderActive: Bool
+        let hasOverlap: Bool
+        let hasOverflow: Bool
+        let rightmostId: String
+        let controls: [ToolbarReportControl]
+        let filePopupItems: [String]
+        let moreMenuItems: [ToolbarReportMenuItem]
+        let modeTitle: String
+        let showBack: Bool
+        let showAsk: Bool
+
+        init(
+            width: Double,
+            scale: Double,
+            font: String,
+            barLevel: Int,
+            iconOnly: Bool,
+            runState: ToolbarReportRunState,
+            refBorderActive: Bool,
+            hasOverlap: Bool,
+            hasOverflow: Bool,
+            rightmostId: String,
+            controls: [ToolbarReportControl],
+            filePopupItems: [String],
+            moreMenuItems: [ToolbarReportMenuItem],
+            modeTitle: String = "",
+            showBack: Bool = false,
+            showAsk: Bool = false
+        ) {
+            self.width = width
+            self.scale = scale
+            self.font = font
+            self.barLevel = barLevel
+            self.iconOnly = iconOnly
+            self.runState = runState
+            self.refBorderActive = refBorderActive
+            self.hasOverlap = hasOverlap
+            self.hasOverflow = hasOverflow
+            self.rightmostId = rightmostId
+            self.controls = controls
+            self.filePopupItems = filePopupItems
+            self.moreMenuItems = moreMenuItems
+            self.modeTitle = modeTitle
+            self.showBack = showBack
+            self.showAsk = showAsk
+        }
+    }
+
+    /// 讀取真實 CALayer 背景色並分類（不從 isRunning 反推），用於工具列探針驗證實心綠／紅。
+    static func describeLayerColor(_ cgColor: CGColor?) -> (name: String, hex: String) {
+        guard let cgColor,
+              let color = NSColor(cgColor: cgColor)?.usingColorSpace(.sRGB),
+              color.alphaComponent >= 0.8 else {
+            return ("none", "none")
+        }
+        let r = color.redComponent
+        let g = color.greenComponent
+        let b = color.blueComponent
+        let hex = String(
+            format: "#%02X%02X%02X",
+            Int((max(0, min(1, r)) * 255).rounded()),
+            Int((max(0, min(1, g)) * 255).rounded()),
+            Int((max(0, min(1, b)) * 255).rounded())
+        )
+        if g >= 0.45 && g > r * 1.5 && g > b * 1.3 {
+            return ("green", hex)
+        }
+        if r >= 0.65 && r > g * 1.5 && r > b * 1.5 {
+            return ("red", hex)
+        }
+        return ("other", hex)
+    }
+
+    static func toolbarReportJSON(_ report: ToolbarReport) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(report),
+              let json = String(data: data, encoding: .utf8) else { return "{}" }
+        return json.replacingOccurrences(of: "\n", with: "")
+    }
+
+    private func menuItemReport(_ menu: NSMenu) -> [ToolbarReportMenuItem] {
+        menu.items.map { item in
+            ToolbarReportMenuItem(
+                title: item.isSeparatorItem ? "---" : item.title,
+                checked: item.state == .on,
+                items: item.submenu.map { menuItemReport($0) }
+            )
+        }
+    }
+
+    static func toolbarFont(scale: CGFloat, fontName: String? = nil) -> NSFont {
+        let size = 13 * scale
+        let name = (fontName ?? InterfaceFont.postScriptName).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, let custom = NSFont(name: name, size: size) {
+            return custom
+        }
+        return NSFont.systemFont(ofSize: size)
+    }
+
+    static func statusFont(scale: CGFloat, fontName: String? = nil) -> NSFont {
+        let size = 12.5 * scale
+        let name = (fontName ?? InterfaceFont.postScriptName).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, let custom = NSFont(name: name, size: size) {
+            return custom
+        }
+        return NSFont.systemFont(ofSize: size)
+    }
+
+    static func symbolImage(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular, description: String? = nil) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: description) else { return nil }
+        let cfg = NSImage.SymbolConfiguration(pointSize: max(10, size), weight: weight)
+        return base.withSymbolConfiguration(cfg) ?? base
+    }
+
+    static func measureTextWidth(_ text: String, font: NSFont) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        return ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    static func toolbarMetrics(scale: CGFloat, font: NSFont) -> (barHeight: CGFloat, controlHeight: CGFloat, iconExtent: CGFloat) {
+        let lineH = ceil(font.ascender - font.descender + font.leading)
+        let ctl = max((26 * scale).rounded(), lineH + (8 * scale).rounded())
+        let barH = max((34 * scale).rounded(), ctl + (8 * scale).rounded())
+        // 寬型 SF Symbol（如 keyboard）在 12.5*scale 下寬約 19*scale，以此當圖示寬基準避免窄版裁切
+        let iconExtent = ceil(19 * scale)
+        return (barH, ctl, iconExtent)
+    }
+
+    /// 最窄情境（level 3，如 1.55＋Sarasa、寬 240）下檔案下拉仍保留的最小可用寬度。
+    static let minToolbarFileWidth: CGFloat = 48
+
+    /// 計算工具列排版：寬度夠就圖示＋文字全放；不夠就先去文字留圖示（level 1），再收版面（level 2）、再收輸入資料／對照範例／返回程式碼／問 AI（level 3）進「⋯」。
+    /// 寬度與門檻完全由字型實際量測與 scale 算出，不寫死像素門檻。
+    static func computeToolbarLayout(_ input: ToolbarLayoutInput) -> ToolbarLayoutResult {
+        let scale = max(0.5, input.scale)
+        let font = input.font
+        let metrics = toolbarMetrics(scale: scale, font: font)
+        let margin: CGFloat = 8
+        let gap: CGFloat = 6
+        let avail = max(0, input.availableWidth - margin * 2)
+        let iconExtent = metrics.iconExtent
+
+        let iconOnlyButtonW = max(ceil(32 * scale), iconExtent + ceil(16 * scale))
+        let iconOnlyPopupW = max(ceil(48 * scale), iconExtent + ceil(28 * scale))
+        let moreW = max(ceil(36 * scale), iconExtent + ceil(16 * scale))
+
+        func solidButtonW(_ id: ToolbarControlID, title: String, iconOnly: Bool) -> CGFloat {
+            let base = iconOnly ? iconOnlyButtonW : (measureTextWidth(title, font: font) + iconExtent + ceil(20 * scale))
+            return max(base, input.minControlWidths[id] ?? 0)
+        }
+        func secondaryButtonW(_ id: ToolbarControlID, title: String, iconOnly: Bool) -> CGFloat {
+            let base = iconOnly ? iconOnlyButtonW : (measureTextWidth(title, font: font) + iconExtent + ceil(20 * scale))
+            return max(base, input.minControlWidths[id] ?? 0)
+        }
+        func popupW(_ id: ToolbarControlID, title: String, iconOnly: Bool) -> CGFloat {
+            let base = iconOnly ? iconOnlyPopupW : (measureTextWidth(title, font: font) + iconExtent + ceil(36 * scale))
+            return max(base, input.minControlWidths[id] ?? 0)
+        }
+
+        let fileIdeal = min(260 * scale, max(130 * scale, input.availableWidth * 0.28))
+        let fileMin = (110 * scale).rounded()
+
+        var chosenLevel = 3
+        var chosenFileW: CGFloat = minToolbarFileWidth
+        var chosenMargin: CGFloat = margin
+        var chosenGap: CGFloat = gap
+        var chosenMain: [(ToolbarControlID, CGFloat)] = []
+        var chosenTrailing: (ToolbarControlID, CGFloat) = (.more, moreW)
+
+        for level in 0...3 {
+            let icons = level >= 1
+            var main: [(ToolbarControlID, CGFloat)] = []
+            main.append((.run, solidButtonW(.run, title: input.runTitle, iconOnly: icons)))
+            main.append((.check, secondaryButtonW(.check, title: input.checkTitle, iconOnly: icons)))
+            if input.showBack && level < 3 {
+                main.append((.back, secondaryButtonW(.back, title: input.backTitle, iconOnly: icons)))
+            }
+            if level < 3 {
+                main.append((.input, popupW(.input, title: input.inputTitle, iconOnly: icons)))
+                main.append((.ref, popupW(.ref, title: input.refTitle, iconOnly: icons)))
+            }
+            if input.showAsk && level < 3 {
+                main.append((.ask, secondaryButtonW(.ask, title: input.askTitle, iconOnly: icons)))
+            }
+            let trailing: (ToolbarControlID, CGFloat) = level < 2
+                ? (.mode, popupW(.mode, title: input.modeTitle, iconOnly: icons))
+                : (.more, max(moreW, input.minControlWidths[.more] ?? 0))
+
+            // 總固定寬度含所有間距：main (k 個) ＋ trailing (1 個) ＝ k+1 個項目，恰對應 file 後方起算的 k+1 個 gap
+            let fixed = main.reduce(0) { $0 + $1.1 + gap } + trailing.1 + gap
+            let candidateFileW = min(fileIdeal, avail - fixed)
+            if candidateFileW >= fileMin {
+                chosenLevel = level
+                chosenMain = main
+                chosenTrailing = trailing
+                chosenMargin = margin
+                chosenGap = gap
+                chosenFileW = candidateFileW
+                break
+            }
+            if level == 3 {
+                chosenLevel = 3
+                var effMargin = margin
+                var effGap = gap
+                var effMain = main
+                var effTrailing = trailing
+                var effAvail = avail
+                var effFixed = fixed
+
+                // level 3 兜底：若標準間距下檔案下拉低於 minToolbarFileWidth（如 1.55＋寬 240），先縮緊邊距與間距，
+                // 仍不足時才在不裁切圖示的前提下微調按鈕留白，確保檔案下拉保留最小寬且整列絕不超界。
+                if effAvail - effFixed < minToolbarFileWidth {
+                    effMargin = 6
+                    effGap = 4
+                    effAvail = max(0, input.availableWidth - effMargin * 2)
+                    effFixed = effMain.reduce(0) { $0 + $1.1 + effGap } + effTrailing.1 + effGap
+                }
+                if effAvail - effFixed < minToolbarFileWidth {
+                    let compactFloor = iconExtent + ceil(8 * scale)
+                    var deficit = minToolbarFileWidth - (effAvail - effFixed)
+                    let shrinkTargets = effMain.count + 1
+                    if shrinkTargets > 0 && deficit > 0 {
+                        for idx in effMain.indices where deficit > 0 {
+                            let floorW = max(compactFloor, input.minControlWidths[effMain[idx].0] ?? 0)
+                            let reducible = max(0, effMain[idx].1 - floorW)
+                            let cut = min(reducible, ceil(deficit / CGFloat(shrinkTargets)))
+                            effMain[idx].1 -= cut
+                            deficit -= cut
+                        }
+                        if deficit > 0 {
+                            let floorW = max(compactFloor, input.minControlWidths[effTrailing.0] ?? 0)
+                            let reducible = max(0, effTrailing.1 - floorW)
+                            let cut = min(reducible, deficit)
+                            effTrailing.1 -= cut
+                        }
+                        effFixed = effMain.reduce(0) { $0 + $1.1 + effGap } + effTrailing.1 + effGap
+                    }
+                }
+
+                chosenMain = effMain
+                chosenTrailing = effTrailing
+                chosenMargin = effMargin
+                chosenGap = effGap
+                chosenFileW = max(0, min(fileIdeal, effAvail - effFixed))
+                break
+            }
+        }
+
+        let icons = chosenLevel >= 1
+        let y = ((metrics.barHeight - metrics.controlHeight) / 2).rounded()
+        var x = chosenMargin
+        var positioned: [ToolbarLayoutItem] = []
+        positioned.append(ToolbarLayoutItem(id: .file, frame: NSRect(x: x, y: y, width: chosenFileW, height: metrics.controlHeight), iconOnly: false))
+        x += chosenFileW + chosenGap
+        for (id, w) in chosenMain {
+            positioned.append(ToolbarLayoutItem(id: id, frame: NSRect(x: x, y: y, width: w, height: metrics.controlHeight), iconOnly: icons))
+            x += w + chosenGap
+        }
+        // 版面（或「⋯」）放最右：右邊有餘裕時貼齊右緣，緊湊時緊接前項、絕不重疊
+        let trailingX = max(x, input.availableWidth - chosenMargin - chosenTrailing.1)
+        positioned.append(ToolbarLayoutItem(id: chosenTrailing.0, frame: NSRect(x: trailingX, y: y, width: chosenTrailing.1, height: metrics.controlHeight), iconOnly: icons))
+
+        return ToolbarLayoutResult(
+            barLevel: chosenLevel,
+            iconOnly: icons,
+            barHeight: metrics.barHeight,
+            controlHeight: metrics.controlHeight,
+            items: positioned
+        )
+    }
+
+    /// 工具列和狀態列的字級：跟整體文字大小（UIScale）與介面字型（InterfaceFont）一起更新
     private var sc: CGFloat { UIScale.shared.f }
+    private var barFont: NSFont { Self.toolbarFont(scale: sc) }
     private func applyBarFonts() {
-        let f = NSFont.systemFont(ofSize: 13 * sc)
-        for c in [filePopup, modePopup, inputPopup] { c.font = f }
-        for b in [newButton, checkButton, runButton, backButton, askButton] { b.font = f }
-        status.font = .systemFont(ofSize: 12.5 * sc)
+        let f = barFont
+        for c in [filePopup, modePopup, inputPopup, refPopup] { c.font = f }
+        for b in [checkButton, runButton, backButton, askButton] { b.font = f }
+        status.font = Self.statusFont(scale: sc)
+        filePopup.menu?.font = f
+        modePopup.menu?.font = f
         inputPopup.menu?.font = f
+        refPopup.menu?.font = f
+        checkButton.image = Self.symbolImage("checkmark.circle", size: 12.5 * sc, description: L("檢查 F9"))
+        backButton.image = Self.symbolImage("chevron.backward", size: 12.5 * sc, description: L("返回程式碼"))
+        askButton.image = Self.symbolImage("questionmark.bubble", size: 12.5 * sc, description: L("問 AI"))
+        moreButton.image = Self.symbolImage("ellipsis.circle", size: 12.5 * sc, description: L("更多"))
+        applyRunButtonStyle(iconOnly: barLevel >= 1)
         refreshInput()
+        refreshRefMenu()
+        refreshModeMenu()
+        fileBar.applyScaleAndFont(scale: sc, font: Self.statusFont(scale: sc))
+        dragRefOverlay.applyScaleAndFont(scale: sc, font: barFont)
     }
 
     override func layout() {
         super.layout()
-        let barH = (34 * sc).rounded(), statusH = (22 * sc).rounded(), ctl = (26 * sc).rounded()
+        let metrics = Self.toolbarMetrics(scale: sc, font: barFont)
+        let barH = metrics.barHeight, statusH = (22 * sc).rounded(), ctl = metrics.controlHeight
         bar.frame = NSRect(x: 0, y: bounds.height - barH, width: bounds.width, height: barH)
         status.frame = NSRect(x: 12, y: bounds.height - barH - statusH + (3 * sc).rounded(), width: max(0, bounds.width - 24), height: (18 * sc).rounded())
         layoutBar(controlHeight: ctl, barHeight: barH)
-        split.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - barH - statusH))
+        let contentH = max(0, bounds.height - barH - statusH)
+        let fbPlan = CodeLabFileBarLayout.compute(CodeLabFileBarLayout.Input(
+            availableWidth: bounds.width,
+            contentHeight: contentH,
+            scale: sc,
+            font: barFont,
+            userCollapsed: fileBarUserCollapsed,
+            userWidth: fileBarUserWidth,
+            refActive: refActive,
+            isNoAI: mode == .noAI
+        ))
+        fileBarAutoCollapsed = fbPlan.autoCollapsed
+        fileBarEffectiveCollapsed = fbPlan.effectiveCollapsed
+        fileBarLastThreshold = fbPlan.thresholdWidth
+        fileBar.setCollapsed(fbPlan.effectiveCollapsed)
+        fileBar.frame = fbPlan.fileBarFrame
+        fileBarDivider.isHidden = fbPlan.effectiveCollapsed || fbPlan.dividerFrame.width <= 0
+        fileBarDivider.frame = fbPlan.dividerFrame
+        split.frame = fbPlan.splitFrame
+        dragRefController.updateOverlayFrame(splitFrame: split.frame)
         if showingRun { runPanel.frame = split.frame }
         // 第一次有夠大的空間才放分隔線（上下分：上 62% 程式碼；不用 AI：左右各半）；之後照使用者拖的
         let total = split.isVertical ? split.frame.width : split.frame.height
@@ -604,90 +1231,290 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         }
     }
 
-    /// 工具列排版：寬度夠就全放；不夠就一級一級收——先把按鈕縮成圖示，再把版面、輸入、新檔案收進「⋯」，字不會被截斷
+    /// 工具列排版：委派給純邏輯 computeToolbarLayout，並套用圖示／文字切換與「⋯」選單
     private func layoutBar(controlHeight ctl: CGFloat, barHeight: CGFloat) {
-        let margin: CGFloat = 8, gap: CGFloat = 6
-        let avail = bounds.width - margin * 2
-        let iconW = (30 * sc).rounded()
-        let fileIdeal = min(260 * sc, max(130 * sc, bounds.width * 0.28)), fileMin = 110 * sc
         let askShown = canAskAI
+        lastCanAskAI = askShown
         let backShown = showingRun
-        let runTitle = runPanel.isRunning ? L("停止") : L("執行")
-        // 寬度一律照完整標題算（縮成圖示時 title 是空的，不能拿來量）
-        let fullTitles: [NSButton: String] = [newButton: L("新檔案"), checkButton: L("檢查"), runButton: runTitle, backButton: L("返回程式碼"), askButton: L("問 AI")]
-        let font = NSFont.systemFont(ofSize: 13 * sc)
-        func textW(_ b: NSButton) -> CGFloat { NSAttributedString(string: fullTitles[b] ?? "", attributes: [.font: font]).size().width + (b.image?.size.width ?? 16) + 24 }
-        var level = 0
-        var fileW = fileIdeal
-        var items: [(NSView, CGFloat)] = []
-        while true {
-            let icons = level >= 1
-            items = []
-            if level < 4 { items.append((newButton, icons ? iconW : textW(newButton))) }
-            items.append((checkButton, icons ? iconW : textW(checkButton)))
-            items.append((runButton, icons ? iconW : textW(runButton)))
-            if backShown { items.append((backButton, icons ? iconW : textW(backButton))) }
-            if level < 3 { items.append((inputPopup, inputPopup.intrinsicContentSize.width + 6)) }
-            if askShown { items.append((askButton, icons ? iconW : textW(askButton))) }
-            if level < 2 { items.append((modePopup, modePopup.intrinsicContentSize.width + 6)) }
-            if level >= 2 { items.append((moreButton, (46 * sc).rounded())) }
-            let fixed = items.reduce(0) { $0 + $1.1 + gap }
-            fileW = min(fileIdeal, avail - fixed - gap)    // 檔名選單後面也要留一個間距
-            if fileW >= fileMin || level == 4 { fileW = max(60, fileW); break }
-            level += 1
-        }
-        barLevel = level
-        for v in [newButton, checkButton, runButton, backButton, inputPopup, askButton, modePopup, moreButton] as [NSView] { v.isHidden = true }
-        askButton.isHidden = !askShown
-        for b in [newButton, checkButton, runButton, backButton, askButton] {
-            let icons = level >= 1
+        let runFullTitle = runPanel.isRunning ? L("停止") : L("執行 F10")
+        let input = ToolbarLayoutInput(
+            availableWidth: bounds.width,
+            scale: sc,
+            font: barFont,
+            runTitle: runFullTitle,
+            checkTitle: L("檢查 F9"),
+            backTitle: L("返回程式碼"),
+            askTitle: L("問 AI"),
+            inputTitle: inputFullTitle,
+            refTitle: refFullTitle,
+            modeTitle: L("版面"),
+            showBack: backShown,
+            showAsk: askShown
+        )
+        let result = Self.computeToolbarLayout(input)
+        barLevel = result.barLevel
+        let icons = result.iconOnly
+
+        let viewMap: [ToolbarControlID: NSView] = [
+            .file: filePopup,
+            .run: runButton,
+            .check: checkButton,
+            .back: backButton,
+            .input: inputPopup,
+            .ref: refPopup,
+            .ask: askButton,
+            .mode: modePopup,
+            .more: moreButton,
+        ]
+        for v in viewMap.values { v.isHidden = true }
+
+        applyRunButtonStyle(iconOnly: icons)
+        let secondaryTitles: [(NSButton, String)] = [
+            (checkButton, L("檢查 F9")),
+            (backButton, L("返回程式碼")),
+            (askButton, L("問 AI")),
+        ]
+        for (b, full) in secondaryTitles {
             b.imagePosition = icons ? .imageOnly : .imageLeading
-            b.title = icons ? "" : (fullTitles[b] ?? "")     // 圖示模式：名字在 tooltip 和「⋯」裡
+            b.title = icons ? "" : full
         }
-        let y = ((barHeight - ctl) / 2).rounded()
-        var x = margin
-        filePopup.frame = NSRect(x: x, y: y, width: fileW, height: ctl); x += fileW + gap
-        for (v, w) in items {
+        inputPopup.imagePosition = icons ? .imageOnly : .imageLeading
+        inputPopup.item(at: 0)?.title = icons ? "" : inputFullTitle
+        refPopup.imagePosition = icons ? .imageOnly : .imageLeading
+        refPopup.item(at: 0)?.title = icons ? "" : refFullTitle
+        modePopup.imagePosition = icons ? .imageOnly : .imageLeading
+        modePopup.item(at: 0)?.title = icons ? "" : L("版面")
+
+        for item in result.items {
+            guard let v = viewMap[item.id] else { continue }
             v.isHidden = false
-            v.frame = NSRect(x: x, y: y, width: w, height: ctl); x += w + gap
+            v.frame = item.frame
         }
-        if level >= 2 { rebuildMore(level: level) }
+        if result.barLevel >= 2 { rebuildMore(level: result.barLevel) }
     }
 
-    /// 「⋯」選單：收進來的新檔案、輸入、版面（有選項的做成子選單，目前的打勾）
-    private func rebuildMore(level: Int) {
-        let key = "\(level)|\(mode.rawValue)|\(showingRun)|\(file ?? "")|\(inputPopup.title)|\(UIScale.shared.factor)"
-        guard key != moreKey else { return }
-        moreKey = key
-        let m = NSMenu()
-        m.font = NSFont.systemFont(ofSize: 13 * sc)
-        if showingRun {
-            let b = NSMenuItem(title: L("返回程式碼"), action: #selector(backToCode), keyEquivalent: "")
-            b.target = self; m.addItem(b)
-            m.addItem(.separator())
+    private func toolbarReport(width: CGFloat) -> ToolbarReport {
+        if let m = filePopup.menu { menuNeedsUpdate(m) }
+        refreshInput()
+        refreshRefMenu()
+        if barLevel >= 2 { moreKey = ""; rebuildMore(level: barLevel) }
+
+        let viewMap: [ToolbarControlID: NSView] = [
+            .file: filePopup,
+            .run: runButton,
+            .check: checkButton,
+            .back: backButton,
+            .input: inputPopup,
+            .ref: refPopup,
+            .ask: askButton,
+            .mode: modePopup,
+            .more: moreButton,
+        ]
+        let idMap: [ToolbarControlID: String] = [
+            .file: "codelab.file",
+            .run: "codelab.run",
+            .check: "codelab.check",
+            .back: "codelab.back",
+            .input: "codelab.input",
+            .ref: "codelab.ref",
+            .ask: "codelab.ask",
+            .mode: "codelab.mode",
+            .more: "codelab.more",
+        ]
+        var controls: [ToolbarReportControl] = []
+        var visibleFrames: [(String, NSRect)] = []
+        for id in ToolbarControlID.allCases {
+            guard let view = viewMap[id] else { continue }
+            let frame = view.frame
+            let reportTitle: String
+            switch id {
+            case .file:
+                reportTitle = filePopup.titleOfSelectedItem ?? ""
+            case .run:
+                reportTitle = runPanel.isRunning ? L("停止") : L("執行 F10")
+            case .check:
+                reportTitle = L("檢查 F9")
+            case .back:
+                reportTitle = L("返回程式碼")
+            case .input:
+                reportTitle = inputFullTitle
+            case .ref:
+                reportTitle = refFullTitle
+            case .ask:
+                reportTitle = L("問 AI")
+            case .mode:
+                reportTitle = L("版面")
+            case .more:
+                reportTitle = L("更多")
+            }
+            controls.append(ToolbarReportControl(
+                id: idMap[id] ?? String(describing: id),
+                hidden: view.isHidden,
+                title: reportTitle,
+                frame: [
+                    "x": Double(round(frame.minX * 100) / 100),
+                    "y": Double(round(frame.minY * 100) / 100),
+                    "w": Double(round(frame.width * 100) / 100),
+                    "h": Double(round(frame.height * 100) / 100),
+                ]
+            ))
+            if !view.isHidden { visibleFrames.append((idMap[id] ?? "", frame)) }
         }
-        if level >= 4 {
-            let n = NSMenuItem(title: L("新檔案"), action: #selector(newFile), keyEquivalent: ""); n.target = self; m.addItem(n)
+        let sorted = visibleFrames.sorted { $0.1.minX < $1.1.minX }
+        var hasOverlap = false
+        for i in 0..<(sorted.count > 0 ? sorted.count - 1 : 0) {
+            if sorted[i].1.maxX > sorted[i + 1].1.minX { hasOverlap = true }
         }
-        if level >= 3 {
-            let it = NSMenuItem(title: L("輸入"), action: nil, keyEquivalent: "")
-            let sub = NSMenu(); for i in inputMenuItems() { sub.addItem(i) }
-            it.submenu = sub; m.addItem(it)
+        let hasOverflow = visibleFrames.contains {
+            $0.1.minX < 0 || $0.1.maxX > width
+        }
+        let rightmostId = sorted.last?.0 ?? ""
+        let running = runPanel.isRunning
+        let fullRunTitle = running ? L("停止") : L("執行 F10")
+        let fileItems = filePopup.menu?.items.map { $0.isSeparatorItem ? "---" : $0.title } ?? []
+        let moreItems = barLevel >= 2 ? menuItemReport(moreMenu) : []
+        let fontName = barFont.fontName
+        let runLayerColor = Self.describeLayerColor(runButton.layer?.backgroundColor)
+
+        return ToolbarReport(
+            width: Double(round(width * 100) / 100),
+            scale: Double(round(sc * 100) / 100),
+            font: fontName,
+            barLevel: barLevel,
+            iconOnly: barLevel >= 1,
+            runState: ToolbarReportRunState(
+                running: running,
+                title: runButton.title,
+                fullTitle: fullRunTitle,
+                solidColor: runLayerColor.name,
+                layerBackgroundColor: runLayerColor.hex
+            ),
+            refBorderActive: (refPopup.layer?.borderWidth ?? 0) > 0,
+            hasOverlap: hasOverlap,
+            hasOverflow: hasOverflow,
+            rightmostId: rightmostId,
+            controls: controls,
+            filePopupItems: fileItems,
+            moreMenuItems: moreItems,
+            modeTitle: mode.title,
+            showBack: showingRun,
+            showAsk: canAskAI
+        )
+    }
+
+    struct MoreMenuState {
+        let level: Int
+        let mode: Mode
+        let showingRun: Bool
+        let canAskAI: Bool
+        let hasFile: Bool
+        let refEnabled: Bool
+        let scale: CGFloat
+        let font: NSFont
+        let backToolTip: String?
+        let askToolTip: String?
+    }
+
+    static func populateMoreMenu(
+        _ menu: NSMenu,
+        state: MoreMenuState,
+        target: AnyObject?,
+        inputItems: () -> [NSMenuItem],
+        refItems: () -> [NSMenuItem]
+    ) {
+        menu.removeAllItems()
+        menu.autoenablesItems = false
+        menu.font = state.font
+        if state.level >= 3 {
+            var addedAction = false
+            if state.showingRun {
+                let b = NSMenuItem(title: L("返回程式碼"), action: #selector(CodeLabView.backToCode), keyEquivalent: "")
+                b.target = target
+                b.image = symbolImage("chevron.backward", size: 12.5 * state.scale, description: L("返回程式碼"))
+                b.toolTip = state.backToolTip
+                menu.addItem(b)
+                addedAction = true
+            }
+            if state.canAskAI {
+                let a = NSMenuItem(title: L("問 AI"), action: #selector(CodeLabView.askAI), keyEquivalent: "")
+                a.target = target
+                a.image = symbolImage("questionmark.bubble", size: 12.5 * state.scale, description: L("問 AI"))
+                a.toolTip = state.askToolTip
+                menu.addItem(a)
+                addedAction = true
+            }
+            if addedAction { menu.addItem(.separator()) }
+            let it = NSMenuItem(title: L("輸入資料"), action: nil, keyEquivalent: "")
+            if state.hasFile {
+                let sub = NSMenu()
+                sub.autoenablesItems = false
+                sub.font = state.font
+                for i in inputItems() { sub.addItem(i) }
+                it.submenu = sub
+            }
+            it.isEnabled = state.hasFile
+            menu.addItem(it)
+            let refIt = NSMenuItem(title: L("對照範例"), action: nil, keyEquivalent: "")
+            if state.refEnabled {
+                let refSub = NSMenu()
+                refSub.autoenablesItems = false
+                refSub.font = state.font
+                for i in refItems() { refSub.addItem(i) }
+                refIt.submenu = refSub
+            }
+            refIt.isEnabled = state.refEnabled
+            menu.addItem(refIt)
         }
         let layout = NSMenuItem(title: L("版面"), action: nil, keyEquivalent: "")
         let sub = NSMenu()
+        sub.autoenablesItems = false
+        sub.font = state.font
         for md in Mode.allCases {
-            let i = NSMenuItem(title: md.title, action: #selector(pickModeItem(_:)), keyEquivalent: "")
-            i.target = self; i.tag = md.rawValue; i.toolTip = md.detail; i.state = md == mode ? .on : .off
+            let i = NSMenuItem(title: md.title, action: #selector(CodeLabView.pickModeItem(_:)), keyEquivalent: "")
+            i.target = target
+            i.tag = md.rawValue
+            i.toolTip = md.detail
+            i.state = md == state.mode ? .on : .off
             sub.addItem(i)
         }
-        layout.submenu = sub; m.addItem(layout)
-        moreMenu = m
+        layout.submenu = sub
+        menu.addItem(layout)
+    }
+
+    /// 「⋯」選單：收進來的返回程式碼、問 AI、輸入資料、對照範例、版面（有選項的做成子選單，目前的打勾）
+    private func rebuildMore(level: Int) {
+        let key = "\(level)|\(mode.rawValue)|\(showingRun)|\(canAskAI)|\(file ?? "")|\(inputFullTitle)|\(refActive)|\(refFile ?? "")|\(refFromClipboard)|\(refPopup.isEnabled)|\(UIScale.shared.factor)|\(InterfaceFont.postScriptName)|\(Prefs.shared.codeLabAIOnRight)"
+        guard key != moreKey else { return }
+        moreKey = key
+        Self.populateMoreMenu(
+            moreMenu,
+            state: MoreMenuState(
+                level: level,
+                mode: mode,
+                showingRun: showingRun,
+                canAskAI: canAskAI,
+                hasFile: file != nil,
+                refEnabled: refPopup.isEnabled,
+                scale: sc,
+                font: barFont,
+                backToolTip: backButton.toolTip,
+                askToolTip: askButton.toolTip
+            ),
+            target: self,
+            inputItems: { self.inputMenuItems() },
+            refItems: { self.refMenuItems() }
+        )
+    }
+
+    private func refreshMoreMenu() {
+        refreshInput()
+        refreshRefMenu()
+        moreKey = ""
+        rebuildMore(level: barLevel)
     }
 
     @objc private func showMore() {
-        refreshInput()
-        moreKey = ""; rebuildMore(level: barLevel)      // 彈出前重建：打勾的版面、輸入選項一定是現在的
+        // moreMenu.delegate = self：popUp 彈出前會觸發 menuNeedsUpdate(moreMenu)，重掃輸入／對照檔並強制重建
         moreMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.height + 2), in: moreButton)
     }
 
@@ -699,6 +1526,11 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     func applyTheme(_ t: Theme) {
         theme = t
         runPanel.theme = t
+        applyRunButtonStyle(iconOnly: barLevel >= 1)
+        applyRefPopupStyle()
+        fileBar.applyTheme(t)
+        dragRefOverlay.applyTheme(t)
+        fileBarDivider.needsDisplay = true
         guard ready else { return }
         let pal = t.palette(for: effectiveAppearance)
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -708,8 +1540,9 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     // MARK: 檔案
 
     private static let exts = ["cpp", "cc", "cxx", "c", "h", "hpp", "py", "txt", "in"]
+    static let supportedExtensions: Set<String> = Set(exts)
     /// 編輯器可開啟的檔案上限（2 MB）：避免幾十 MB 的競賽測資 .in／輸出 .txt 塞進 Monaco 卡死主執行緒
-    private static let maxOpenBytes: UInt64 = 2 * 1024 * 1024
+    static let maxOpenBytes: UInt64 = 2 * 1024 * 1024
 
     private static func canAutoOpen(_ path: String) -> Bool {
         var isDir: ObjCBool = false
@@ -723,45 +1556,92 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         return candidates.first(where: { CodeRunner.isRunnable($0) }) ?? candidates.first
     }
 
+    /// 單次掃描練習資料夾（排除資料夾／工作區外 symlink、單次 stat、筆數上限）；filePopup 與檔案欄共用同一份結果。
+    private func scanSourceFiles() -> CodeLabFileScanResult {
+        fileScanCount += 1
+        return CodeLabFileBarModel.scanSourceFiles(
+            in: directory,
+            extensions: Self.supportedExtensions,
+            limit: CodeLabFileBarModel.defaultMaxFiles,
+            currentFilePath: file
+        )
+    }
+
     /// 資料夾裡的程式檔（相對路徑）：最上層加往下一層子資料夾（programming_language 是 c++／python 分開放；bin 是執行檔不算）
     private func sourceFiles() -> [String] {
-        let fm = FileManager.default
-        let top = ((try? fm.contentsOfDirectory(atPath: directory)) ?? []).filter { !$0.hasPrefix(".") && $0 != "bin" }
-        var names = top
-        for d in top {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: (directory as NSString).appendingPathComponent(d), isDirectory: &isDir), isDir.boolValue else { continue }
-            names += ((try? fm.contentsOfDirectory(atPath: (directory as NSString).appendingPathComponent(d))) ?? []).filter { !$0.hasPrefix(".") }.map { d + "/" + $0 }
-        }
-        return names.filter { Self.exts.contains(($0 as NSString).pathExtension.lowercased()) }
-            .sorted { a, b in
-                let da = (try? fm.attributesOfItem(atPath: (directory as NSString).appendingPathComponent(a))[.modificationDate] as? Date) ?? .distantPast
-                let db = (try? fm.attributesOfItem(atPath: (directory as NSString).appendingPathComponent(b))[.modificationDate] as? Date) ?? .distantPast
-                return da > db
-            }
+        (activeReusableScan ?? scanSourceFiles()).entries.map(\.relativePath)
     }
 
     private func relativePath(of path: String) -> String {
-        let dirPrefix = (directory as NSString).standardizingPath + "/"
-        let std = (path as NSString).standardizingPath
-        return std.hasPrefix(dirPrefix) ? String(std.dropFirst(dirPrefix.count)) : (std as NSString).lastPathComponent
+        CodeLabFileBarModel.relativePath(of: path, in: directory)
     }
 
-    private func reloadFiles() {
+    private func reloadFiles(from existingScan: CodeLabFileScanResult? = nil, scrollToCurrent: Bool = false) {
         filePopup.removeAllItems()
-        let files = sourceFiles()
-        if files.isEmpty {
-            filePopup.addItem(withTitle: L("（還沒有程式檔，按「新檔案」）"))
-            filePopup.lastItem?.isEnabled = false
-            return
-        }
+        let rawScan = existingScan ?? scanSourceFiles()
+        let scan = existingScan != nil
+            ? CodeLabFileBarModel.ensuringCurrentFile(
+                in: rawScan,
+                currentFilePath: file,
+                directory: directory,
+                extensions: Self.supportedExtensions
+            )
+            : rawScan
+        fileBarScanTruncated = scan.truncated
+        fileBarScanCapExceeded = scan.sawMoreThanScanCap
+        fileBarScanLimit = scan.limit
+        let files = scan.entries.map(\.relativePath)
+        knownFileRelativePaths = Set(files)
         let cur = file.map(relativePath(of:))
-        for f in files {
-            let isCur = (f == cur)
-            filePopup.addItem(withTitle: (isCur && dirty) ? "● " + f : f)
-            filePopup.lastItem?.representedObject = f
-            if isCur, let item = filePopup.lastItem { filePopup.select(item) }
+        if files.isEmpty {
+            filePopup.addItem(withTitle: L("（還沒有程式檔，點此開新檔案）"))
+            filePopup.lastItem?.isEnabled = false
+            filePopup.selectItem(at: 0)
+        } else {
+            for f in files {
+                let isCur = cur != nil && CodeLabFileBarModel.isSameRelativePath(f, cur!)
+                filePopup.addItem(withTitle: (isCur && dirty) ? "● " + f : f)
+                filePopup.lastItem?.representedObject = f
+                filePopup.lastItem?.isEnabled = true
+                if isCur, let item = filePopup.lastItem { filePopup.select(item) }
+            }
         }
+        filePopup.menu?.addItem(.separator())
+        let newItem = NSMenuItem(title: L("新檔案…"), action: #selector(newFileFromMenu), keyEquivalent: "")
+        newItem.target = self
+        newItem.isEnabled = true
+        newItem.image = Self.symbolImage("doc.badge.plus", size: 12.5 * sc, description: L("新檔案"))
+        filePopup.menu?.addItem(newItem)
+        filePopup.menu?.font = barFont
+
+        let tree = CodeLabFileBarModel.buildTree(from: scan.entries)
+        fileBar.update(
+            tree: tree,
+            currentRelativePath: cur,
+            dirty: dirty,
+            truncated: scan.truncated,
+            sawMoreThanScanCap: scan.sawMoreThanScanCap,
+            limit: scan.limit,
+            scrollToCurrent: scrollToCurrent
+        )
+    }
+
+    private func syncFileSelection(scrollToVisible: Bool) {
+        let cur = file.map(relativePath(of:))
+        if let cur {
+            for item in filePopup.itemArray {
+                if let rel = item.representedObject as? String, CodeLabFileBarModel.isSameRelativePath(rel, cur) {
+                    filePopup.select(item)
+                    break
+                }
+            }
+        }
+        fileBar.selectFile(relativePath: cur, scrollToVisible: scrollToVisible)
+    }
+
+    @objc private func newFileFromMenu() {
+        reloadFiles()
+        newFile()
     }
 
     /// 未存檔標記：在檔案選單目前那一項前面加「● 」，存好就拿掉（只改選單標題，不每次打字都重掃磁碟）
@@ -769,15 +1649,20 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         let cur = file.map(relativePath(of:))
         for item in filePopup.itemArray {
             guard let rel = item.representedObject as? String else { continue }
-            item.title = (rel == cur && dirty) ? "● " + rel : rel
+            let isCur = cur != nil && CodeLabFileBarModel.isSameRelativePath(rel, cur!)
+            item.title = (isCur && dirty) ? "● " + rel : rel
         }
         filePopup.needsDisplay = true
+        fileBar.updateDirtyState(currentRelativePath: cur, dirty: dirty)
     }
 
-    /// 點開檔案／輸入下拉選單時重新掃一次資料夾，外面剛下載或放進來的範例檔、.in 測資馬上找得到
+    /// 點開檔案／輸入／對照／版面／更多下拉選單時重新掃描並同步打勾
     func menuNeedsUpdate(_ menu: NSMenu) {
         if menu === filePopup.menu { reloadFiles() }
         else if menu === inputPopup.menu { refreshInput() }
+        else if menu === refPopup.menu { refreshRefMenu() }
+        else if menu === modePopup.menu { refreshModeMenu() }
+        else if menu === moreMenu { refreshMoreMenu() }
     }
 
     // MARK: 問 AI
@@ -832,25 +1717,44 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
 
     // MARK: 輸入檔（stdin）
 
-    /// 工具列的「輸入：…」選單：自己打字／自動找到的檔（<檔名>.in、input.txt）／使用者指定的檔／選擇輸入檔…。選擇照檔案記
+    /// 工具列的「輸入資料：…」選單：自己打字／自動找到的檔（<檔名>.in、input.txt）／使用者指定的檔／選擇輸入檔…。選擇照檔案記
     private func refreshInput() {
         moreKey = ""     // ⋯ 選單裡的輸入子選單跟著重建
         inputPopup.removeAllItems()
-        let f = NSFont.systemFont(ofSize: 13 * sc)
+        let f = barFont
+        let iconOnly = barLevel >= 1
         guard let file else {
-            inputPopup.addItem(withTitle: L("輸入：打字")); inputPopup.isEnabled = false; needsLayout = true; return
+            inputFullTitle = L("輸入資料：打字")
+            inputUsingFile = false
+            inputPopup.addItem(withTitle: iconOnly ? "" : inputFullTitle)
+            inputPopup.item(at: 0)?.image = Self.symbolImage("keyboard", size: 12.5 * sc, description: L("輸入資料"))
+            inputPopup.imagePosition = iconOnly ? .imageOnly : .imageLeading
+            inputPopup.isEnabled = false
+            inputPopup.toolTip = L("執行時的輸入：用檔案當輸入（<檔名>.in 或 input.txt，在程式旁邊），或自己在執行結果裡打字") + "\n" + inputFullTitle
+            needsLayout = true
+            return
         }
         inputPopup.isEnabled = true
         let choice = appDefaults.string(forKey: CodeRunner.inputChoiceKey(file))
         let auto = CodeRunner.autoInput(for: file)
         func name(_ p: String) -> String { (p as NSString).lastPathComponent }
         // 按鈕上的短標題：目前這個檔案的輸入是什麼
-        var shortTitle = L("輸入：打字")
+        var shortTitle = L("輸入資料：打字")
+        var usingFile = false
         if choice != "typing" {
-            if let c = choice, c != "auto", !c.isEmpty, FileManager.default.fileExists(atPath: c) { shortTitle = L("輸入：\(name(c))") }
-            else if let a = auto { shortTitle = L("輸入：\(name(a))") }
+            if let c = choice, c != "auto", !c.isEmpty, FileManager.default.fileExists(atPath: c) {
+                shortTitle = L("輸入資料：\(name(c))")
+                usingFile = true
+            } else if let a = auto {
+                shortTitle = L("輸入資料：\(name(a))")
+                usingFile = true
+            }
         }
-        inputPopup.addItem(withTitle: shortTitle)      // 下拉式按鈕的第一項＝按鈕上的字
+        inputFullTitle = shortTitle
+        inputUsingFile = usingFile
+        inputPopup.addItem(withTitle: iconOnly ? "" : shortTitle)      // 下拉式按鈕的第一項＝按鈕上的字
+        inputPopup.item(at: 0)?.image = Self.symbolImage(usingFile ? "doc.text" : "keyboard", size: 12.5 * sc, description: L("輸入資料"))
+        inputPopup.imagePosition = iconOnly ? .imageOnly : .imageLeading
         for i in inputMenuItems() { inputPopup.menu?.addItem(i) }
         inputPopup.menu?.font = f
         inputPopup.toolTip = L("執行時的輸入：用檔案當輸入（<檔名>.in 或 input.txt，在程式旁邊），或自己在執行結果裡打字") + "\n" + shortTitle
@@ -902,12 +1806,87 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         }
     }
 
+    /// 工具列檔案下拉與左側檔案欄共用的換檔入口：走 saveIfDirty＋isSwitchingFile 防重入；
+    /// 僅 focusAfter=true 且成功開檔／同檔才把焦點交回編輯器；任何失敗／取消／重入／同檔路徑皆還原檔案欄反白。
+    func switchToFile(relativePath: String, focusAfter: Bool, completion: ((CodeLabFileSwitchOutcome) -> Void)? = nil) {
+        if isSwitchingFile {
+            syncFileSelection(scrollToVisible: false)
+            completion?(.reentryBlocked)
+            return
+        }
+        let scan = scanSourceFiles()
+        guard let entry = scan.entries.first(where: { CodeLabFileBarModel.isSameRelativePath($0.relativePath, relativePath) }) else {
+            setStatus(L("檔案不見了"))
+            reloadFiles(from: scan)
+            completion?(.deleted)
+            return
+        }
+        let target = entry.fullPath
+        if let cur = file, CodeLabFileBarModel.isSameNormalizedPath(target, cur) {
+            syncFileSelection(scrollToVisible: false)
+            if focusAfter { focusEditor() }
+            completion?(.sameFile)
+            return
+        }
+        saveIfDirty(failed: { [weak self] in
+            self?.reloadFiles(from: scan)
+            completion?(.saveFailed)
+        }) { [weak self] in
+            guard let self else {
+                completion?(.openFailed)
+                return
+            }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: target, isDirectory: &isDir), !isDir.boolValue else {
+                self.setStatus(L("檔案不見了"))
+                self.reloadFiles()
+                completion?(.deleted)
+                return
+            }
+            let opened = self.open(target, existingScan: scan)
+            if opened {
+                if focusAfter { self.focusEditor() }
+                completion?(.switched)
+            } else {
+                self.syncFileSelection(scrollToVisible: false)
+                completion?(.openFailed)
+            }
+        }
+    }
+
     @objc private func pickFile() {
         let raw = (filePopup.selectedItem?.representedObject as? String) ?? filePopup.titleOfSelectedItem
-        guard let name = raw, sourceFiles().contains(name) else { return }
-        let target = (directory as NSString).appendingPathComponent(name)
-        if target == file { return }
-        saveIfDirty(failed: { [weak self] in self?.reloadFiles() }) { [weak self] in self?.open(target) }
+        guard let name = raw else { reloadFiles(); return }
+        switchToFile(relativePath: name, focusAfter: true)
+    }
+
+    private func userToggleFileBar() {
+        // 窄寬自動收合中（使用者偏好仍是展開）：不把 userCollapsed 翻成 true，避免拉寬後回不去
+        if fileBarAutoCollapsed && !fileBarUserCollapsed {
+            setStatus(L("視窗較窄，先拉寬再展開檔案欄"))
+            return
+        }
+        fileBarUserCollapsed.toggle()
+        CodeLabFileBarPrefs.writeCollapsed(fileBarUserCollapsed)
+        needsLayout = true
+    }
+
+    private func userResizeFileBar(to localX: CGFloat) {
+        let clamped = CodeLabFileBarLayout.clampUserWidth(localX, scale: sc)
+        fileBarUserWidth = clamped
+        CodeLabFileBarPrefs.writeWidth(clamped)
+        needsLayout = true
+    }
+
+    private func refreshFileBarByUser() {
+        reloadFiles()
+        if fileBarScanTruncated {
+            setStatus(CodeLabFileBarModel.truncationNotice(
+                truncated: fileBarScanTruncated,
+                sawMoreThanScanCap: fileBarScanCapExceeded,
+                limit: fileBarScanLimit
+            ))
+        }
     }
 
     private static func starterTemplate(for ext: String) -> String {
@@ -930,7 +1909,7 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         a.addButton(withTitle: L("建立"))
         a.addButton(withTitle: L("取消"))
         a.window.initialFirstResponder = tf
-        guard a.runModal() == .alertFirstButtonReturn else { return }
+        guard AlertFieldFocus.runModal(a, field: tf) == .alertFirstButtonReturn else { return }
         var name = tf.stringValue.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         let rawParts = name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -963,23 +1942,24 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     }
 
     /// 打開檔案：UTF-8 讀不懂就當 Big5（老師給的 Windows 檔），存檔時轉成 UTF-8
-    func open(_ path: String) {
+    @discardableResult
+    func open(_ path: String, existingScan: CodeLabFileScanResult? = nil) -> Bool {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue,
               let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
             setStatus(L("打不開 \(path)"))
             reloadFiles()
-            return
+            return false
         }
         let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         if size > Self.maxOpenBytes {
             let name = (path as NSString).lastPathComponent
             let mb = String(format: "%.1f MB", Double(size) / 1_048_576)
             setStatus(L("檔案太大（\(mb)），不載入編輯器：\(name)（仍可選為輸入檔）"))
-            reloadFiles()
-            return
+            reloadFiles(from: existingScan)
+            return false
         }
-        guard let data = FileManager.default.contents(atPath: path) else { setStatus(L("打不開 \(path)")); reloadFiles(); return }
+        guard let data = FileManager.default.contents(atPath: path) else { setStatus(L("打不開 \(path)")); reloadFiles(from: existingScan); return false }
         let decoded = Self.decodeFile(data)
         let text = decoded?.text
         var note = ""
@@ -989,7 +1969,7 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         guard let text else {
             let name = (path as NSString).lastPathComponent
             setStatus(L("這個檔案的編碼讀不出來，不開啟：\(name)"))
-            reloadFiles()       // 下拉選單選回現在開著的檔
+            reloadFiles(from: existingScan)       // 下拉選單選回現在開著的檔
             if appDefaults === UserDefaults.standard {
                 let a = NSAlert()
                 a.alertStyle = .warning
@@ -997,7 +1977,7 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
                 a.informativeText = L("\(name) 不是 UTF-8，也不是 Big5，可能是二進位檔或壞掉的檔案。為了不蓋掉原檔，這裡不會打開它。")
                 a.runModal()
             }
-            return
+            return false
         }
         // 換檔前解除執行結束後的按鍵監聽；換畫面也收起舊終端機，避免擋住新開的程式碼
         if !runPanel.isRunning {
@@ -1019,10 +1999,16 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         dirty = false      // Big5 檔只是打開沒改：不算已修改，不然換檔／關格會悄悄用 UTF-8 覆蓋原檔；真的改了編輯器會送 dirty 過來（存檔才轉 UTF-8，開檔時狀態列有說明）
         loadEditor(text, path: path)
         cursorLine = 1; selection = ""
-        reloadFiles()
+        let scanForOpen = existingScan ?? scanSourceFiles()
+        let prevReusableScan = activeReusableScan
+        activeReusableScan = scanForOpen
+        defer { activeReusableScan = prevReusableScan }
+        reloadFiles(from: scanForOpen, scrollToCurrent: true)
         refreshInput()
         setStatus(note.isEmpty ? (path as NSString).lastPathComponent : note)
         offerRecovery(path: path, diskText: text, diskDate: attrs[.modificationDate] as? Date)
+        handleRightFileOpened(path)
+        return true
     }
 
     /// 檔案內容解碼：UTF-8，不行再當 Big5（老師給的 Windows 檔）。都不行回 nil（二進位檔、別的編碼）。開檔和存檔前比對磁碟共用，兩邊對「讀得懂」的定義才一致
@@ -1208,6 +2194,15 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
             if file == targetFile {
                 diskBaseline = text; dirty = false
                 js("cl.saved(\(Self.jsString(editorToken)), \(Self.jsString(text)))")
+            }
+            if CodeLabFileBarModel.shouldReloadAfterSave(
+                savedPath: targetFile,
+                directory: directory,
+                existingRelativePaths: knownFileRelativePaths
+            ) {
+                reloadFiles()
+            } else {
+                updateDirtyIndicator()
             }
             return true
         } catch {
@@ -1425,10 +2420,12 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
             } else {
                 setStatus(L("按「新檔案」開始寫程式（資料夾：\(ClaudeEnvs.tilde(directory))）"))
             }
+            restoreSavedRefIfNeeded()
         case "changed":
             guard o["path"] as? String == file, o["token"] as? String == editorToken,
                   pendingRecovery == nil else { break }
             dirty = true
+            throttledCheckRefExists()
         case "recovery":
             guard o["path"] as? String == file, o["token"] as? String == editorToken,
                   let path = file, let text = o["text"] as? String else { break }
@@ -1456,6 +2453,10 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
             guard let sent = o["path"] as? String, !sent.isEmpty else { setStatus(L("先選一個檔案或按「新檔案」")); break }
             guard sent == file, o["token"] as? String == editorToken else { break }
             if let t = o["text"] as? String { doRun(t, targetFile: sent) }
+        case "toggleRef":
+            _ = toggleRef(focusEditor: true)
+        case "closeRef":
+            closeRef(clearSaved: true, focusEditor: true)
         case "log": NSLog("codelab: \(o["text"] ?? "")")
         default: break
         }
@@ -1527,6 +2528,30 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
 
     /// 測試用（main.swift 的 --codelab）：按檢查／執行，等狀態列有結果再回報；context＝給 Claude 的那行
     func testAction(_ act: String, _ done: @escaping (String) -> Void) {
+        if act == "pasteboard-write-count" {
+            done(AppPasteboard.writeCountHookJSON(args: ProcessInfo.processInfo.arguments))
+            return
+        }
+        if act == "toolbar" || act.hasPrefix("toolbar=") {
+            let w = act == "toolbar" ? bounds.width : CGFloat(Double(String(act.dropFirst("toolbar=".count))) ?? 800)
+            let saved = frame
+            frame.size.width = w
+            layoutSubtreeIfNeeded()
+            let metrics = Self.toolbarMetrics(scale: sc, font: barFont)
+            layoutBar(controlHeight: metrics.controlHeight, barHeight: metrics.barHeight)
+            refreshInput()
+            refreshRefMenu()
+            if barLevel >= 2 { moreKey = ""; rebuildMore(level: barLevel) }
+            needsDisplay = true
+            displayIfNeeded()
+
+            let report = toolbarReport(width: w)
+            frame = saved
+            needsLayout = true
+            DispatchQueue.main.async { [weak self] in self?.needsLayout = true }
+            done(Self.toolbarReportJSON(report))
+            return
+        }
         // switch=<路徑>：走跟下拉選檔一樣的路（改過的先存再換），給 Big5 考題用
         if act.hasPrefix("switch=") {
             let target = String(act.dropFirst("switch=".count))
@@ -1578,7 +2603,7 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
                 self.layer?.backgroundColor = oldBG
                 self.frame = saved
                 self.needsLayout = true
-                done("titles=\([self.newButton, self.checkButton, self.runButton, self.askButton].map { $0.title }) width=\(Int(w)) level=\(level) status=\(self.status.stringValue) askShown=\(!self.askButton.isHidden)")
+                done("titles=\([self.runButton, self.checkButton, self.askButton].map { $0.title }) width=\(Int(w)) level=\(level) status=\(self.status.stringValue) askShown=\(!self.askButton.isHidden)")
             }
         // ── 測試專用（codenv_2 加的）：編輯器內容、紅線、按鈕狀態、停止、起手式模板 ──
         case _ where act.hasPrefix("js="):     // 在編輯器網頁跑一段 JS，回報結果（例如 js=JSON.stringify(monaco.editor.getModelMarkers({}).map(m=>[m.startLineNumber,m.message])) ）
@@ -1609,6 +2634,18 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
         case "mode1", "mode2", "mode3", "mode4":
             setMode(Mode(rawValue: Int(act.dropFirst(4))!)!)
             done("mode=\(mode.rawValue)")
+        case _ where act == "select" || act.hasPrefix("select="):
+            let text = act.hasPrefix("select=") ? String(act.dropFirst("select=".count)) : "int main()"
+            selection = text
+            let endCol = max(2, text.count + 1)
+            js("(() => { const ed = monaco.editor.getEditors()[0]; if (ed && ed.getModel()) { const m = ed.getModel(); ed.setSelection(new monaco.Selection(1, 1, 1, Math.min(m.getLineMaxColumn(1), \(endCol)))); } })()")
+            done("selectionLength=\(selection.count) canAskAI=\(canAskAI)")
+        case "runstart":
+            run()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self else { return }
+                done("running=\(self.runPanel.isRunning) showingRun=\(self.showingRun)")
+            }
         case _ where act.hasPrefix("edkey="):   // 測試：聊天室有灰字建議、游標在編輯器時按 Tab 或 /，回報焦點和輸入框有沒有被搶
             guard let w = window, let c = sequence(first: superview, next: { $0?.superview }).compactMap({ $0 as? ChatPane }).first else { done("找不到聊天室"); return }
             c.inputBar.textView.string = ""
@@ -1645,7 +2682,1114 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
                 guard let self else { return }
                 done("mode=\(self.mode.rawValue) split=\(self.split.isVertical ? "左右" : "上下")×\(self.split.arrangedSubviews.count) showingRun=\(self.showingRun) runWindow=\(self.runWindow?.isVisible == true) waiting=\(self.keyMonitor != nil) focus=\(fr) markers=\(r ?? "?") lab=\(Int(self.frame.width))x\(Int(self.frame.height)) term=\(Int(self.runPanel.terminal.frame.width))x\(Int(self.runPanel.terminal.frame.height)) text=\(self.runPanel.terminal.withTerminalPublic { t in (0..<min(t.rows, 5)).map { r in (0..<min(t.cols, 40)).compactMap { t.getText(col: $0, row: r) }.joined().trimmingCharacters(in: .whitespaces) }.joined(separator: "⏎") }) chatHidden=\(self.superview?.subviews.first { $0 is WKWebView }?.isHidden ?? false) status=\(self.status.stringValue)")
             }
-        default: done(L("不認得 \(act)"))
+        default:
+            if handleLayoutBTestAction(act, done) { return }
+            if handleRefTestAction(act, done) { return }
+            if handleRefToggleTestAction(act, done) { return }
+            if handleFileBarTestAction(act, done) { return }
+            if handleDragRefTestAction(act, done) { return }
+            done(L("不認得 \(act)"))
+        }
+    }
+
+    // MARK: 版面 B 測試掛鉤（--codelab layoutb / aipos= / typetext= / undo / dragdiv= / pet= / focusmove= / focus= / mode=）
+
+    struct LayoutBSnapshot: Equatable {
+        let aiOnRight: Bool
+        let mode: Int
+        let codeShare: CGFloat
+        let paneWidth: CGFloat
+        let labFrame: NSRect
+        let chatWebFrame: NSRect
+        let inputFrame: NSRect
+        let dividerFrame: NSRect
+        let petReserveW: CGFloat
+        let editorToken: String
+        let file: String?
+        let dirty: Bool
+        let hasToolbar: Bool
+        let runPanelFrame: NSRect
+        let webFrame: NSRect
+        let isRunShown: Bool
+        let toolbarFrame: NSRect
+        let chatHidden: Bool
+    }
+
+    static func parseAIPosArgument(_ raw: String) -> Bool? {
+        switch raw {
+        case "right": return true
+        case "left": return false
+        default: return nil
+        }
+    }
+
+    static func parseFocusMoveDirection(_ raw: String) -> (dx: Int, dy: Int)? {
+        switch raw {
+        case "h": return (-1, 0)
+        case "l": return (1, 0)
+        case "j": return (0, 1)
+        case "k": return (0, -1)
+        default: return nil
+        }
+    }
+
+    static func classifyFirstResponder(isChatInput: Bool, inEditor: Bool, inRun: Bool, inFiles: Bool = false) -> String {
+        if isChatInput { return "chatInput" }
+        if inEditor { return "editor" }
+        if inRun { return "run" }
+        if inFiles { return "files" }
+        return "other"
+    }
+
+    private static func finiteRound(_ v: CGFloat, places: Double = 100) -> Double {
+        let d = Double(v)
+        guard d.isFinite else { return 0 }
+        let r = (d * places).rounded() / places
+        return r == 0 ? 0 : r
+    }
+
+    static func rectDict(_ rect: NSRect) -> [String: Double] {
+        [
+            "x": finiteRound(rect.minX),
+            "y": finiteRound(rect.minY),
+            "w": finiteRound(rect.width),
+            "h": finiteRound(rect.height),
+        ]
+    }
+
+    private static func encodeJSONLine(_ obj: [String: Any]) -> String {
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return json.replacingOccurrences(of: "\n", with: "")
+    }
+
+    static func layoutBSnapshotJSON(_ snapshot: LayoutBSnapshot, extra: [String: Any] = [:]) -> String {
+        var obj: [String: Any] = [
+            "aiOnRight": snapshot.aiOnRight,
+            "mode": snapshot.mode,
+            "codeShare": finiteRound(snapshot.codeShare, places: 10000),
+            "paneWidth": finiteRound(snapshot.paneWidth),
+            "labFrame": rectDict(snapshot.labFrame),
+            "chatWebFrame": rectDict(snapshot.chatWebFrame),
+            "inputFrame": rectDict(snapshot.inputFrame),
+            "dividerFrame": rectDict(snapshot.dividerFrame),
+            "petReserveW": finiteRound(snapshot.petReserveW),
+            "editorToken": snapshot.editorToken,
+            "dirty": snapshot.dirty,
+            "hasToolbar": snapshot.hasToolbar,
+            "runPanelFrame": rectDict(snapshot.runPanelFrame),
+            "webFrame": rectDict(snapshot.webFrame),
+            "isRunShown": snapshot.isRunShown,
+            "toolbarFrame": rectDict(snapshot.toolbarFrame),
+            "chatHidden": snapshot.chatHidden,
+        ]
+        if let file = snapshot.file {
+            obj["file"] = file
+        } else {
+            obj["file"] = NSNull()
+        }
+        for (k, v) in extra {
+            obj[k] = v
+        }
+        return encodeJSONLine(obj)
+    }
+
+    private func enclosingChatPane() -> ChatPane? {
+        sequence(first: superview, next: { $0?.superview }).compactMap { $0 as? ChatPane }.first
+    }
+
+    private func viewRectInChatPane(_ view: NSView, chatPane: ChatPane) -> NSRect {
+        guard !view.isHidden, view.superview != nil, view.window === chatPane.window else { return .zero }
+        return chatPane.convert(view.bounds, from: view)
+    }
+
+    private func currentFirstResponderKind(in chatPane: ChatPane) -> String {
+        guard let fr = window?.firstResponder else { return "other" }
+        let inputTV = chatPane.inputBar.textView
+        let isChatInput = fr === inputTV || ((fr as? NSView)?.isDescendant(of: inputTV) ?? false)
+        let inEditor = (fr as? NSView).map { $0 === web || $0.isDescendant(of: web) } ?? false
+        let inRun = (fr as? NSView).map { $0 === runPanel.terminal || $0.isDescendant(of: runPanel) } ?? false
+        let inFiles = (fr as? NSView).map { $0 === fileBar || $0.isDescendant(of: fileBar) } ?? false
+        return Self.classifyFirstResponder(isChatInput: isChatInput, inEditor: inEditor, inRun: inRun, inFiles: inFiles)
+    }
+
+    private func buildLayoutBSnapshot(in chatPane: ChatPane) -> LayoutBSnapshot {
+        let barVisible = !bar.isHidden && bar.superview != nil && bar.frame.width > 0 && bar.frame.height > 0
+        let runCoversBar = showingRun && !runPanel.isHidden && runPanel.superview === self && runPanel.frame.intersects(bar.frame)
+        return LayoutBSnapshot(
+            aiOnRight: Prefs.shared.codeLabAIOnRight,
+            mode: mode.rawValue,
+            codeShare: chatPane.codeShareForTest,
+            paneWidth: chatPane.bounds.width,
+            labFrame: chatPane.convert(bounds, from: self),
+            chatWebFrame: chatPane.chatWebFrameForTest,
+            inputFrame: chatPane.inputBar.isHidden ? .zero : chatPane.inputBar.frame,
+            dividerFrame: chatPane.codeDividerFrameForTest,
+            petReserveW: chatPane.effectivePetReserveForTest.width,
+            editorToken: editorTokenForTest,
+            file: file,
+            dirty: dirty,
+            hasToolbar: barVisible && !runCoversBar,
+            runPanelFrame: viewRectInChatPane(runPanel, chatPane: chatPane),
+            webFrame: viewRectInChatPane(web, chatPane: chatPane),
+            isRunShown: showingRun,
+            toolbarFrame: viewRectInChatPane(bar, chatPane: chatPane),
+            chatHidden: chatPane.isChatHiddenForTest
+        )
+    }
+
+    private func emitLayoutB(in chatPane: ChatPane, includeText: Bool = true, extra: [String: Any] = [:], done: @escaping (String) -> Void) {
+        chatPane.layoutSubtreeIfNeeded()
+        layoutSubtreeIfNeeded()
+        let snapshot = buildLayoutBSnapshot(in: chatPane)
+        guard includeText else {
+            done(Self.layoutBSnapshotJSON(snapshot, extra: extra))
+            return
+        }
+        js("typeof cl !== 'undefined' ? cl.text() : null") { value in
+            var merged = extra
+            if let unpacked = Self.unpackText(value) {
+                merged["text"] = unpacked.text
+            } else if merged["text"] == nil {
+                merged["text"] = ""
+            }
+            done(Self.layoutBSnapshotJSON(snapshot, extra: merged))
+        }
+    }
+
+    static func layoutBHookAllowed(args: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        args.contains("--state-dir")
+    }
+
+    private func handleLayoutBTestAction(_ act: String, _ done: @escaping (String) -> Void) -> Bool {
+        let isLayoutBAct = act == "layoutb"
+            || act == "undo"
+            || act.hasPrefix("aipos=")
+            || act.hasPrefix("typetext=")
+            || act.hasPrefix("dragdiv=")
+            || act.hasPrefix("pet=")
+            || act.hasPrefix("focusmove=")
+            || act.hasPrefix("focus=")
+            || act.hasPrefix("mode=")
+        guard isLayoutBAct else { return false }
+        let writesPrefs = act.hasPrefix("aipos=") || act.hasPrefix("dragdiv=") || act.hasPrefix("mode=")
+            || act.hasPrefix("typetext=") || act == "undo"   // 會改編輯器內容（2 秒後寫進復原檔、可能被自動存檔），一併要求 --state-dir
+        if writesPrefs && !Self.layoutBHookAllowed(args: ProcessInfo.processInfo.arguments) {
+            done(Self.encodeJSONLine([
+                "error": "需要 --state-dir 才能執行寫入偏好的測試掛鉤",
+                "action": act,
+            ]))
+            return true
+        }
+        guard let chatPane = enclosingChatPane() else {
+            done(Self.encodeJSONLine(["error": "找不到 ChatPane"]))
+            return true
+        }
+        if act == "layoutb" {
+            emitLayoutB(in: chatPane, includeText: true, done: done)
+            return true
+        }
+        if act.hasPrefix("aipos=") {
+            let arg = String(act.dropFirst("aipos=".count))
+            guard let onRight = Self.parseAIPosArgument(arg) else {
+                done(Self.encodeJSONLine(["error": "invalid aipos: \(arg)"]))
+                return true
+            }
+            Prefs.shared.codeLabAIOnRight = onRight
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self else { return }
+                self.emitLayoutB(in: chatPane, includeText: true, done: done)
+            }
+            return true
+        }
+        if act.hasPrefix("typetext=") {
+            let payload = String(act.dropFirst("typetext=".count))
+            let script = """
+            (() => {
+              const ed = monaco.editor.getEditors()[0];
+              if (!ed) return false;
+              const m = ed.getModel();
+              if (!m) return false;
+              const line = m.getLineCount();
+              const col = m.getLineMaxColumn(line);
+              ed.pushUndoStop();
+              ed.executeEdits('test', [{ range: new monaco.Range(line, col, line, col), text: \(Self.jsString(payload)), forceMoveMarkers: true }]);
+              ed.pushUndoStop();
+              return true;
+            })()
+            """
+            js(script)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self else { return }
+                self.emitLayoutB(in: chatPane, includeText: true, done: done)
+            }
+            return true
+        }
+        if act == "undo" {
+            js("(() => { const ed = monaco.editor.getEditors()[0]; if (ed) ed.trigger('test', 'undo', null); })()")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self else { return }
+                self.emitLayoutB(in: chatPane, includeText: true, done: done)
+            }
+            return true
+        }
+        if act.hasPrefix("dragdiv=") {
+            let arg = String(act.dropFirst("dragdiv=".count))
+            guard let x = Double(arg), x.isFinite else {
+                done(Self.encodeJSONLine(["error": "invalid dragdiv: \(arg)"]))
+                return true
+            }
+            chatPane.testDragCodeDivider(local: CGFloat(x))
+            emitLayoutB(in: chatPane, includeText: false, done: done)
+            return true
+        }
+        if act.hasPrefix("pet=") {
+            let arg = String(act.dropFirst("pet=".count))
+            guard let w = Double(arg), w.isFinite else {
+                done(Self.encodeJSONLine(["error": "invalid pet: \(arg)"]))
+                return true
+            }
+            chatPane.testPetReserveWidth = max(0, CGFloat(w))
+            chatPane.needsLayout = true
+            chatPane.layoutSubtreeIfNeeded()
+            layoutSubtreeIfNeeded()
+            emitLayoutB(in: chatPane, includeText: false, done: done)
+            return true
+        }
+        if act.hasPrefix("focusmove=") {
+            let arg = String(act.dropFirst("focusmove=".count))
+            guard let dir = Self.parseFocusMoveDirection(arg) else {
+                done(Self.encodeJSONLine(["error": "invalid focusmove: \(arg)"]))
+                return true
+            }
+            let moved = moveFocus(dx: dir.dx, dy: dir.dy, chat: chatPane)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self else { return }
+                let kind = self.currentFirstResponderKind(in: chatPane)
+                self.emitLayoutB(in: chatPane, includeText: false, extra: ["firstResponderKind": kind, "moved": moved], done: done)
+            }
+            return true
+        }
+        if act.hasPrefix("focus=") {
+            let arg = String(act.dropFirst("focus=".count))
+            switch arg {
+            case "chatInput": _ = chatPane.focusInput()
+            case "editor": focusEditor()
+            case "run": window?.makeFirstResponder(runPanel.terminal)
+            default:
+                done(Self.encodeJSONLine(["error": "invalid focus: \(arg)"]))
+                return true
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self else { return }
+                let kind = self.currentFirstResponderKind(in: chatPane)
+                self.emitLayoutB(in: chatPane, includeText: false, extra: ["firstResponderKind": kind], done: done)
+            }
+            return true
+        }
+        if act.hasPrefix("mode=") {
+            let arg = String(act.dropFirst("mode=".count))
+            guard let raw = Int(arg), let target = Mode(rawValue: raw) else {
+                done(Self.encodeJSONLine(["error": "invalid mode: \(arg)"]))
+                return true
+            }
+            setMode(target)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self else { return }
+                self.emitLayoutB(in: chatPane, includeText: false, done: done)
+            }
+            return true
+        }
+        return false
+    }
+
+    // MARK: 檔案欄測試掛鉤（--codelab filebar / fbclick= / fbreentry= / fbsave / fbtoggle / fbwidth= / fbresize= / fbrefresh / fbactivate / fbfocus / fbf10 / fbcollapsefolder= / fbextwrite= / fbextdel= / fbdisk= / fbsnap=）
+
+    static func fileBarTestActionRequiresStateDir(_ act: String) -> Bool {
+        if act == "filebar" { return false }
+        return act == "fbtoggle"
+            || act == "fbrefresh"
+            || act == "fbactivate"
+            || act == "fbfocus"
+            || act == "fbf10"
+            || act == "fbsave"
+            || act.hasPrefix("fbclick=")
+            || act.hasPrefix("fbreentry=")
+            || act.hasPrefix("fbwidth=")
+            || act.hasPrefix("fbresize=")
+            || act.hasPrefix("fbcollapsefolder=")
+            || act.hasPrefix("fbextwrite=")
+            || act.hasPrefix("fbextdel=")
+            || act.hasPrefix("fbdisk=")
+            || act.hasPrefix("fbsnap=")
+    }
+
+    private static func rectsOverlapForDiag(_ a: NSRect, _ b: NSRect) -> Bool {
+        guard a.width > 0.5, a.height > 0.5, b.width > 0.5, b.height > 0.5 else { return false }
+        let inter = a.intersection(b)
+        return !inter.isNull && inter.width > 0.5 && inter.height > 0.5
+    }
+
+    private func buildFileBarSnapshotDict() -> [String: Any] {
+        layoutSubtreeIfNeeded()
+        fileBar.layoutSubtreeIfNeeded()
+        let rawPopup = filePopup.menu?.items.map { $0.isSeparatorItem ? "---" : $0.title } ?? []
+        let cleanedPopup = CodeLabFileBarModel.cleanFilePopupItems(rawPopup)
+        let fbFrame = fileBar.frame
+        let divFrame = fileBarDivider.isHidden ? .zero : fileBarDivider.frame
+        let runRect: NSRect
+        if showingRun && runPanel.superview === self {
+            runRect = runPanel.frame
+        } else if runPanel.superview === split {
+            runRect = convert(runPanel.bounds, from: runPanel)
+        } else {
+            runRect = .zero
+        }
+        let hasOverlap = Self.rectsOverlapForDiag(fbFrame, split.frame)
+            || Self.rectsOverlapForDiag(fbFrame, bar.frame)
+            || Self.rectsOverlapForDiag(fbFrame, status.frame)
+            || (showingRun && Self.rectsOverlapForDiag(fbFrame, runRect))
+            || Self.rectsOverlapForDiag(divFrame, split.frame)
+            || Self.rectsOverlapForDiag(divFrame, fbFrame)
+        let frKind = enclosingChatPane().map { currentFirstResponderKind(in: $0) } ?? "other"
+        let frIsWeb = (window?.firstResponder as? NSView).map { $0 === web || $0.isDescendant(of: web) } ?? false
+        let defaultsCollapsedObj = appDefaults.object(forKey: CodeLabFileBarPrefs.collapsedKey)
+        let defaultsWidthObj = appDefaults.object(forKey: CodeLabFileBarPrefs.widthKey)
+        let defaultsCollapsedVal: Any = defaultsCollapsedObj != nil ? (CodeLabFileBarPrefs.readCollapsed() as Any) : NSNull()
+        let defaultsWidthVal: Any = CodeLabFileBarPrefs.readWidth().map { Self.finiteRound($0) as Any } ?? NSNull()
+        return [
+            "renderedFiles": fileBar.renderedFilePaths(),
+            "renderedRows": fileBar.renderedRowSummaries(),
+            "selectedRow": fileBar.selectedRowIndex,
+            "selectedFile": fileBar.selectedRelativePath.map { $0 as Any } ?? NSNull(),
+            "rawPopupItems": rawPopup,
+            "popupFiles": cleanedPopup,
+            "file": file.map { $0 as Any } ?? NSNull(),
+            "currentRelativePath": file.map { relativePath(of: $0) as Any } ?? NSNull(),
+            "dirty": dirty,
+            "status": status.stringValue,
+            "editorToken": editorToken,
+            "refActive": refActive,
+            "refFile": refFile.map { $0 as Any } ?? NSNull(),
+            "mode": mode.rawValue,
+            "aiOnRight": Prefs.shared.codeLabAIOnRight,
+            "showingRun": showingRun,
+            "scale": Self.finiteRound(sc),
+            "font": barFont.fontName,
+            "labWidth": Self.finiteRound(bounds.width),
+            "labHeight": Self.finiteRound(bounds.height),
+            "userCollapsed": fileBarUserCollapsed,
+            "autoCollapsed": fileBarAutoCollapsed,
+            "effectiveCollapsed": fileBarEffectiveCollapsed,
+            "fileBarWidth": Self.finiteRound(fbFrame.width),
+            "userWidth": fileBarUserWidth.map { Self.finiteRound($0) as Any } ?? NSNull(),
+            "thresholdWidth": Self.finiteRound(fileBarLastThreshold),
+            "fileBarFrame": Self.rectDict(fbFrame),
+            "dividerFrame": Self.rectDict(divFrame),
+            "splitFrame": Self.rectDict(split.frame),
+            "barFrame": Self.rectDict(bar.frame),
+            "statusFrame": Self.rectDict(status.frame),
+            "runPanelFrame": Self.rectDict(runRect),
+            "hasFileBarOverlap": hasOverlap,
+            "truncated": fileBarScanTruncated,
+            "sawMoreThanScanCap": fileBarScanCapExceeded,
+            "scanCount": fileScanCount,
+            "truncationNotice": fileBar.truncationNoticeText,
+            "truncationBannerVisible": fileBar.isTruncationBannerVisible,
+            "collapsedFolders": fileBar.collapsedFolderNames,
+            "defaultsCollapsedExists": defaultsCollapsedObj != nil,
+            "defaultsCollapsedValue": defaultsCollapsedVal,
+            "defaultsWidthExists": defaultsWidthObj != nil,
+            "defaultsWidthValue": defaultsWidthVal,
+            "firstResponderKind": frKind,
+            "firstResponderIsWeb": frIsWeb,
+        ]
+    }
+
+    private func emitFileBarSnapshot(includeText: Bool = false, extra: [String: Any] = [:], done: @escaping (String) -> Void) {
+        var base = buildFileBarSnapshotDict()
+        for (k, v) in extra { base[k] = v }
+        guard ready else {
+            base["edFocus"] = false
+            if includeText && base["text"] == nil { base["text"] = "" }
+            done(Self.encodeJSONLine(base))
+            return
+        }
+        let script = includeText
+            ? "typeof cl !== 'undefined' ? ({ edFocus: !!(cl.refState && cl.refState().edFocus), text: (cl.text && cl.text().text) || '' }) : null"
+            : "typeof cl !== 'undefined' ? ({ edFocus: !!(cl.refState && cl.refState().edFocus) }) : null"
+        js(script) { value in
+            var merged = base
+            if let d = value as? [String: Any] {
+                merged["edFocus"] = (d["edFocus"] as? Bool) ?? (d["edFocus"] as? NSNumber)?.boolValue ?? false
+                if includeText, let t = d["text"] as? String {
+                    merged["text"] = t
+                }
+            } else {
+                merged["edFocus"] = false
+                if includeText && merged["text"] == nil { merged["text"] = "" }
+            }
+            done(Self.encodeJSONLine(merged))
+        }
+    }
+
+    /// canonicalPath 會把 /private/tmp 轉成 /tmp，兩種前綴都接受（仍限在 codenv-test 底下）
+    static func isUnderTestTempRoot(_ path: String) -> Bool {
+        path.hasPrefix("/private/tmp/codenv-test/") || path.hasPrefix("/tmp/codenv-test/")
+    }
+
+    private func handleFileBarTestAction(_ act: String, _ done: @escaping (String) -> Void) -> Bool {
+        let isFileBarAct = act == "filebar" || Self.fileBarTestActionRequiresStateDir(act)
+        guard isFileBarAct else { return false }
+
+        if Self.fileBarTestActionRequiresStateDir(act) && !Self.layoutBHookAllowed(args: ProcessInfo.processInfo.arguments) {
+            done(Self.encodeJSONLine([
+                "error": "需要 --state-dir 才能執行寫入測試掛鉤",
+                "action": act,
+            ]))
+            return true
+        }
+
+        if act == "filebar" {
+            emitFileBarSnapshot(includeText: true, done: done)
+            return true
+        }
+        if act.hasPrefix("fbclick=") {
+            let rel = String(act.dropFirst("fbclick=".count))
+            let scanBefore = fileScanCount
+            fileBar.prepareSimulatedClick(relativePath: rel)
+            switchToFile(relativePath: rel, focusAfter: true) { [weak self] outcome in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    let delta = self.fileScanCount - scanBefore
+                    self.emitFileBarSnapshot(
+                        includeText: true,
+                        extra: ["switchOutcome": outcome.rawValue, "scanDelta": delta],
+                        done: done
+                    )
+                }
+            }
+            return true
+        }
+        if act == "fbsave" {
+            guard ready, let target = file else {
+                done(Self.encodeJSONLine(["error": "editor not ready or no current file"]))
+                return true
+            }
+            let scanBefore = fileScanCount
+            withText { [weak self] text, expected in
+                guard let self else { return }
+                let saved = self.save(text, from: expected, to: target)
+                let delta = self.fileScanCount - scanBefore
+                self.emitFileBarSnapshot(
+                    includeText: false,
+                    extra: ["saved": saved, "scanDelta": delta],
+                    done: done
+                )
+            }
+            return true
+        }
+        if act.hasPrefix("fbreentry=") {
+            let parts = act.dropFirst("fbreentry=".count).split(separator: ";", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else {
+                done(Self.encodeJSONLine(["error": "invalid fbreentry: \(act)"]))
+                return true
+            }
+            let rel1 = parts[0], rel2 = parts[1]
+            var firstOutcome: String?
+            var secondOutcome: String?
+            var secondSelectedAfterReject: String?
+            var finished = false
+            func tryFinish() {
+                guard !finished, let o1 = firstOutcome, let o2 = secondOutcome else { return }
+                finished = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    self.emitFileBarSnapshot(
+                        includeText: false,
+                        extra: [
+                            "firstOutcome": o1,
+                            "secondOutcome": o2,
+                            "selectedAfterSecondReject": secondSelectedAfterReject.map { $0 as Any } ?? NSNull(),
+                        ],
+                        done: done
+                    )
+                }
+            }
+            fileBar.prepareSimulatedClick(relativePath: rel1)
+            switchToFile(relativePath: rel1, focusAfter: true) { outcome in
+                firstOutcome = outcome.rawValue
+                tryFinish()
+            }
+            fileBar.prepareSimulatedClick(relativePath: rel2)
+            switchToFile(relativePath: rel2, focusAfter: true) { [weak self] outcome in
+                secondOutcome = outcome.rawValue
+                secondSelectedAfterReject = self?.fileBar.selectedRelativePath
+                tryFinish()
+            }
+            return true
+        }
+        if act == "fbtoggle" {
+            userToggleFileBar()
+            appDefaults.synchronize()
+            layoutSubtreeIfNeeded()
+            emitFileBarSnapshot(includeText: false, done: done)
+            return true
+        }
+        if act.hasPrefix("fbwidth=") {
+            let arg = String(act.dropFirst("fbwidth=".count))
+            guard let w = Double(arg), w.isFinite, w > 0 else {
+                done(Self.encodeJSONLine(["error": "invalid fbwidth: \(arg)"]))
+                return true
+            }
+            userResizeFileBar(to: CGFloat(w))
+            appDefaults.synchronize()
+            layoutSubtreeIfNeeded()
+            emitFileBarSnapshot(includeText: false, done: done)
+            return true
+        }
+        if act.hasPrefix("fbresize=") {
+            let arg = String(act.dropFirst("fbresize=".count))
+            guard let w = Double(arg), w.isFinite, w >= 0 else {
+                done(Self.encodeJSONLine(["error": "invalid fbresize: \(arg)"]))
+                return true
+            }
+            frame.size.width = CGFloat(w)
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            emitFileBarSnapshot(includeText: false, done: done)
+            return true
+        }
+        if act == "fbrefresh" {
+            refreshFileBarByUser()
+            layoutSubtreeIfNeeded()
+            emitFileBarSnapshot(includeText: false, done: done)
+            return true
+        }
+        if act == "fbactivate" {
+            handleAppDidBecomeActive()
+            layoutSubtreeIfNeeded()
+            emitFileBarSnapshot(includeText: false, done: done)
+            return true
+        }
+        if act == "fbfocus" {
+            let focused = fileBar.focusOutlineView()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self else { return }
+                self.emitFileBarSnapshot(includeText: false, extra: ["focused": focused], done: done)
+            }
+            return true
+        }
+        if act == "fbf10" {
+            guard let w = window else {
+                done(Self.encodeJSONLine(["error": "window is nil"]))
+                return true
+            }
+            let beforeKind = enclosingChatPane().map { currentFirstResponderKind(in: $0) } ?? "other"
+            let beforeIsWeb = (w.firstResponder as? NSView).map { $0 === web || $0.isDescendant(of: web) } ?? false
+            js("typeof cl !== 'undefined' ? !!(cl.refState && cl.refState().edFocus) : false") { [weak self] edFocusVal in
+                guard let self else { return }
+                let beforeEdFocus = (edFocusVal as? Bool) ?? (edFocusVal as? NSNumber)?.boolValue ?? false
+                var completed = false
+                let prevHandler = self.onRunFinished
+                self.onRunFinished = { [weak self] code in
+                    guard let self, !completed else { return }
+                    completed = true
+                    self.onRunFinished = prevHandler
+                    let ranFile = self.runPanel.currentFile ?? self.file
+                    let out = ranFile.flatMap { Self.readLogTail(CodeRunner.lastRunLog(for: $0)) } ?? ""
+                    done(Self.encodeJSONLine([
+                        "ran": true,
+                        "exitCode": Int(code),
+                        "beforeFirstResponderKind": beforeKind,
+                        "beforeFirstResponderIsWeb": beforeIsWeb,
+                        "beforeEdFocus": beforeEdFocus,
+                        "runOutput": out,
+                        "status": self.status.stringValue,
+                    ]))
+                }
+                if let e = NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [.function],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: w.windowNumber,
+                    context: nil,
+                    characters: "\u{F70D}",
+                    charactersIgnoringModifiers: "\u{F70D}",
+                    isARepeat: false,
+                    keyCode: 109
+                ) {
+                    NSApp.sendEvent(e)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+                    guard let self, !completed else { return }
+                    completed = true
+                    self.onRunFinished = prevHandler
+                    done(Self.encodeJSONLine([
+                        "ran": false,
+                        "exitCode": NSNull(),
+                        "beforeFirstResponderKind": beforeKind,
+                        "beforeFirstResponderIsWeb": beforeIsWeb,
+                        "beforeEdFocus": beforeEdFocus,
+                        "runOutput": "",
+                        "status": self.status.stringValue,
+                    ]))
+                }
+            }
+            return true
+        }
+        if act.hasPrefix("fbcollapsefolder=") {
+            let name = String(act.dropFirst("fbcollapsefolder=".count))
+            let toggled = fileBar.simulateToggleFolder(named: name)
+            emitFileBarSnapshot(includeText: false, extra: ["toggled": toggled], done: done)
+            return true
+        }
+        if act.hasPrefix("fbextwrite=") {
+            guard Self.isUnderTestTempRoot(CodeLabFileBarModel.canonicalPath(directory)) else {
+                done(Self.encodeJSONLine(["error": "fbextwrite 只允許在 /private/tmp/codenv-test/ 內執行"]))
+                return true
+            }
+            let parts = act.dropFirst("fbextwrite=".count).split(separator: ";", maxSplits: 1).map(String.init)
+            guard parts.count == 2, !parts[0].isEmpty, !parts[0].hasPrefix("/"), !parts[0].contains("..") else {
+                done(Self.encodeJSONLine(["error": "invalid fbextwrite: \(act)"]))
+                return true
+            }
+            let target = (directory as NSString).appendingPathComponent(parts[0])
+            guard CodeLabFileBarModel.isInsideWorkspace(target, directory: directory) else {
+                done(Self.encodeJSONLine(["error": "target outside workspace"]))
+                return true
+            }
+            let parent = (target as NSString).deletingLastPathComponent
+            try? FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            let content = parts[1].replacingOccurrences(of: "\\n", with: "\n")
+            do {
+                try content.write(toFile: target, atomically: true, encoding: .utf8)
+                done(Self.encodeJSONLine(["ok": true, "relativePath": parts[0]]))
+            } catch {
+                done(Self.encodeJSONLine(["error": error.localizedDescription]))
+            }
+            return true
+        }
+        if act.hasPrefix("fbdisk=") {
+            guard Self.isUnderTestTempRoot(CodeLabFileBarModel.canonicalPath(directory)) else {
+                done(Self.encodeJSONLine(["error": "fbdisk 只允許在 /private/tmp/codenv-test/ 內執行"]))
+                return true
+            }
+            let rel = String(act.dropFirst("fbdisk=".count))
+            let parts = rel.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard !rel.isEmpty, !rel.hasPrefix("/"), !rel.contains(".."), !parts.contains("") else {
+                done(Self.encodeJSONLine(["error": "invalid fbdisk: \(act)"]))
+                return true
+            }
+            let target = (directory as NSString).appendingPathComponent(rel)
+            guard CodeLabFileBarModel.isInsideWorkspace(target, directory: directory) else {
+                done(Self.encodeJSONLine(["error": "target outside workspace"]))
+                return true
+            }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: target, isDirectory: &isDir), !isDir.boolValue else {
+                done(Self.encodeJSONLine(["error": "file not found", "relativePath": rel]))
+                return true
+            }
+            do {
+                let content = try String(contentsOfFile: target, encoding: .utf8)
+                let mtime = (try? FileManager.default.attributesOfItem(atPath: target)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                done(Self.encodeJSONLine([
+                    "ok": true,
+                    "relativePath": rel,
+                    "content": content,
+                    "mtime": mtime,
+                ]))
+            } catch {
+                done(Self.encodeJSONLine(["error": error.localizedDescription, "relativePath": rel]))
+            }
+            return true
+        }
+        if act.hasPrefix("fbextdel=") {
+            guard Self.isUnderTestTempRoot(CodeLabFileBarModel.canonicalPath(directory)) else {
+                done(Self.encodeJSONLine(["error": "fbextdel 只允許在 /private/tmp/codenv-test/ 內執行"]))
+                return true
+            }
+            let rel = String(act.dropFirst("fbextdel=".count))
+            guard !rel.isEmpty, !rel.hasPrefix("/"), !rel.contains("..") else {
+                done(Self.encodeJSONLine(["error": "invalid fbextdel: \(act)"]))
+                return true
+            }
+            let target = (directory as NSString).appendingPathComponent(rel)
+            guard CodeLabFileBarModel.isInsideWorkspace(target, directory: directory) else {
+                done(Self.encodeJSONLine(["error": "target outside workspace"]))
+                return true
+            }
+            do {
+                try FileManager.default.removeItem(atPath: target)
+                done(Self.encodeJSONLine(["ok": true, "relativePath": rel]))
+            } catch {
+                done(Self.encodeJSONLine(["error": error.localizedDescription]))
+            }
+            return true
+        }
+        if act.hasPrefix("fbsnap=") {
+            let outPath = String(act.dropFirst("fbsnap=".count))
+            let canonOut = CodeLabFileBarModel.canonicalPath(outPath)
+            guard Self.isUnderTestTempRoot(canonOut) else {
+                done(Self.encodeJSONLine(["error": "fbsnap 輸出路徑必須在 /private/tmp/codenv-test/ 內"]))
+                return true
+            }
+            layoutSubtreeIfNeeded()
+            fileBar.layoutSubtreeIfNeeded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self else { return }
+                self.layoutSubtreeIfNeeded()
+                let targetView: NSView = self.enclosingChatPane() ?? self
+                targetView.wantsLayer = true
+                targetView.needsDisplay = true
+                targetView.displayIfNeeded()
+                CATransaction.flush()
+                let w = max(1, Int(targetView.bounds.width))
+                let h = max(1, Int(targetView.bounds.height))
+                let sc2 = 2
+                var bytesWritten = 0
+                if let ctx = CGContext(
+                    data: nil,
+                    width: w * sc2,
+                    height: h * sc2,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ), let layer = targetView.layer {
+                    ctx.scaleBy(x: CGFloat(sc2), y: CGFloat(sc2))
+                    layer.render(in: ctx)
+                    if let img = ctx.makeImage(),
+                       let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) {
+                        try? FileManager.default.createDirectory(
+                            at: URL(fileURLWithPath: outPath).deletingLastPathComponent(),
+                            withIntermediateDirectories: true
+                        )
+                        try? png.write(to: URL(fileURLWithPath: outPath))
+                        bytesWritten = png.count
+                    }
+                }
+                self.emitFileBarSnapshot(
+                    includeText: false,
+                    extra: ["snapPath": outPath, "snapBytes": bytesWritten],
+                    done: done
+                )
+            }
+            return true
+        }
+        return false
+    }
+
+    // MARK: 拖曳設範例（②c）與測試掛鉤（寫入類一律走 layoutBHookAllowed，需要 --state-dir）
+
+    /// 拖曳主動結束是否視為前景可還原編輯器焦點：正式執行嚴格要求 NSApp.isActive；
+    /// 隔離背景考卷（--state-dir + --background）刻意不 activate App，仍允許還原視窗內第一回應者（不搶前景）。
+    static func isAppForegroundForDragRefFocus(
+        appActive: Bool? = nil,
+        args: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool {
+        let active = appActive ?? (NSApp?.isActive ?? false)
+        return active || (layoutBHookAllowed(args: args) && args.contains("--background"))
+    }
+
+    private func setupDragRefObservers() {
+        resignActiveSink = NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.handleAppDidResignActiveForDragRef() }
+    }
+
+    func beginDragRef(relativePath: String) {
+        dragRefController.handleDragBegan(relativePath: relativePath, splitFrame: split.frame)
+    }
+
+    func endDragRef() {
+        dragRefController.handleDragEnded()
+    }
+
+    private func restoreFileBarSelectionAfterDragRef() {
+        let cur = file.map(relativePath(of:))
+        fileBar.selectFile(relativePath: cur, scrollToVisible: false)
+    }
+
+    private func handleAppDidResignActiveForDragRef() {
+        dragRefController.handleResignActive()
+    }
+
+    private func handleWillLeaveWindowForDragRef() {
+        dragRefController.handleWillLeaveWindow()
+    }
+
+    /// 走與真實 performDragOperation 相同的覆蓋層放置守門（獨立命名 NSPasteboard + evaluatePrepareForDrag + evaluatePerformDrag）。
+    private func performDragRefDropViaOverlay(relativePath: String) -> (prepared: Bool, accepted: Bool) {
+        let pb = NSPasteboard(name: .init("codenv-test-dragref-drop-\(UUID().uuidString)"))
+        pb.clearContents()
+        defer { pb.releaseGlobally() }
+        _ = pb.writeObjects([CodeLabDragRef.makePasteboardItem(relativePath: relativePath)])
+        let prepared = dragRefOverlay.evaluatePrepareForDrag(pasteboard: pb)
+        let accepted = dragRefOverlay.evaluatePerformDrag(pasteboard: pb)
+        return (prepared, accepted)
+    }
+
+    @discardableResult
+    func handleDragRefDrop(relativePath: String) -> Bool {
+        performDragRefDropViaOverlay(relativePath: relativePath).accepted
+    }
+
+    /// 測試用唯讀存取：驗證 web (WKWebView) 與宿主 CodeLabView 執行期皆未註冊自訂拖曳型別。
+    var webRegisteredDraggedTypesForTest: [NSPasteboard.PasteboardType] { web.registeredDraggedTypes }
+    var hostRegisteredDraggedTypesForTest: [NSPasteboard.PasteboardType] { registeredDraggedTypes }
+    var dragRefOverlayRegisteredDraggedTypesForTest: [NSPasteboard.PasteboardType] { dragRefOverlay.registeredDraggedTypes }
+
+    static func isDragRefTestAction(_ act: String) -> Bool {
+        act == "dragref-state"
+            || act == "dragref-end"
+            || act == "dragref-resign"
+            || act == "dragref-leave"
+            || act.hasPrefix("dragref-begin=")
+            || act.hasPrefix("dragref-drop=")
+            || act.hasPrefix("dragref-dropoff=")
+    }
+
+    static func isDragRefWriteAction(_ act: String) -> Bool {
+        isDragRefTestAction(act) && act != "dragref-state"
+    }
+
+    private static func rect(_ inner: NSRect, isWithin outer: NSRect, tolerance: CGFloat = 0.5) -> Bool {
+        guard inner.width > 0, inner.height > 0, outer.width > 0, outer.height > 0 else { return false }
+        return inner.minX >= outer.minX - tolerance
+            && inner.minY >= outer.minY - tolerance
+            && inner.maxX <= outer.maxX + tolerance
+            && inner.maxY <= outer.maxY + tolerance
+    }
+
+    private func dragRefHitView(atLocalPoint pt: NSPoint) -> NSView? {
+        if let parent = superview {
+            return hitTest(convert(pt, to: parent))
+        }
+        return subviews.reversed().compactMap { $0.hitTest(pt) }.first
+    }
+
+    private func buildDragRefBaseSnapshotDict() -> [String: Any] {
+        layoutSubtreeIfNeeded()
+        dragRefController.updateOverlayFrame(splitFrame: split.frame)
+        let ovFrame = dragRefOverlay.frame
+        let fbFrame = fileBar.frame
+        let spFrame = split.frame
+        let ovCenter = NSPoint(x: ovFrame.midX, y: ovFrame.midY)
+        let webRect: NSRect
+        if web.superview != nil, web.window === window {
+            webRect = convert(web.bounds, from: web)
+        } else {
+            webRect = spFrame
+        }
+        let webCenter = NSPoint(x: webRect.midX, y: webRect.midY)
+        let ovHit = dragRefHitView(atLocalPoint: ovCenter)
+        let webHit = dragRefHitView(atLocalPoint: webCenter)
+        let ovHitIsOverlay = ovHit.map { $0 === dragRefOverlay || $0.isDescendant(of: dragRefOverlay) } ?? false
+        let ovHitIsWeb = ovHit.map { $0 === web || $0.isDescendant(of: web) } ?? false
+        let webHitIsOverlay = webHit.map { $0 === dragRefOverlay || $0.isDescendant(of: dragRefOverlay) } ?? false
+        let webHitIsWeb = webHit.map { $0 === web || $0.isDescendant(of: web) } ?? false
+        let inWeb = (window?.firstResponder as? NSView).map { $0 === web || $0.isDescendant(of: web) } ?? false
+        let frKind: String = {
+            if let chatPane = enclosingChatPane() {
+                return currentFirstResponderKind(in: chatPane)
+            }
+            guard let fr = window?.firstResponder as? NSView else { return "other" }
+            let inRun = fr === runPanel.terminal || fr.isDescendant(of: runPanel)
+            let inFiles = fr === fileBar || fr.isDescendant(of: fileBar)
+            return Self.classifyFirstResponder(isChatInput: false, inEditor: inWeb, inRun: inRun, inFiles: inFiles)
+        }()
+        var obj: [String: Any] = [
+            "overlayHidden": dragRefOverlay.isHidden,
+            "overlayVisible": !dragRefOverlay.isHidden,
+            "dragInProgress": dragRefController.isDragging,
+            "overlayFrame": Self.rectDict(ovFrame),
+            "fileBarFrame": Self.rectDict(fbFrame),
+            "splitFrame": Self.rectDict(spFrame),
+            "overlayOverlapsFileBar": Self.rectsOverlapForDiag(ovFrame, fbFrame),
+            "overlayWithinSplit": Self.rect(ovFrame, isWithin: spFrame),
+            "overlayCenterHitClass": ovHit.map { String(describing: type(of: $0)) } ?? "nil",
+            "overlayCenterHitIsOverlay": ovHitIsOverlay,
+            "overlayCenterHitIsWeb": ovHitIsWeb,
+            "webCenterHitClass": webHit.map { String(describing: type(of: $0)) } ?? "nil",
+            "webCenterHitIsOverlay": webHitIsOverlay,
+            "webCenterHitIsWeb": webHitIsWeb,
+            "showingRun": showingRun,
+            "mode": mode.rawValue,
+            "editorToken": editorToken,
+            "isDirty": dirty,
+            "dirty": dirty,
+            "refActive": refActive,
+            "refFromClipboard": refFromClipboard,
+            "status": status.stringValue,
+            "firstResponderInWeb": inWeb,
+            "firstResponderKind": frKind,
+            "selectedRow": fileBar.selectedRowIndex,
+            "webRegisteredDraggedTypes": web.registeredDraggedTypes.map(\.rawValue),
+            "hostRegisteredDraggedTypes": registeredDraggedTypes.map(\.rawValue),
+            "overlayRegisteredDraggedTypes": dragRefOverlay.registeredDraggedTypes.map(\.rawValue),
+        ]
+        obj["dragSourceRelativePath"] = dragRefController.sourceRelativePath.map { $0 as Any } ?? NSNull()
+        obj["file"] = file.map { $0 as Any } ?? NSNull()
+        obj["currentRelativePath"] = file.map { relativePath(of: $0) as Any } ?? NSNull()
+        obj["selectedFile"] = fileBar.selectedRelativePath.map { $0 as Any } ?? NSNull()
+        obj["refFile"] = refFile.map { $0 as Any } ?? NSNull()
+        obj["savedRefKey"] = appDefaults.string(forKey: refKey).map { $0 as Any } ?? NSNull()
+        obj["lastRefKey"] = appDefaults.string(forKey: lastRefKey).map { $0 as Any } ?? NSNull()
+        return obj
+    }
+
+    private func collectDragRefSnapshot(extra: [String: Any] = [:], done: @escaping ([String: Any]) -> Void) {
+        var base = buildDragRefBaseSnapshotDict()
+        guard ready else {
+            base["editorText"] = ""
+            base["jsToken"] = ""
+            base["domActive"] = false
+            base["refText"] = ""
+            base["edFocus"] = false
+            base["refFocus"] = false
+            base["diffDecorations"] = 0
+            base["diffDecorationCount"] = 0
+            base["altVersionId"] = NSNull()
+            for (k, v) in extra { base[k] = v }
+            done(base)
+            return
+        }
+        let script = """
+        typeof cl !== 'undefined' ? JSON.stringify({
+          ref: cl.refState ? cl.refState() : null,
+          text: cl.text ? cl.text() : null,
+          altVersionId: (() => {
+            const ed = typeof monaco !== 'undefined' && monaco.editor.getEditors()[0];
+            const m = ed && ed.getModel();
+            return m && typeof m.getAlternativeVersionId === 'function' ? m.getAlternativeVersionId() : null;
+          })()
+        }) : null
+        """
+        js(script) { r in
+            var obj = base
+            let parsed = Self.parseJSJSONObject(r)
+            // cl.text() 回傳 { path, text, token }，文字在內層
+            if let textObj = parsed["text"] as? [String: Any], let text = textObj["text"] as? String {
+                obj["editorText"] = text
+                obj["jsToken"] = (textObj["token"] as? String) ?? ""
+            } else {
+                obj["editorText"] = ""
+                obj["jsToken"] = ""
+            }
+            if let ref = parsed["ref"] as? [String: Any] {
+                obj["domActive"] = ref["active"] ?? false
+                obj["refText"] = ref["refText"] ?? ""
+                obj["edFocus"] = ref["edFocus"] ?? false
+                obj["refFocus"] = ref["refFocus"] ?? false
+                let diffCount = (ref["diffDecorationCount"] as? Int)
+                    ?? (ref["diffDecorationCount"] as? NSNumber)?.intValue
+                    ?? 0
+                obj["diffDecorations"] = diffCount
+                obj["diffDecorationCount"] = diffCount
+                if (obj["jsToken"] as? String ?? "").isEmpty, let tok = ref["token"] as? String {
+                    obj["jsToken"] = tok
+                }
+            } else {
+                obj["domActive"] = false
+                obj["refText"] = ""
+                obj["edFocus"] = false
+                obj["refFocus"] = false
+                obj["diffDecorations"] = 0
+                obj["diffDecorationCount"] = 0
+            }
+            obj["altVersionId"] = parsed["altVersionId"] ?? NSNull()
+            for (k, v) in extra { obj[k] = v }
+            done(obj)
+        }
+    }
+
+    private func handleDragRefTestAction(_ act: String, _ done: @escaping (String) -> Void) -> Bool {
+        guard Self.isDragRefTestAction(act) else { return false }
+        if Self.isDragRefWriteAction(act) && !Self.layoutBHookAllowed(args: ProcessInfo.processInfo.arguments) {
+            done(Self.encodeJSONLine([
+                "error": "需要 --state-dir 才能執行寫入測試掛鉤",
+                "action": act,
+            ]))
+            return true
+        }
+        if act == "dragref-state" {
+            collectDragRefSnapshot { done(Self.encodeJSONLine($0)) }
+            return true
+        }
+        if act.hasPrefix("dragref-begin=") {
+            let rel = String(act.dropFirst("dragref-begin=".count))
+            fileBar.prepareSimulatedClick(relativePath: rel)
+            beginDragRef(relativePath: rel)
+            layoutSubtreeIfNeeded()
+            collectDragRefSnapshot { done(Self.encodeJSONLine($0)) }
+            return true
+        }
+        if act.hasPrefix("dragref-drop=") {
+            let rel = String(act.dropFirst("dragref-drop=".count))
+            collectDragRefSnapshot { [weak self] before in
+                guard let self else { return }
+                let result = self.performDragRefDropViaOverlay(relativePath: rel)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self else { return }
+                    self.collectDragRefSnapshot(extra: [
+                        "dropped": result.accepted,
+                        "dropAccepted": result.accepted,
+                        "dropPrepared": result.prepared,
+                        "before": before,
+                    ]) { after in
+                        done(Self.encodeJSONLine(after))
+                    }
+                }
+            }
+            return true
+        }
+        if act.hasPrefix("dragref-dropoff=") {
+            let rel = String(act.dropFirst("dragref-dropoff=".count))
+            collectDragRefSnapshot { [weak self] before in
+                guard let self else { return }
+                // 模擬真實「endedAt 未被覆蓋層接受」路徑：走與 outlineView(_:draggingSession:endedAt:operation:) 同一個內部函式
+                self.fileBar.handleOutlineDragEnded(operation: [])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    self.collectDragRefSnapshot(extra: [
+                        "dropped": false,
+                        "dropAccepted": false,
+                        "dropoffPath": rel,
+                        "before": before,
+                    ]) { after in
+                        done(Self.encodeJSONLine(after))
+                    }
+                }
+            }
+            return true
+        }
+        switch act {
+        case "dragref-end":
+            endDragRef()
+            layoutSubtreeIfNeeded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                self.collectDragRefSnapshot { done(Self.encodeJSONLine($0)) }
+            }
+            return true
+        case "dragref-resign":
+            handleAppDidResignActiveForDragRef()
+            layoutSubtreeIfNeeded()
+            collectDragRefSnapshot { done(Self.encodeJSONLine($0)) }
+            return true
+        case "dragref-leave":
+            handleWillLeaveWindowForDragRef()
+            layoutSubtreeIfNeeded()
+            collectDragRefSnapshot { done(Self.encodeJSONLine($0)) }
+            return true
+        default:
+            return false
         }
     }
     private func js(_ s: String) { web.evaluateJavaScript(s, completionHandler: nil) }
@@ -1653,6 +3797,871 @@ final class CodeLabView: NSView, WKNavigationDelegate, NSSplitViewDelegate, NSWi
     private static func jsString(_ s: String) -> String {
         guard let d = try? JSONSerialization.data(withJSONObject: [s]), let a = String(data: d, encoding: .utf8) else { return "\"\"" }
         return String(a.dropFirst().dropLast())
+    }
+
+    // MARK: 對照打字
+
+    enum RefActiveSource: Equatable {
+        case none
+        case file(String)
+        case clipboard(String)
+    }
+
+    struct RefToggleState: Equatable {
+        var active: RefActiveSource = .none
+        /// 對應 appDefaults[refKey]：只有目前開著資料夾範本檔時有值；關閉後必為 nil（確保重開維持關閉）
+        var savedOpenRefPath: String? = nil
+        /// 對應 appDefaults[lastRefKey]：最近一次資料夾範本檔路徑；切到剪貼簿範本或檔案被刪時清空
+        var lastRefFilePath: String? = nil
+        /// 對應記憶體內 lastRefClipboardText：同行程內最近一次剪貼簿範本；重開 App 後自然歸 nil
+        var lastClipboardText: String? = nil
+
+        var isActive: Bool {
+            if case .none = active { return false }
+            return true
+        }
+    }
+
+    enum RefToggleDecision: Equatable {
+        case closeCurrent
+        case recallFile(String)
+        case recallClipboard(String)
+        case errorNoCurrentFile
+        case noRefToRecall
+    }
+
+    static func refPersistenceKey(prefix: String, chatKey: String) -> String {
+        prefix + chatKey
+    }
+
+    static func normalizedCanonicalPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    static func refStateAfterOpenFile(_ state: RefToggleState, path: String, persist: Bool) -> RefToggleState {
+        var next = state
+        next.active = .file(path)
+        if persist { next.savedOpenRefPath = path }
+        next.lastRefFilePath = path
+        next.lastClipboardText = nil
+        return next
+    }
+
+    static func refStateAfterOpenClipboard(_ state: RefToggleState, text: String) -> RefToggleState {
+        var next = state
+        next.active = .clipboard(text)
+        next.savedOpenRefPath = nil
+        next.lastRefFilePath = nil
+        next.lastClipboardText = text
+        return next
+    }
+
+    static func refStateAfterClose(_ state: RefToggleState, clearSaved: Bool, clearLastMemory: Bool = false) -> RefToggleState {
+        var next = state
+        if clearLastMemory {
+            next.lastRefFilePath = nil
+            next.lastClipboardText = nil
+        } else {
+            switch state.active {
+            case .file(let path):
+                next.lastRefFilePath = path
+                next.lastClipboardText = nil
+            case .clipboard(let text):
+                next.lastClipboardText = text
+                next.lastRefFilePath = nil
+            case .none:
+                break
+            }
+        }
+        next.active = .none
+        if clearSaved { next.savedOpenRefPath = nil }
+        return next
+    }
+
+    static func refStateAfterRelaunch(savedOpenRefPath: String?, lastRefFilePath: String?) -> RefToggleState {
+        RefToggleState(
+            active: .none,
+            savedOpenRefPath: savedOpenRefPath,
+            lastRefFilePath: lastRefFilePath,
+            lastClipboardText: nil
+        )
+    }
+
+    static func decideRefToggle(state: RefToggleState, hasCurrentFile: Bool) -> RefToggleDecision {
+        if state.isActive { return .closeCurrent }
+        guard hasCurrentFile else { return .errorNoCurrentFile }
+        if let clip = state.lastClipboardText, !clip.isEmpty {
+            return .recallClipboard(clip)
+        }
+        if let path = state.lastRefFilePath, !path.isEmpty {
+            return .recallFile(path)
+        }
+        return .noRefToRecall
+    }
+
+    static func shouldClearLastRefOnMissingFile(missingPath: String, lastRefFilePath: String?) -> Bool {
+        guard let last = lastRefFilePath, !last.isEmpty else { return false }
+        return isSameCanonicalFile(missingPath, last)
+    }
+
+    static func isRefToggleTestAction(_ act: String) -> Bool {
+        act == "reftogglestate"
+            || act == "f7key"
+            || act == "f7composing"
+            || act == "f7repeat"
+            || act == "f7reverse"
+            || act == "refclosebtn"
+            || act == "reftoggleclose"
+            || act == "reftogglefocusref"
+            || act == "reftogglefocusweb"
+            || act == "reftogglepaste"
+            || act.hasPrefix("reftogglepaste=")
+            || act.hasPrefix("reftoggleopen=")
+            || act.hasPrefix("reftoggleopenright=")
+    }
+
+    static func isRefToggleWriteAction(_ act: String) -> Bool {
+        isRefToggleTestAction(act) && act != "reftogglestate"
+    }
+
+    enum RefError: Error, Equatable {
+        case noCurrentFile
+        case sameAsCurrentFile
+        case notFound
+        case tooLarge(UInt64)
+        case unreadableEncoding
+        case emptyClipboard
+
+        var message: String {
+            switch self {
+            case .noCurrentFile: return L("先開一個檔")
+            case .sameAsCurrentFile: return L("不能拿目前正在編輯的檔案當對照範本")
+            case .notFound: return L("找不到範本檔，無法開啟對照")
+            case .tooLarge(let bytes):
+                let mb = String(format: "%.1f MB", Double(bytes) / 1_048_576)
+                return L("範本內容太大（\(mb)），超過 2 MB 上限，不開啟對照")
+            case .unreadableEncoding: return L("這個範本檔的編碼讀不出來（可能是二進位檔），不開啟對照")
+            case .emptyClipboard: return L("剪貼簿沒有文字")
+            }
+        }
+    }
+
+    static func isSameCanonicalFile(_ a: String, _ b: String) -> Bool {
+        let ua = URL(fileURLWithPath: a).standardizedFileURL.resolvingSymlinksInPath().path
+        let ub = URL(fileURLWithPath: b).standardizedFileURL.resolvingSymlinksInPath().path
+        return ua == ub
+    }
+
+    static func validateRefClipboardText(_ text: String?, maxBytes: Int = Int(CodeLabView.maxOpenBytes)) -> Result<String, RefError> {
+        guard let text, !text.isEmpty else { return .failure(.emptyClipboard) }
+        let byteCount = text.utf8.count
+        if byteCount > maxBytes { return .failure(.tooLarge(UInt64(byteCount))) }
+        return .success(text)
+    }
+
+    static func validateRefFile(at path: String, currentFile: String?) -> Result<(text: String, big5: Bool), RefError> {
+        guard let currentFile, !currentFile.isEmpty else { return .failure(.noCurrentFile) }
+        if isSameCanonicalFile(path, currentFile) { return .failure(.sameAsCurrentFile) }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue,
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return .failure(.notFound)
+        }
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        if size > maxOpenBytes { return .failure(.tooLarge(size)) }
+        guard let data = FileManager.default.contents(atPath: path) else { return .failure(.notFound) }
+        guard let decoded = decodeFile(data) else { return .failure(.unreadableEncoding) }
+        return .success(decoded)
+    }
+
+    private static func languageId(for path: String?) -> String {
+        guard let path else { return "plaintext" }
+        let ext = (path as NSString).pathExtension.lowercased()
+        return ext == "py" ? "python" : (["cpp", "cc", "cxx", "c", "h", "hpp"].contains(ext) ? "cpp" : "plaintext")
+    }
+
+    private static func effectivePasteboard(overrideName: String? = nil) -> NSPasteboard {
+        if let name = overrideName, !name.isEmpty {
+            return NSPasteboard(name: .init(name))
+        }
+        let args = CommandLine.arguments
+        if args.contains("--state-dir") {
+            if let i = args.firstIndex(of: "--codelab-pasteboard"), i + 1 < args.count, !args[i + 1].isEmpty {
+                return NSPasteboard(name: .init(args[i + 1]))
+            }
+            if let env = ProcessInfo.processInfo.environment["CODENV_TEST_PASTEBOARD"], !env.isEmpty {
+                return NSPasteboard(name: .init(env))
+            }
+        }
+        return AppPasteboard.readForPaste()
+    }
+
+    private func setupRefObservers() {
+        activeSink = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.handleAppDidBecomeActive() }
+    }
+
+    private func handleAppDidBecomeActive() {
+        checkRefStillExists()
+        if window != nil && !isHiddenOrHasHiddenAncestor {
+            reloadFiles()
+        }
+        guard refActive, ready, let w = window else { return }
+        if let v = w.firstResponder as? NSView, v === web || v.isDescendant(of: web) {
+            js("cl.focus()")
+        }
+    }
+
+    private func refreshRefMenu() {
+        moreKey = ""
+        refPopup.removeAllItems()
+        let title: String
+        if refFromClipboard {
+            title = L("對照範例：剪貼簿")
+        } else if let rf = refFile {
+            title = L("對照範例：\((rf as NSString).lastPathComponent)")
+        } else {
+            title = L("對照範例")
+        }
+        refFullTitle = title
+        let iconOnly = barLevel >= 1
+        refPopup.addItem(withTitle: iconOnly ? "" : title)
+        refPopup.item(at: 0)?.image = Self.symbolImage("arrow.left.arrow.right", size: 12.5 * sc, description: L("對照範例"))
+        refPopup.imagePosition = iconOnly ? .imageOnly : .imageLeading
+        for item in refMenuItems() { refPopup.menu?.addItem(item) }
+        refPopup.menu?.font = barFont
+        refPopup.toolTip = L("對照打字：左邊顯示唯讀範本、右邊照著打並即時標出差異") + "\n" + title
+        applyRefPopupStyle()
+        needsLayout = true
+    }
+
+    private func refMenuItems() -> [NSMenuItem] {
+        var out: [NSMenuItem] = []
+        let closeItem = NSMenuItem(title: L("關閉對照"), action: #selector(pickRefClose), keyEquivalent: "")
+        closeItem.target = self
+        closeItem.state = refActive ? .off : .on
+        closeItem.isEnabled = refActive
+        out.append(closeItem)
+
+        let pasteItem = NSMenuItem(title: L("從剪貼簿貼上"), action: #selector(pickRefClipboard), keyEquivalent: "")
+        pasteItem.target = self
+        pasteItem.state = refFromClipboard ? .on : .off
+        out.append(pasteItem)
+
+        out.append(.separator())
+        let files = sourceFiles()
+        var addedFile = false
+        for rel in files {
+            let full = (directory as NSString).appendingPathComponent(rel)
+            if let cur = file, Self.isSameCanonicalFile(full, cur) { continue }
+            let it = NSMenuItem(title: rel, action: #selector(pickRefFileItem(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = full
+            it.state = (refFile != nil && Self.isSameCanonicalFile(refFile!, full)) ? .on : .off
+            out.append(it)
+            addedFile = true
+        }
+        if !addedFile {
+            let empty = NSMenuItem(title: L("（資料夾裡沒有其他檔案）"), action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            out.append(empty)
+        }
+        return out
+    }
+
+    private func isFocusInsideCodeLabView() -> Bool {
+        guard let fr = window?.firstResponder as? NSView else { return false }
+        return fr === self || fr.isDescendant(of: self)
+    }
+
+    private func currentRefToggleState() -> RefToggleState {
+        let active: RefActiveSource
+        if let rf = refFile {
+            active = .file(rf)
+        } else if refFromClipboard {
+            active = .clipboard(lastRefClipboardText ?? "")
+        } else {
+            active = .none
+        }
+        return RefToggleState(
+            active: active,
+            savedOpenRefPath: appDefaults.string(forKey: refKey),
+            lastRefFilePath: appDefaults.string(forKey: lastRefKey),
+            lastClipboardText: lastRefClipboardText
+        )
+    }
+
+    @objc private func pickRefClose() { closeRef(clearSaved: true, focusEditor: isFocusInsideCodeLabView()) }
+    @objc private func pickRefClipboard() { _ = openRefFromClipboard() }
+    @objc private func pickRefFileItem(_ item: NSMenuItem) {
+        guard let full = item.representedObject as? String else { return }
+        _ = openRefFile(full, persist: true)
+    }
+
+    @discardableResult
+    func openRefFile(_ path: String, persist: Bool = true) -> Bool {
+        let resolved = path.hasPrefix("/") ? path : (directory as NSString).appendingPathComponent(path)
+        switch Self.validateRefFile(at: resolved, currentFile: file) {
+        case .failure(let err):
+            setStatus(err.message)
+            refreshRefMenu()
+            return false
+        case .success(let decoded):
+            let nextState = Self.refStateAfterOpenFile(currentRefToggleState(), path: resolved, persist: persist)
+            refFile = resolved
+            refFromClipboard = false
+            lastRefClipboardText = nextState.lastClipboardText
+            if persist { appDefaults.set(resolved, forKey: refKey) }
+            if let lastPath = nextState.lastRefFilePath {
+                appDefaults.set(lastPath, forKey: lastRefKey)
+            }
+            let title = (resolved as NSString).lastPathComponent
+            let lang = Self.languageId(for: resolved)
+            if ready {
+                js("cl.openRef(\(Self.jsString(title)), \(Self.jsString(decoded.text)), \(Self.jsString(lang)))")
+            }
+            refreshRefMenu()
+            setStatus(L("已開啟對照：\(title)"))
+            return true
+        }
+    }
+
+    @discardableResult
+    private func openRefClipboardText(_ text: String) -> Bool {
+        guard file != nil else {
+            setStatus(RefError.noCurrentFile.message)
+            refreshRefMenu()
+            return false
+        }
+        switch Self.validateRefClipboardText(text) {
+        case .failure(let err):
+            setStatus(err.message)
+            refreshRefMenu()
+            return false
+        case .success(let validText):
+            let nextState = Self.refStateAfterOpenClipboard(currentRefToggleState(), text: validText)
+            refFile = nil
+            refFromClipboard = true
+            lastRefClipboardText = nextState.lastClipboardText
+            appDefaults.removeObject(forKey: refKey)
+            appDefaults.removeObject(forKey: lastRefKey)
+            let lang = Self.languageId(for: file)
+            if ready {
+                js("cl.openRef(\(Self.jsString(L("剪貼簿"))), \(Self.jsString(validText)), \(Self.jsString(lang)))")
+            }
+            refreshRefMenu()
+            setStatus(L("已開啟對照：剪貼簿"))
+            return true
+        }
+    }
+
+    @discardableResult
+    func openRefFromClipboard(pasteboardName: String? = nil) -> Bool {
+        guard file != nil else {
+            setStatus(RefError.noCurrentFile.message)
+            refreshRefMenu()
+            return false
+        }
+        let raw = Self.effectivePasteboard(overrideName: pasteboardName).string(forType: .string)
+        guard let text = raw, !text.isEmpty else {
+            setStatus(RefError.emptyClipboard.message)
+            refreshRefMenu()
+            return false
+        }
+        return openRefClipboardText(text)
+    }
+
+    func closeRef(clearSaved: Bool = true, statusMessage: String? = nil, focusEditor: Bool? = nil, clearLastMemory: Bool = false) {
+        let wasActive = refActive
+        let shouldFocus = focusEditor ?? isFocusInsideCodeLabView()
+        let nextState = Self.refStateAfterClose(currentRefToggleState(), clearSaved: clearSaved, clearLastMemory: clearLastMemory)
+        refFile = nil
+        refFromClipboard = false
+        lastRefClipboardText = nextState.lastClipboardText
+        if clearSaved { appDefaults.removeObject(forKey: refKey) }
+        if let lastPath = nextState.lastRefFilePath {
+            appDefaults.set(lastPath, forKey: lastRefKey)
+        } else {
+            appDefaults.removeObject(forKey: lastRefKey)
+        }
+        if ready {
+            js("cl.closeRef(\(shouldFocus ? "true" : "false"))")
+        }
+        if shouldFocus, let w = window {
+            let inWeb = (w.firstResponder as? NSView).map { $0 === web || $0.isDescendant(of: web) } ?? false
+            if !inWeb {
+                w.makeFirstResponder(web)
+            }
+        }
+        refreshRefMenu()
+        if let msg = statusMessage {
+            setStatus(msg)
+        } else if wasActive {
+            setStatus(L("已關閉對照"))
+        }
+    }
+
+    @discardableResult
+    func toggleRef(focusEditor: Bool? = nil) -> Bool {
+        let decision = Self.decideRefToggle(state: currentRefToggleState(), hasCurrentFile: file != nil)
+        switch decision {
+        case .closeCurrent:
+            closeRef(clearSaved: true, focusEditor: focusEditor)
+            return true
+        case .recallClipboard(let text):
+            return openRefClipboardText(text)
+        case .recallFile(let path):
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
+                appDefaults.removeObject(forKey: lastRefKey)
+                refreshRefMenu()
+                setStatus(RefError.notFound.message)
+                return false
+            }
+            return openRefFile(path, persist: true)
+        case .errorNoCurrentFile:
+            setStatus(RefError.noCurrentFile.message)
+            refreshRefMenu()
+            return false
+        case .noRefToRecall:
+            setStatus(L("沒有範例可叫回"))
+            refreshRefMenu()
+            return false
+        }
+    }
+
+    private func handleRightFileOpened(_ path: String) {
+        if let rf = refFile, Self.isSameCanonicalFile(rf, path) {
+            closeRef(clearSaved: true, statusMessage: L("已關閉對照（與正在編輯的檔案相同）"), focusEditor: false)
+            return
+        }
+        checkRefStillExists()
+        refreshRefMenu()
+    }
+
+    func checkRefStillExists() {
+        guard let rf = refFile else { return }
+        var isDir: ObjCBool = false
+        if !FileManager.default.fileExists(atPath: rf, isDirectory: &isDir) || isDir.boolValue {
+            closeRef(clearSaved: true, statusMessage: L("範本檔已不存在，已關閉對照"), focusEditor: false, clearLastMemory: true)
+        }
+    }
+
+    private func throttledCheckRefExists() {
+        guard refFile != nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastRefExistenceCheck >= 2.0 else { return }
+        lastRefExistenceCheck = now
+        checkRefStillExists()
+    }
+
+    private func restoreSavedRefIfNeeded() {
+        guard let saved = appDefaults.string(forKey: refKey), !saved.isEmpty else { return }
+        guard let cur = file else { return }
+        if Self.isSameCanonicalFile(saved, cur) {
+            appDefaults.removeObject(forKey: refKey)
+            setStatus(L("已關閉對照（與正在編輯的檔案相同）"))
+            return
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: saved, isDirectory: &isDir), !isDir.boolValue else {
+            appDefaults.removeObject(forKey: refKey)
+            if Self.shouldClearLastRefOnMissingFile(missingPath: saved, lastRefFilePath: appDefaults.string(forKey: lastRefKey)) {
+                appDefaults.removeObject(forKey: lastRefKey)
+            }
+            setStatus(L("範本檔已不存在，已關閉對照"))
+            return
+        }
+        _ = openRefFile(saved, persist: false)
+    }
+
+    // MARK: F7 開關範例測試掛鉤（寫入類一律走 layoutBHookAllowed，需要 --state-dir）
+
+    private static func parseJSJSONObject(_ r: Any?) -> [String: Any] {
+        guard let raw = r as? String,
+              let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return [:]
+        }
+        return obj
+    }
+
+    private func emitRefToggleState(extra: [String: Any] = [:], done: @escaping (String) -> Void) {
+        let checkedItems = refPopup.menu?.items.dropFirst().filter { $0.state == .on }.map { $0.title } ?? []
+        let closeEnabled = refPopup.menu?.items.first(where: { $0.action == #selector(pickRefClose) })?.isEnabled ?? false
+        let borderWidth = Double(refPopup.layer?.borderWidth ?? 0)
+        let inWeb = (window?.firstResponder as? NSView).map { $0 === web || $0.isDescendant(of: web) } ?? false
+        var obj: [String: Any] = [
+            "refActive": refActive,
+            "refFromClipboard": refFromClipboard,
+            "hasLastClipboard": lastRefClipboardText != nil,
+            "refPopupBorderWidth": borderWidth,
+            "refPopupBorderActive": borderWidth > 0,
+            "refPopupTitle": refPopup.item(at: 0)?.title ?? "",
+            "refPopupFullTitle": refFullTitle,
+            "refPopupCheckedItems": checkedItems,
+            "refPopupCloseEnabled": closeEnabled,
+            "status": status.stringValue,
+            "editorToken": editorToken,
+            "dirty": dirty,
+            "firstResponderInWeb": inWeb,
+        ]
+        if let rf = refFile { obj["refFile"] = rf } else { obj["refFile"] = NSNull() }
+        if let saved = appDefaults.string(forKey: refKey) { obj["savedRefKey"] = saved } else { obj["savedRefKey"] = NSNull() }
+        if let last = appDefaults.string(forKey: lastRefKey) { obj["lastRefKey"] = last } else { obj["lastRefKey"] = NSNull() }
+        if let curFile = file { obj["file"] = curFile } else { obj["file"] = NSNull() }
+
+        js("typeof cl !== 'undefined' ? JSON.stringify({ ref: cl.refState(), text: cl.text() }) : null") { [weak self] r in
+            guard self != nil else { return }
+            let parsed = Self.parseJSJSONObject(r)
+            // cl.text() 回的是 { path, text, token }，文字在內層
+            if let textObj = parsed["text"] as? [String: Any], let text = textObj["text"] as? String {
+                obj["editorText"] = text
+            }
+            if let ref = parsed["ref"] as? [String: Any] {
+                obj["domActive"] = ref["active"] ?? false
+                obj["domTitle"] = ref["title"] ?? ""
+                obj["refText"] = ref["refText"] ?? ""
+                obj["edFocus"] = ref["edFocus"] ?? false
+                obj["refFocus"] = ref["refFocus"] ?? false
+                obj["diffDecorationCount"] = ref["diffDecorationCount"] ?? 0
+                obj["diffLineMarksCount"] = (ref["diffLineMarks"] as? [Any])?.count ?? 0
+                obj["diffCharMarksCount"] = (ref["diffCharMarks"] as? [Any])?.count ?? 0
+                obj["refPaneHidden"] = ref["refPaneHidden"] ?? true
+                obj["hasCloseButton"] = ref["hasCloseButton"] ?? false
+                obj["imeComposing"] = ref["imeComposing"] ?? false
+                obj["jsToken"] = ref["token"] ?? ""
+            }
+            for (k, v) in extra { obj[k] = v }
+            done(Self.encodeJSONLine(obj))
+        }
+    }
+
+    private func handleRefToggleTestAction(_ act: String, _ done: @escaping (String) -> Void) -> Bool {
+        guard Self.isRefToggleTestAction(act) else { return false }
+        if Self.isRefToggleWriteAction(act) && !Self.layoutBHookAllowed(args: ProcessInfo.processInfo.arguments) {
+            done(Self.encodeJSONLine([
+                "error": "需要 --state-dir 才能執行寫入測試掛鉤",
+                "action": act,
+            ]))
+            return true
+        }
+        if act == "reftogglestate" {
+            emitRefToggleState(done: done)
+            return true
+        }
+        if act.hasPrefix("reftoggleopen=") {
+            let p = String(act.dropFirst("reftoggleopen=".count))
+            let ok = openRefFile(p, persist: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                self.emitRefToggleState(extra: ["opened": ok], done: done)
+            }
+            return true
+        }
+        if act == "reftogglepaste" || act.hasPrefix("reftogglepaste=") {
+            let name = act.hasPrefix("reftogglepaste=") ? String(act.dropFirst("reftogglepaste=".count)) : nil
+            let ok = openRefFromClipboard(pasteboardName: name)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                self.emitRefToggleState(extra: ["opened": ok], done: done)
+            }
+            return true
+        }
+        if act.hasPrefix("reftoggleopenright=") {
+            let p = String(act.dropFirst("reftoggleopenright=".count))
+            let resolved = p.hasPrefix("/") ? p : (directory as NSString).appendingPathComponent(p)
+            open(resolved)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                self.emitRefToggleState(done: done)
+            }
+            return true
+        }
+        switch act {
+        case "reftoggleclose":
+            pickRefClose()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                self.emitRefToggleState(done: done)
+            }
+            return true
+        case "reftogglefocusweb":
+            window?.makeFirstResponder(web)
+            js("cl.focus()")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self else { return }
+                self.emitRefToggleState(done: done)
+            }
+            return true
+        case "reftogglefocusref":
+            let alreadyInWeb = (window?.firstResponder as? NSView).map { $0 === web || $0.isDescendant(of: web) } ?? false
+            let delay: TimeInterval = alreadyInWeb ? 0.05 : 0.4
+            if !alreadyInWeb {
+                window?.makeFirstResponder(web)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                self.js("cl.focusRef()")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                    guard let self else { return }
+                    self.emitRefToggleState(done: done)
+                }
+            }
+            return true
+        case "f7key":
+            let script = #"""
+            (() => {
+              const eds = monaco.editor.getEditors();
+              const ed = eds[0], refEd = eds[1];
+              let monacoReceivedF7 = 0;
+              const d1 = ed ? ed.onKeyDown((e) => { if (e.keyCode === monaco.KeyCode.F7) monacoReceivedF7++; }) : null;
+              const d2 = refEd ? refEd.onKeyDown((e) => { if (e.keyCode === monaco.KeyCode.F7) monacoReceivedF7++; }) : null;
+              const useRef = !!(refEd && refEd.hasTextFocus());
+              const host = useRef ? refEd : ed;
+              const target = (host && host.getDomNode() && host.getDomNode().querySelector('textarea')) || document.activeElement || window;
+              const ev = new KeyboardEvent('keydown', { key: 'F7', code: 'F7', keyCode: 118, which: 118, bubbles: true, cancelable: true });
+              try {
+                Object.defineProperty(ev, 'keyCode', { get: () => 118 });
+                Object.defineProperty(ev, 'which', { get: () => 118 });
+              } catch (_) {}
+              target.dispatchEvent(ev);
+              if (d1) d1.dispose();
+              if (d2) d2.dispose();
+              return JSON.stringify({ monacoReceivedF7, dispatchedTarget: useRef ? 'refEd' : 'ed', defaultPrevented: !!ev.defaultPrevented });
+            })()
+            """#
+            js(script) { [weak self] r in
+                let meta = Self.parseJSJSONObject(r)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    self.emitRefToggleState(extra: meta, done: done)
+                }
+            }
+            return true
+        case "f7composing":
+            let script = #"""
+            (() => {
+              const ed = monaco.editor.getEditors()[0];
+              const target = (ed && ed.getDomNode() && ed.getDomNode().querySelector('textarea')) || document.activeElement || window;
+              window.dispatchEvent(new CompositionEvent('compositionstart', { data: '中' }));
+              const composingDuring = !!cl.refState().imeComposing;
+              const ev1 = new KeyboardEvent('keydown', { key: 'F7', code: 'F7', keyCode: 118, which: 118, bubbles: true, cancelable: true });
+              try {
+                Object.defineProperty(ev1, 'keyCode', { get: () => 118 });
+                Object.defineProperty(ev1, 'which', { get: () => 118 });
+              } catch (_) {}
+              target.dispatchEvent(ev1);
+              window.dispatchEvent(new CompositionEvent('compositionend', { data: '中' }));
+              const composingAfter = !!cl.refState().imeComposing;
+              const ev2 = new KeyboardEvent('keydown', { key: 'F7', code: 'F7', keyCode: 229, which: 229, isComposing: true, bubbles: true, cancelable: true });
+              try {
+                Object.defineProperty(ev2, 'keyCode', { get: () => 229 });
+                Object.defineProperty(ev2, 'which', { get: () => 229 });
+                Object.defineProperty(ev2, 'isComposing', { get: () => true });
+              } catch (_) {}
+              target.dispatchEvent(ev2);
+              return JSON.stringify({
+                composingDuring,
+                composingAfter,
+                ev1Prevented: !!ev1.defaultPrevented,
+                ev2Prevented: !!ev2.defaultPrevented,
+              });
+            })()
+            """#
+            js(script) { [weak self] r in
+                let meta = Self.parseJSJSONObject(r)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    self.emitRefToggleState(extra: meta, done: done)
+                }
+            }
+            return true
+        case "f7repeat":
+            let script = #"""
+            (() => {
+              const eds = monaco.editor.getEditors();
+              const ed = eds[0], refEd = eds[1];
+              let monacoReceivedF7 = 0;
+              const d1 = ed ? ed.onKeyDown((e) => { if (e.keyCode === monaco.KeyCode.F7) monacoReceivedF7++; }) : null;
+              const d2 = refEd ? refEd.onKeyDown((e) => { if (e.keyCode === monaco.KeyCode.F7) monacoReceivedF7++; }) : null;
+              const target = (ed && ed.getDomNode() && ed.getDomNode().querySelector('textarea')) || document.activeElement || window;
+              const ev = new KeyboardEvent('keydown', { key: 'F7', code: 'F7', keyCode: 118, which: 118, repeat: true, bubbles: true, cancelable: true });
+              try {
+                Object.defineProperty(ev, 'keyCode', { get: () => 118 });
+                Object.defineProperty(ev, 'which', { get: () => 118 });
+                Object.defineProperty(ev, 'repeat', { get: () => true });
+              } catch (_) {}
+              target.dispatchEvent(ev);
+              if (d1) d1.dispose();
+              if (d2) d2.dispose();
+              return JSON.stringify({ monacoReceivedF7, defaultPrevented: !!ev.defaultPrevented, evRepeat: !!ev.repeat });
+            })()
+            """#
+            js(script) { [weak self] r in
+                let meta = Self.parseJSJSONObject(r)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    self.emitRefToggleState(extra: meta, done: done)
+                }
+            }
+            return true
+        case "f7reverse":
+            let script = #"""
+            (() => {
+              const ed = monaco.editor.getEditors()[0];
+              let reversedEdKeyDownF7Count = 0;
+              let monacoF7Bindings = [];
+              try {
+                const ks = ed && ed._standaloneKeybindingService;
+                const list = ks && typeof ks.getKeybindings === 'function' ? ks.getKeybindings() : [];
+                for (const item of list) {
+                  const resolved = item && item.resolvedKeybinding;
+                  const label = resolved && typeof resolved.getLabel === 'function' ? resolved.getLabel() : '';
+                  const cmd = item && item.command ? String(item.command) : '';
+                  if (typeof label === 'string' && label.trim() === 'F7') {
+                    monacoF7Bindings.push(cmd || label);
+                  }
+                }
+              } catch (_) {}
+              const d = ed ? ed.onKeyDown((e) => { if (e.keyCode === monaco.KeyCode.F7) reversedEdKeyDownF7Count++; }) : null;
+              cl._setF7InterceptForTest(false);
+              let reversedDefaultPrevented = false;
+              try {
+                const target = (ed && ed.getDomNode() && ed.getDomNode().querySelector('textarea')) || document.activeElement || window;
+                const ev = new KeyboardEvent('keydown', { key: 'F7', code: 'F7', keyCode: 118, which: 118, bubbles: true, cancelable: true });
+                try {
+                  Object.defineProperty(ev, 'keyCode', { get: () => 118 });
+                  Object.defineProperty(ev, 'which', { get: () => 118 });
+                } catch (_) {}
+                target.dispatchEvent(ev);
+                reversedDefaultPrevented = !!ev.defaultPrevented;
+              } finally {
+                cl._setF7InterceptForTest(true);
+                if (d) d.dispose();
+              }
+              return JSON.stringify({ reversedEdKeyDownF7Count, monacoF7Bindings, reversedDefaultPrevented, interceptRestored: true });
+            })()
+            """#
+            js(script) { [weak self] r in
+                let meta = Self.parseJSJSONObject(r)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    self.emitRefToggleState(extra: meta, done: done)
+                }
+            }
+            return true
+        case "refclosebtn":
+            let script = #"""
+            (() => {
+              const btn = document.getElementById('ref-close');
+              if (!btn) return JSON.stringify({ buttonFound: false });
+              btn.click();
+              return JSON.stringify({ buttonFound: true });
+            })()
+            """#
+            js(script) { [weak self] r in
+                let meta = Self.parseJSJSONObject(r)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    self.emitRefToggleState(extra: meta, done: done)
+                }
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func handleRefTestAction(_ act: String, _ done: @escaping (String) -> Void) -> Bool {
+        if act.hasPrefix("refopen=") {
+            let p = String(act.dropFirst("refopen=".count))
+            _ = openRefFile(p, persist: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self else { return }
+                done("refActive=\(self.refActive) refFile=\(self.refFile ?? "nil") status=\(self.status.stringValue)")
+            }
+            return true
+        }
+        if act == "refpaste" || act.hasPrefix("refpaste=") {
+            let name = act.hasPrefix("refpaste=") ? String(act.dropFirst("refpaste=".count)) : nil
+            _ = openRefFromClipboard(pasteboardName: name)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self else { return }
+                done("refActive=\(self.refActive) refFromClipboard=\(self.refFromClipboard) status=\(self.status.stringValue)")
+            }
+            return true
+        }
+        switch act {
+        case "refclose":
+            closeRef(clearSaved: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self else { return }
+                done("refActive=\(self.refActive) status=\(self.status.stringValue)")
+            }
+            return true
+        case "refcheck":
+            checkRefStillExists()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self else { return }
+                done("refActive=\(self.refActive) refFile=\(self.refFile ?? "nil") status=\(self.status.stringValue)")
+            }
+            return true
+        case "refstate":
+            moreKey = ""; rebuildMore(level: barLevel)
+            let moreHasRef = moreMenu.items.contains { $0.title == L("對照範例") || $0.title == L("對照") }
+            let saved = appDefaults.string(forKey: refKey) ?? "nil"
+            js("JSON.stringify(cl.refState())") { [weak self] r in
+                guard let self else { return }
+                done("refActive=\(self.refActive)\nrefFile=\(self.refFile ?? "nil")\nrefFromClipboard=\(self.refFromClipboard)\nsavedRefKey=\(saved)\nfile=\(self.file ?? "nil")\ndirty=\(self.dirty)\npendingRecovery=\(self.pendingRecovery != nil)\nbarLevel=\(self.barLevel)\nrefPopupHidden=\(self.refPopup.isHidden)\nmoreHasRef=\(moreHasRef)\nstatus=\(self.status.stringValue)\njs=\(r.map { "\($0)" } ?? "nil")")
+            }
+            return true
+        case "webfocus":   // 測試：原生第一回應者交給編輯器網頁（網頁隨後會收到 window focus；之後等 ≥1.2 秒再做別的）
+            window?.makeFirstResponder(web)
+            done("firstResponderIsWeb=\(window?.firstResponder === web)")
+            return true
+        case "webblur":    // 測試：原生第一回應者放開（網頁失焦，模擬切去別的 App 的那一半）
+            window?.makeFirstResponder(nil)
+            done("firstResponderIsWeb=\(window?.firstResponder === web)")
+            return true
+        case "refkeys":
+            // 前置條件由探針依序做：webfocus → 等 ≥1.2 秒（讓網頁的 window focus 先處理完）→ js=cl.focusRef()；
+            // 這裡不再自己 focusRef／換第一回應者，免得網頁隨後的 window focus 又把焦點導回右邊、按鍵就打到右邊（舊版探針誤測）
+            js("(() => { const r = monaco.editor.getEditors()[1]; if (!r) return; r.trigger('keyboard', 'editor.action.save', null); })();") { [weak self] _ in
+                guard let self else { return }
+                if let w = self.window {
+                    let events: [(NSEvent.ModifierFlags, String, UInt16)] = [
+                        (.command, "s", 1),
+                        ([], "\u{F70C}", 101), // F9
+                        ([], "\u{F70D}", 109), // F10
+                    ]
+                    for (mods, ch, code) in events {
+                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: code) {
+                            NSApp.sendEvent(e)
+                        }
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self else { return }
+                    self.js("JSON.stringify(cl.refState())") { r in
+                        done("status=\(self.status.stringValue) dirty=\(self.dirty) js=\(r.map { "\($0)" } ?? "nil")")
+                    }
+                }
+            }
+            return true
+        case "refalttab":
+            handleAppDidBecomeActive()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self else { return }
+                self.js("JSON.stringify(cl.refState())") { r in
+                    done("js=\(r.map { "\($0)" } ?? "nil")")
+                }
+            }
+            return true
+        default:
+            return false
+        }
     }
 }
 

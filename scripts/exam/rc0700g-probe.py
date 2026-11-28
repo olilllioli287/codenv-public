@@ -17,6 +17,7 @@ from typing import Any
 import pathlib as _pl, sys as _sys
 _sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
 import psread  # noqa: E402（共用 ps 讀取，見 psread.py）
+import prod_state_guard as psg  # noqa: E402
 
 
 def check(label: str, ok: bool, actual: Any) -> bool:
@@ -490,15 +491,14 @@ exit 0
 
 def run_case(case_id: str, app: str, temp: str) -> int:
     app_path = Path(app)
-    base = Path(temp).resolve()
+    marker = psg.new_marker()
+    base = (Path(temp).resolve() / f"run-{marker}")
+    base.mkdir(parents=True, exist_ok=True)
     formal_root = Path.home() / "Library/Application Support/codenv"
     pref_domains: set[str] = set()
     app_ok = app_path.is_dir() and (app_path / "Contents/MacOS/Workbench").is_file()
     if not check("測試 App 存在", app_ok, str(app_path)):
         return 1
-    before = base / "protected-before.json"
-    after = base / "protected-after.json"
-    snapshot(str(formal_root), str(before))
     fake_agy = base / "fake-agy"
     agy_log = base / "agy-calls.log"
     fake_codex = base / "fake-codex"
@@ -639,8 +639,27 @@ def run_case(case_id: str, app: str, temp: str) -> int:
                 for key in ("archiveSummaryUseAgy", "agyEnabled"):
                     subprocess.run(["/usr/bin/defaults", "delete", pref_domain, key],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        snapshot(str(formal_root), str(after))
-        if compare(str(before), str(after)):
+        # 不比 mtime／size：正式 codenv 隨時會存 collab／compact-state／pool-usage／state。改驗隨機標記未進入正式檔（含對照組）
+        guard_ok = True
+
+        def _guard_check(label: str, passed: bool, detail: Any = "") -> bool:
+            nonlocal guard_ok
+            if not check(label, passed, detail):
+                guard_ok = False
+            return passed
+
+        psg.check_real_paths_marker_free(
+            _guard_check,
+            f"[{case_id}]",
+            [
+                (formal_root / "collab.json", "content"),
+                (formal_root / "compact-state", "content"),
+                (formal_root / "pool-usage.json", "content"),
+                (formal_root / "state.json", "content"),
+            ],
+            marker,
+        )
+        if not guard_ok:
             return_code = 1
         agy_after = subprocess.run(["/usr/bin/pgrep", "-fl", "agy -p="], text=True, capture_output=True).stdout
         print(f"全域 agy -p= 程序列舉行數（僅記錄，測試子孫另行監看）：測前={len(agy_before)}；測後={len(agy_after.splitlines())}")

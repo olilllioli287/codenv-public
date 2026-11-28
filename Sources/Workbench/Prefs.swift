@@ -19,8 +19,144 @@ final class Prefs: ObservableObject {
     @Published var commanderStuckMinutes: Int { didSet { d.set(commanderStuckMinutes, forKey: "commanderStuckMinutes") } }
     /// 非 --wait 派工完成或出錯時主動通知派工者；預設開啟。
     @Published var commanderCompletionNotices: Bool { didSet { d.set(commanderCompletionNotices, forKey: "commanderCompletionNotices") } }
-    /// codenv-todo 由總指揮建立的新聊天室權限；nil＝一般新聊天室
-    @Published var commanderChatPermission: String? { didSet { d.set(commanderChatPermission ?? "", forKey: "commanderChatPermission") } }
+    /// 舊單一值 key（已遷移至 4 引擎各自 key，保留常數供一次性遷移與測試驗證）
+    static let legacyCommanderChatPermissionKey = "commanderChatPermission"
+    static let commanderChatPermissionMigrationDoneKey = "commanderChatPermissionMigrated.v1"
+    static func commanderChatPermissionKey(for engine: PermissionMode.Engine) -> String {
+        "commanderChatPermission.\(engine.rawValue)"
+    }
+    /// codenv-todo 由總指揮建立的新聊天室預設權限（四引擎各自獨立）；nil＝跟一般新聊天室一樣。
+    /// 紅線 1：private(set)，只允許透過設定頁專用方法（或 --state-dir 隔離測試方法）寫入。
+    @Published private(set) var commanderChatPermissionClaude: String?
+    @Published private(set) var commanderChatPermissionCodex: String?
+    @Published private(set) var commanderChatPermissionCopilot: String?
+    @Published private(set) var commanderChatPermissionAgy: String?
+
+    func commanderChatPermission(for engine: PermissionMode.Engine) -> String? {
+        switch engine {
+        case .claude: return commanderChatPermissionClaude
+        case .codex: return commanderChatPermissionCodex
+        case .copilot: return commanderChatPermissionCopilot
+        case .agy: return commanderChatPermissionAgy
+        }
+    }
+
+    /// 僅供設定頁 UI（使用者親手選擇）寫入各引擎預設權限；nil 代表「跟一般新聊天室一樣」。
+    func setCommanderChatPermissionFromSettings(_ mode: String?, for engine: PermissionMode.Engine) {
+        applyCommanderChatPermission(mode, for: engine)
+    }
+
+    /// 僅供隔離測試（須帶 --state-dir）寫入各引擎預設權限；正式實例呼叫會直接忽略。
+    func setCommanderChatPermissionForTest(
+        _ mode: String?,
+        for engine: PermissionMode.Engine,
+        arguments: [String] = CommandLine.arguments
+    ) {
+        guard arguments.contains("--state-dir") else { return }
+        applyCommanderChatPermission(mode, for: engine)
+    }
+
+    private func applyCommanderChatPermission(_ mode: String?, for engine: PermissionMode.Engine) {
+        if let mode, !PermissionMode.allowedCommanderDefaultModes.contains(mode) { return }
+        d.set(mode ?? "", forKey: Self.commanderChatPermissionKey(for: engine))
+        switch engine {
+        case .claude: commanderChatPermissionClaude = mode
+        case .codex: commanderChatPermissionCodex = mode
+        case .copilot: commanderChatPermissionCopilot = mode
+        case .agy: commanderChatPermissionAgy = mode
+        }
+    }
+
+    /// 正式模式（無 --state-dir）讀寫 4 個預設權限 key 與遷移旗標所屬的持久網域名稱。
+    static var defaultPersistentDomainName: String {
+        if let suite = AppDefaults.testSuiteName { return suite }
+        return Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+    }
+
+    /// 讀取單一權限預設 key：正式模式（allowArgumentDomain == false）只讀持久網域，
+    /// 完全略過 NSArgumentDomain，防止以 `-<key> bypassPermissions` 啟動參數覆寫偏好。
+    static func readCommanderDefaultRaw(
+        key: String,
+        defaults: UserDefaults,
+        persistentDomainName: String,
+        allowArgumentDomain: Bool
+    ) -> Any? {
+        if allowArgumentDomain {
+            return defaults.object(forKey: key)
+        }
+        return defaults.persistentDomain(forName: persistentDomainName)?[key]
+    }
+
+    /// 舊單一值白名單正規化（§10.6）：只認 "auto"／"bypassPermissions"，
+    /// 其餘 nil／""／"default"／壞值一律視為 nil（跟一般新聊天室一樣）。
+    static func normalizeLegacyCommanderPermission(_ raw: Any?) -> String? {
+        guard let value = raw as? String else { return nil }
+        return (value == "auto" || value == "bypassPermissions") ? value : nil
+    }
+
+    /// 新 4 格單值正規化：nil／"" → nil（跟一般新聊天室一樣）；
+    /// "default"／"auto"／"bypassPermissions" 原樣保留；其他無法辨識的壞值收緊為 "default"。
+    static func normalizeStoredCommanderPermission(_ raw: Any?) -> String? {
+        guard let value = raw as? String else { return nil }
+        if value.isEmpty { return nil }
+        if PermissionMode.allowedCommanderDefaultModes.contains(value) { return value }
+        return "default"
+    }
+
+    /// 一次性遷移舊 commanderChatPermission → 4 引擎各自 key，並回傳 4 引擎載入結果。
+    /// 只寫尚不存在的新 key、寫完刪除持久網域舊 key 並立一次性遷移旗標。
+    static func loadAndMigrateCommanderChatPermissions(
+        defaults: UserDefaults,
+        persistentDomainName: String,
+        allowArgumentDomain: Bool
+    ) -> [PermissionMode.Engine: String?] {
+        let migratedRaw = readCommanderDefaultRaw(
+            key: commanderChatPermissionMigrationDoneKey,
+            defaults: defaults,
+            persistentDomainName: persistentDomainName,
+            allowArgumentDomain: allowArgumentDomain
+        )
+        let alreadyMigrated = (migratedRaw as? Bool) == true
+            || (migratedRaw as? NSNumber)?.boolValue == true
+            || (migratedRaw as? String)?.lowercased() == "true"
+
+        if !alreadyMigrated {
+            let legacyRaw = readCommanderDefaultRaw(
+                key: legacyCommanderChatPermissionKey,
+                defaults: defaults,
+                persistentDomainName: persistentDomainName,
+                allowArgumentDomain: allowArgumentDomain
+            )
+            let migratedValue = normalizeLegacyCommanderPermission(legacyRaw) ?? ""
+            for engine in PermissionMode.Engine.settingOrder {
+                let key = commanderChatPermissionKey(for: engine)
+                let existing = readCommanderDefaultRaw(
+                    key: key,
+                    defaults: defaults,
+                    persistentDomainName: persistentDomainName,
+                    allowArgumentDomain: false
+                )
+                if existing == nil {
+                    defaults.set(migratedValue, forKey: key)
+                }
+            }
+            defaults.removeObject(forKey: legacyCommanderChatPermissionKey)
+            defaults.set(true, forKey: commanderChatPermissionMigrationDoneKey)
+        }
+
+        var loaded: [PermissionMode.Engine: String?] = [:]
+        for engine in PermissionMode.Engine.settingOrder {
+            let key = commanderChatPermissionKey(for: engine)
+            let raw = readCommanderDefaultRaw(
+                key: key,
+                defaults: defaults,
+                persistentDomainName: persistentDomainName,
+                allowArgumentDomain: allowArgumentDomain
+            )
+            loaded[engine] = normalizeStoredCommanderPermission(raw)
+        }
+        return loaded
+    }
     /// true：Enter 送出、Shift+Enter 換行；false：Enter 換行、⌘ Enter 送出（使用者在 Claude Code 的習慣）
     @Published var sendWithEnter: Bool { didSet { d.set(sendWithEnter, forKey: "sendWithEnter") } }
     /// 回答完在輸入框用灰字猜你下一句（Tab 採用），跟 Claude Code 一樣
@@ -114,8 +250,10 @@ final class Prefs: ObservableObject {
     /// 介面語言：system（跟系統：中文就繁中、其他英文）／zh／en；改了要重開才生效（I18n.swift 啟動時決定一次）
     @Published var language: String { didSet { d.set(language, forKey: "language") } }
     @Published var agyEnabled: Bool { didSet { d.set(agyEnabled, forKey: "agyEnabled"); Self.syncAgyMarker(agyEnabled) } }
-    /// 程式碼學習專區的預設版面（CodeLabView.Mode）：1＝右上程式碼右下結果、2＝F10 整塊換成執行畫面、3＝F10 跳出執行視窗、4＝不用 AI
+    /// 程式碼學習專區的預設版面（CodeLabView.Mode）：1＝上下分（below）、2＝F10 整塊換成執行畫面、3＝F10 跳出執行視窗、4＝不用 AI
     @Published var codeLabLayout: Int { didSet { d.set(codeLabLayout, forKey: "codeLabLayout") } }
+    /// 程式碼學習專區的 AI 位置：true＝左程式碼、右 AI（預設）；false＝左 AI、右程式碼（舊版）
+    @Published var codeLabAIOnRight: Bool { didSet { d.set(codeLabAIOnRight, forKey: "codeLabAIOnRight") } }
 
     /// 命令列覆蓋（-key YES）進 NSArgumentDomain 時一律是字串：Bool／Int 偏好要認得字串，考卷才能不寫共用網域。
     private static func boolPref(_ d: UserDefaults, _ key: String) -> Bool? {
@@ -171,6 +309,17 @@ final class Prefs: ObservableObject {
         return (initialInterrupt, false)
     }
 
+    static func initialCodeLabLayout(defaults d: UserDefaults) -> Int {
+        if let v = Self.intPref(d, "codeLabLayout"), CodeLabView.Mode(rawValue: v) != nil {
+            return v
+        }
+        return CodeLabView.Mode.below.rawValue
+    }
+
+    static func initialCodeLabAIOnRight(defaults d: UserDefaults) -> Bool {
+        Self.boolPref(d, "codeLabAIOnRight") ?? true
+    }
+
     private init() {
         // 舊版用同一個鍵記 home／codelab；這些舊值視為尚未選過側欄模式
         // 公版沒有私人的九個總指揮：預設用一般的樹狀側欄（使用者自己切到總指揮模式才會有）
@@ -181,7 +330,16 @@ final class Prefs: ObservableObject {
         permissionMode = d.object(forKey: "permissionMode") == nil ? "auto" : d.string(forKey: "permissionMode").flatMap { $0.isEmpty ? nil : $0 }
         commanderStuckMinutes = min(180, max(1, Self.intPref(d, "commanderStuckMinutes") ?? 5))
         commanderCompletionNotices = Self.boolPref(d, "commanderCompletionNotices") ?? true
-        commanderChatPermission = d.string(forKey: "commanderChatPermission").flatMap { $0.isEmpty || $0 == "default" ? nil : $0 }
+        let allowCommanderArgDomain = AppDefaults.testSuiteName != nil
+        let loadedCommanderPermissions = Self.loadAndMigrateCommanderChatPermissions(
+            defaults: d,
+            persistentDomainName: Self.defaultPersistentDomainName,
+            allowArgumentDomain: allowCommanderArgDomain
+        )
+        commanderChatPermissionClaude = loadedCommanderPermissions[.claude] ?? nil
+        commanderChatPermissionCodex = loadedCommanderPermissions[.codex] ?? nil
+        commanderChatPermissionCopilot = loadedCommanderPermissions[.copilot] ?? nil
+        commanderChatPermissionAgy = loadedCommanderPermissions[.agy] ?? nil
         sendWithEnter = d.bool(forKey: "sendWithEnter")
         promptSuggestions = d.object(forKey: "promptSuggestions") as? Bool ?? true
         claudeInChrome = d.object(forKey: "claudeInChrome") as? Bool ?? true
@@ -219,7 +377,8 @@ final class Prefs: ObservableObject {
         colorScheme = d.string(forKey: "colorScheme") ?? "system"
         autoImportLive = d.bool(forKey: "autoImportLive")
         allModels = d.bool(forKey: "allModels")
-        codeLabLayout = d.object(forKey: "codeLabLayout") as? Int ?? 1
+        codeLabLayout = Self.initialCodeLabLayout(defaults: d)
+        codeLabAIOnRight = Self.initialCodeLabAIOnRight(defaults: d)
         language = d.string(forKey: "language") ?? "system"
         autoCheckUpdates = d.object(forKey: "autoCheckUpdates") as? Bool ?? true
         let agy = Self.boolPref(d, "agyEnabled") ?? Edition.agyDefault

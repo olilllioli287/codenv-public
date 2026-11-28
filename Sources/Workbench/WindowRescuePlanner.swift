@@ -4,7 +4,7 @@ import Foundation
 
 // 點 Dock 視窗救援第一階段（純邏輯狀態機與可注入執行器，不直接綁定真 NSWindow）
 // 僅在偵測到異常時依序執行：① Space（暫加 .moveToActiveSpace＋下個 run loop 還原）→ ② 座標搬回主螢幕可見區 → ③ orderOut 再 orderFront。
-// 不重建視窗、不做無條件 orderFront；含進行中防重入、60 秒冷卻與每次啟動總次數上限（5 次）。
+// 不重建視窗、不做無條件 orderFront；含進行中防重入與 2 秒冷卻（不設每次啟動上限）。
 
 /// 單次量測到的主視窗救援狀態
 struct WindowRescueState: Equatable, Sendable {
@@ -89,8 +89,10 @@ enum WindowRescuePostStepOutcome: Equatable, Sendable {
 
 /// 純狀態機：決定是否啟動救援、每一步該執行或略過、以及步驟後是否已救回
 struct WindowRescuePlanner {
-    static let defaultCooldownDuration: TimeInterval = 60.0
-    static let defaultMaxAttemptsPerLaunch = 5
+    // 觸發點只有使用者點 Dock：冷卻只用來擋連點，不能擋「救回後又被打回 hidden」再點一次（11/24 事故）
+    static let defaultCooldownDuration: TimeInterval = 2.0
+    // 不設上限（Int.max）：上限被吃光會讓使用者只能重開；防迴圈由進行中防重入與冷卻負責
+    static let defaultMaxAttemptsPerLaunch = Int.max
     static let defaultSettleDelay: TimeInterval = 0.3
 
     let cooldownDuration: TimeInterval
@@ -210,6 +212,12 @@ protocol WindowRescueTarget: AnyObject {
     /// 監聽視窗關閉事件（供步驟 1 確保 collectionBehavior 一定會還原）；回傳取消監聽的 closure
     func observeWillClose(_ handler: @escaping @MainActor () -> Void) -> () -> Void
     func measureState() -> WindowRescueState
+    /// 步驟 1 還原 collectionBehavior 後的只讀診斷回呼（預設空實作，不影響救援流程順序、時機與既有測試替身）
+    func didRestoreStep1CollectionBehavior(attempt: Int, source: String)
+}
+
+extension WindowRescueTarget {
+    func didRestoreStep1CollectionBehavior(attempt: Int, source: String) {}
 }
 
 /// 救援紀錄格式化（category 固定為「視窗救援」）
@@ -427,6 +435,9 @@ final class WindowRescueCoordinator {
                 WindowRescueFormatter.category,
                 WindowRescueFormatter.formatStep1Restore(attempt: attempt, restoredBehaviorRaw: originalRaw, source: source)
             )
+            if self != nil, source != "willClose", source != "cancel", let target {
+                target.didRestoreStep1CollectionBehavior(attempt: attempt, source: source)
+            }
         }
 
         // 先註冊 willClose 保護與保底 flush，再暫時修改 collectionBehavior，確保無論何種路徑皆會還原

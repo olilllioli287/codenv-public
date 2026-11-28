@@ -2525,8 +2525,20 @@ extension AppDelegate {
                 }
                 if pair[0] == "lidExternalIdleSleep", ["0", "1"].contains(pair[1]) { Prefs.shared.lidExternalIdleSleep = pair[1] == "1" }
                 if pair[0] == "petSlotOn" { PetSlot.enabled = pair[1] == "1" }
+                if pair[0] == "rightPanelPet", ["0", "1"].contains(pair[1]) { appDefaults.set(pair[1] == "1", forKey: "rightPanelPet"); RightPanelModel.shared.petSlotOn = pair[1] == "1" }   // 右欄最下面的桌寵空位開關（C580）
                 if pair[0] == "sidebarMode", ["commander", "tree"].contains(pair[1]) { Prefs.shared.sidebarMode = pair[1] }
-                if pair[0] == "commanderChatPermission", ["default", "auto", "bypassPermissions"].contains(pair[1]) { Prefs.shared.commanderChatPermission = pair[1] == "default" ? nil : pair[1] }
+                if pair[0] == "commanderChatPermission", ["follow", "", "default", "auto", "bypassPermissions"].contains(pair[1]) {
+                    let mode: String? = (pair[1] == "follow" || pair[1].isEmpty) ? nil : pair[1]
+                    for engine in PermissionMode.Engine.settingOrder {
+                        Prefs.shared.setCommanderChatPermissionForTest(mode, for: engine, arguments: args)
+                    }
+                }
+                if pair[0].hasPrefix("commanderChatPermission."),
+                   let engine = PermissionMode.Engine(rawValue: String(pair[0].dropFirst("commanderChatPermission.".count))),
+                   ["follow", "", "default", "auto", "bypassPermissions"].contains(pair[1]) {
+                    let mode: String? = (pair[1] == "follow" || pair[1].isEmpty) ? nil : pair[1]
+                    Prefs.shared.setCommanderChatPermissionForTest(mode, for: engine, arguments: args)
+                }
                 if pair[0] == "commanderStuckMinutes", let n = Int(pair[1]), (1...180).contains(n) { Prefs.shared.commanderStuckMinutes = n }
                 if pair[0] == "commanderCompletionNotices", ["0", "1"].contains(pair[1]) { Prefs.shared.commanderCompletionNotices = pair[1] == "1" }
                 if pair[0] == "compactGuard", ["0", "1"].contains(pair[1]) { Prefs.shared.compactGuard = pair[1] == "1" }
@@ -2772,7 +2784,7 @@ extension AppDelegate {
             lines.append("claude-fallback labels=\(claudeFallback.compactMap(\.bucket?.label).joined(separator: ","))")
             let agyFallback = UsageMonitor.agyGlanceItems([
                 UsageBucket(label: "Claude 5 小時", used: 40, resets: ""),
-                UsageBucket(label: "Argon 每週", used: 25, resets: "")
+                UsageBucket(label: "Gemini 30 天", used: 25, resets: "")
             ], tips: [:], week: week, five: five)
             lines.append("agy-fallback labels=\(agyFallback.compactMap(\.bucket?.label).joined(separator: ","))")
             try? lines.joined(separator: "\n").write(toFile: args[i + 1], atomically: true, encoding: .utf8)
@@ -2789,16 +2801,108 @@ extension AppDelegate {
         }
         return webUnloadSeconds
     }
+}
 
-    /// 測試參數只在測試實例（有 --state-dir）生效：Astra 11/5 列出一長串會送訊息、改資料、開視窗的掛鉤沒檢查隔離，
-    /// 誤用在正式 App 上會動到使用者的對話和設定。沒有 --state-dir 就全部忽略，記一行說明
-    static func isolatedTestRun(_ args: [String], _ section: String) -> Bool {
-        if args.contains("--state-dir") { return true }
+/// 測試啟動隔離守門（單一來源）：
+/// 1. 凡出現 `--state-dir`，值不得缺漏、空字串、全空白、以 `-` 開頭、為符號連結，或解析落入正式支援目錄（`AI 工作台`／`codenv`）。
+/// 2. 凡出現 `--store-op`，必須搭配有效的 `--state-dir`，否則於任何 App／Store／EventLog 初始化前直接拒絕並退出。
+enum TestHarnessStateDirGuard {
+    enum Outcome: Equatable {
+        case allowed(URL?)
+        case rejected(String)
+    }
+
+    static func isSymlink(_ url: URL) -> Bool {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    static func formalSupportDirs(primary: URL = Edition.supportDir) -> [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let extra = [
+            home.appendingPathComponent("Library/Application Support/AI 工作台", isDirectory: true),
+            home.appendingPathComponent("Library/Application Support/codenv", isDirectory: true),
+        ]
+        var seen: Set<String> = []
+        var out: [URL] = []
+        for u in [primary] + extra {
+            let key = UsageSnapshotWriter.canonicalDirectoryPath(u).lowercased()
+            if seen.insert(key).inserted { out.append(u) }
+        }
+        return out
+    }
+
+    static func validateStateDir(
+        _ args: [String],
+        formalSupportDir: URL = Edition.supportDir
+    ) -> Outcome {
+        let tail = Array(args.dropFirst())
+        var matched: URL? = nil
+        var i = 0
+        while i < tail.count {
+            let tok = tail[i]
+            if tok.hasPrefix("--state-dir=") {
+                return .rejected("--state-dir 須以空格接資料夾路徑，不支援 --state-dir= 寫法")
+            }
+            if tok == "--state-dir" {
+                guard i + 1 < tail.count else {
+                    return .rejected("--state-dir 缺少資料夾路徑")
+                }
+                let raw = tail[i + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty && !raw.hasPrefix("-") else {
+                    return .rejected("--state-dir 路徑不可為空或以 '-' 開頭")
+                }
+                let expanded = (raw as NSString).expandingTildeInPath
+                let url = URL(fileURLWithPath: expanded, isDirectory: true)
+                if isSymlink(url) {
+                    return .rejected("--state-dir 不可為符號連結：\(raw)")
+                }
+                for formal in formalSupportDirs(primary: formalSupportDir) {
+                    if UsageSnapshotWriter.isInsideFormalSupportDir(url, formalSupportDir: formal) {
+                        return .rejected("--state-dir 不可指向正式支援資料夾：\(raw)")
+                    }
+                }
+                matched = url
+                i += 2
+                continue
+            }
+            i += 1
+        }
+        return .allowed(matched)
+    }
+
+    static func containsStoreOp(_ args: [String]) -> Bool {
+        args.dropFirst().contains { $0 == "--store-op" || $0.hasPrefix("--store-op=") }
+    }
+
+    static func validateLaunchArguments(
+        _ args: [String],
+        formalSupportDir: URL = Edition.supportDir
+    ) -> Outcome {
+        switch validateStateDir(args, formalSupportDir: formalSupportDir) {
+        case .rejected(let why):
+            return .rejected(why)
+        case .allowed(let validDir):
+            if containsStoreOp(args), validDir == nil {
+                return .rejected("--store-op 為測試專用開關，必須搭配有效的 --state-dir（不可動到正式資料），已拒絕執行")
+            }
+            return .allowed(validDir)
+        }
+    }
+}
+
+extension AppDelegate {
+    /// 測試參數只在測試實例（有有效隔離 --state-dir）生效：沒有有效 --state-dir 就全部忽略，記一行說明
+    static func isolatedTestRun(_ args: [String], _ section: String, formalSupportDir: URL = Edition.supportDir) -> Bool {
+        if case .allowed(let dir) = TestHarnessStateDirGuard.validateStateDir(args, formalSupportDir: formalSupportDir), dir != nil {
+            return true
+        }
         let known: Set<String> = ["--background", "--claude-home", "--sprint-check-model-off"]
         let flags = args.dropFirst().filter { $0.hasPrefix("--") && !known.contains($0) }
         if !flags.isEmpty {
-            EventLog.log("測試", "沒有 --state-dir，忽略測試參數（\(section)）：\(flags.prefix(8).joined(separator: " "))")
-            FileHandle.standardError.write(Data("codenv：沒有 --state-dir，忽略測試參數 \(flags.prefix(8).joined(separator: " "))\n".utf8))
+            EventLog.log("測試", "沒有有效隔離 --state-dir，忽略測試參數（\(section)）：\(flags.prefix(8).joined(separator: " "))")
+            FileHandle.standardError.write(Data("codenv：沒有有效隔離 --state-dir，忽略測試參數 \(flags.prefix(8).joined(separator: " "))\n".utf8))
         }
         return false
     }
@@ -4795,7 +4899,7 @@ extension AppDelegate {
         if args.contains("--usage-card-dump") {
             _ = UsageMonitor.shared
         }
-        let usagePanelDumpConfig = UsagePanelDumpConfig.from(arguments: args)
+        let usagePanelDumpConfig = UsagePanelDumpConfig.from(arguments: args, warnOnRejectedShot: true)
         if usagePanelDumpConfig.hasAnyPanelHook {
             _ = UsageMonitor.shared
         }
@@ -4819,9 +4923,13 @@ extension AppDelegate {
         installAgyBackgroundProbes(args)
         installWindowDiagInjectHooks(args)
         installActivationFocusProbe(args)
+        installCommanderRowProbe(args)
+        installAlertFieldFocusProbe(args)
+        installFocusDualProbe(args)
         if startLidModeMigrationProbe(args) { return }
         installIdleBenchProbe(args)
         installTabBarCollapseProbe(args)
+        installTabDoubleClickProbe(args)
         if args.contains("--large-draft-image-cleanup-probe") { runLargeDraftImageCleanupProbe(args); return }
         if args.contains("--draft-lifecycle-probe") { startDraftLifecycleProbe(args); return }
         if args.contains("--draft-r1-probe") { startDraftR1Probe(args); return }
@@ -4947,8 +5055,8 @@ extension AppDelegate {
                 let fixtures: [(String, String, String)] = [
                     ("codex-change", "codex:gpt-6-luna", "codex:gpt-6.1-sol"),
                     ("cross-to-codex", "sonnet", "codex:gpt-6.1-sol"),
-                    ("agy-idle-change", "agy:gemini-4-hydrogen-high", "agy:gemini-4-argon-high"),
-                    ("agy-busy-change", "agy:gemini-4-hydrogen-high", "agy:gemini-4-argon-high"),
+                    ("agy-idle-change", "agy:gemini-4-hydrogen-high", "agy:gemini-4-carbon-high"),
+                    ("agy-busy-change", "agy:gemini-4-hydrogen-high", "agy:gemini-4-carbon-high"),
                     ("copilot-idle-change", "sonnet", "copilot:auto"),
                     ("copilot-busy-change", "sonnet", "copilot:auto"),
                     ("codex-same", "codex:gpt-6-luna", "codex:gpt-6-luna"),
@@ -4988,7 +5096,7 @@ extension AppDelegate {
                 store.sessions.append(SessionLayout(name: "C350 fixture", windows: [], groups: [group.id], chief: chief.id))
                 guard store.commander(of: chief.id)?.chief == chief.id else { exit(2) }
                 var rows: [[String: Any]] = []
-                let attempts = [("codex", "gpt-6-luna", "ultra"), ("agy", "gemini-pro-orchestrator-g1-pro", "high"), ("agy", "gemini-pro-orchestrator-g1-pro", "low"), ("agy", "gpt-oss-120b-medium", "high"), ("agy", "gpt-oss-120b-medium", "low")]
+                let attempts = [("codex", "gpt-6-luna", "ultra"), ("agy", "gpt-oss-120b-medium", "high"), ("agy", "gpt-oss-120b-medium", "low")]
                 for (engine, model, effort) in attempts {
                     let before = store.conversations.count
                     let response = store.commanderCreateEngine(caller: chief.id.uuidString, name: "fixture", engine: engine, dir: root.path, project: nil, model: model, effort: effort, mcp: nil, topic: nil)
@@ -8106,11 +8214,80 @@ extension AppDelegate {
                 self.main.fillEmpty(slot, newIn: pid, group: self.store.groups.first?.id)
             }
         }
-        // --codelab "秒數:check|run|context:輸出檔"：目前那格的程式碼區按檢查／執行，或把給 Claude 的那行上下文寫進檔案
+        // --pasteboard-write-count "秒數:輸出檔"：限 --state-dir 且輸出位於 state-dir 內，輸出 AppPasteboard.writeCountHookJSON
+        for (i, a) in args.enumerated() where a == "--pasteboard-write-count" && i + 1 < args.count {
+            let parts = args[i + 1].split(separator: ":", maxSplits: 1)
+            guard parts.count == 2, let sec = Double(parts[0]),
+                  let stateIndex = args.firstIndex(of: "--state-dir"), stateIndex + 1 < args.count else { continue }
+            let stateRoot = URL(fileURLWithPath: args[stateIndex + 1], isDirectory: true)
+            let outURL = URL(fileURLWithPath: String(parts[1]))
+            guard isTestProbeOutput(outURL, inside: stateRoot) else { continue }
+            DispatchQueue.main.asyncAfter(deadline: .now() + sec) {
+                let json = AppPasteboard.writeCountHookJSON(args: args)
+                try? (json + "\n").write(to: outURL, atomically: true, encoding: .utf8)
+            }
+        }
+        // --codelab "秒數:check|run|context|seq:輸出檔"：目前那格的程式碼區按檢查／執行，或把給 Claude 的那行上下文寫進檔案；
+        // act 為 "seq"（限 --state-dir）時讀環境變數 CODENV_TEST_CODELAB_SEQ（以「|」分隔多個 action，每步完成後間隔 0.4 秒再跑下一步），
+        // 所有步驟的輸出各一行 JSON 寫進輸出檔（NDJSON）；既有單步行為不變。
         for (i, a) in args.enumerated() where a == "--codelab" && i + 1 < args.count {
             let parts = args[i + 1].split(separator: ":", maxSplits: 2)
             guard parts.count == 3, let sec = Double(parts[0]) else { continue }
             let act = String(parts[1]), out = String(parts[2])
+            if act == "pasteboard-write-count" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + sec) {
+                    let json = AppPasteboard.writeCountHookJSON(args: args)
+                    try? (json + "\n").write(toFile: out, atomically: true, encoding: .utf8)
+                }
+                continue
+            }
+            if act == "seq" {
+                guard args.contains("--state-dir") else { continue }
+                let seqRaw = ProcessInfo.processInfo.environment["CODENV_TEST_CODELAB_SEQ"] ?? ""
+                let steps = seqRaw.split(separator: "|", omittingEmptySubsequences: true).map(String.init)
+                DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
+                    guard let self, let f = self.store.currentWindow?.focused, let p = self.workspace.panes[f] as? ChatPane, let lab = p.codeLab else {
+                        let line = Self.codelabSeqJSONLine(action: "seq", raw: "沒有程式碼區", isError: true)
+                        try? (line + "\n").write(toFile: out, atomically: true, encoding: .utf8)
+                        return
+                    }
+                    guard !steps.isEmpty else {
+                        let line = Self.codelabSeqJSONLine(action: "seq", raw: "CODENV_TEST_CODELAB_SEQ 為空", isError: true)
+                        try? (line + "\n").write(toFile: out, atomically: true, encoding: .utf8)
+                        return
+                    }
+                    func waitReady(attempt: Int = 0, _ then: @escaping () -> Void) {
+                        lab.testAction("js=typeof cl !== 'undefined'") { res in
+                            if res.contains("true") || res.contains("1") {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { then() }
+                            } else if attempt < 50 {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { waitReady(attempt: attempt + 1, then) }
+                            } else {
+                                then()
+                            }
+                        }
+                    }
+                    var lines: [String] = []
+                    func runStep(_ idx: Int) {
+                        guard idx < steps.count else {
+                            let body = lines.joined(separator: "\n") + "\n"
+                            try? body.write(toFile: out, atomically: true, encoding: .utf8)
+                            return
+                        }
+                        let stepAct = steps[idx]
+                        lab.testAction(stepAct) { s in
+                            lines.append(Self.codelabSeqJSONLine(action: stepAct, raw: s, isError: false))
+                            if idx + 1 < steps.count {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { runStep(idx + 1) }
+                            } else {
+                                runStep(idx + 1)
+                            }
+                        }
+                    }
+                    waitReady { runStep(0) }
+                }
+                continue
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
                 guard let self, let f = self.store.currentWindow?.focused, let p = self.workspace.panes[f] as? ChatPane, let lab = p.codeLab else {
                     try? "沒有程式碼區".write(toFile: out, atomically: true, encoding: .utf8); return
@@ -8596,28 +8773,30 @@ extension AppDelegate {
             }
         }
         // --store-op "秒數:summon:<聊天室標題>"：像在右欄按「叫出來」（對目前 Session）。也支援 "秒數:focus-window:<第幾個 Window，從 1 算>"
-        for (i, a) in args.enumerated() where a == "--store-op" && i + 1 < args.count {
-            let parts = args[i + 1].split(separator: ":", maxSplits: 2).map(String.init)
-            guard parts.count == 3, let sec = Double(parts[0]) else { continue }
-            DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
-                guard let self else { return }
-                switch parts[1] {
-                case "summon":
-                    guard let c = self.store.conversations.first(where: { $0.title == parts[2] }), let sid = self.store.currentSessionLayout?.id else { return }
-                    self.store.summonConversation(c.id, inSession: sid)
-                case "focus-window":
-                    guard let n = Int(parts[2]), let s = self.store.currentSessionLayout, n >= 1, n <= s.windows.count else { return }
-                    self.store.focusWindowFromPanel(s.windows[n - 1].id)
-                case "history":
-                    RightPanelModel.shared.history.search(parts[2], targets: RPData.historyTargets(self.store), convs: RPData.historyConvs(self.store))
-                case "fsearch":   // "name:<字>" 或 "content:<字>"
-                    let kv = parts[2].split(separator: ":", maxSplits: 1).map(String.init)
-                    if kv.count == 2 { RightPanelModel.shared.search.search(kv[1], content: kv[0] == "content", root: RightPanelModel.shared.projectPath) }
-                case "git-select":
-                    if let c = RightPanelModel.shared.git.changes.first(where: { $0.path == parts[2] }) { RightPanelModel.shared.git.select(c) }
-                case "select-session":
-                    if let s = self.store.sessions.first(where: { $0.name == parts[2] }) { self.store.selectSession(s.id) }
-                default: break
+        if case .allowed(let validState) = TestHarnessStateDirGuard.validateStateDir(args), validState != nil {
+            for (i, a) in args.enumerated() where a == "--store-op" && i + 1 < args.count {
+                let parts = args[i + 1].split(separator: ":", maxSplits: 2).map(String.init)
+                guard parts.count == 3, let sec = Double(parts[0]) else { continue }
+                DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
+                    guard let self else { return }
+                    switch parts[1] {
+                    case "summon":
+                        guard let c = self.store.conversations.first(where: { $0.title == parts[2] }), let sid = self.store.currentSessionLayout?.id else { return }
+                        self.store.summonConversation(c.id, inSession: sid)
+                    case "focus-window":
+                        guard let n = Int(parts[2]), let s = self.store.currentSessionLayout, n >= 1, n <= s.windows.count else { return }
+                        self.store.focusWindowFromPanel(s.windows[n - 1].id)
+                    case "history":
+                        RightPanelModel.shared.history.search(parts[2], targets: RPData.historyTargets(self.store), convs: RPData.historyConvs(self.store))
+                    case "fsearch":   // "name:<字>" 或 "content:<字>"
+                        let kv = parts[2].split(separator: ":", maxSplits: 1).map(String.init)
+                        if kv.count == 2 { RightPanelModel.shared.search.search(kv[1], content: kv[0] == "content", root: RightPanelModel.shared.projectPath) }
+                    case "git-select":
+                        if let c = RightPanelModel.shared.git.changes.first(where: { $0.path == parts[2] }) { RightPanelModel.shared.git.select(c) }
+                    case "select-session":
+                        if let s = self.store.sessions.first(where: { $0.name == parts[2] }) { self.store.selectSession(s.id) }
+                    default: break
+                    }
                 }
             }
         }
@@ -8656,8 +8835,8 @@ extension AppDelegate {
             }
         }
         // --graph-op "秒數:操作:參數"：關聯圖測試掛鉤（只在 --state-dir 測試實例生效）
-        //   fake:<區數>:<聊天室數>、assignment-fixture、dispatch-fixture[:old]、long-label-fixture、mode:graph|list、panel:open|close、
-        //   viewport:<倍率>:<dx>:<dy>、area-lead:<區名>:<聊天室名|clear>、
+        //   fake:<區數>:<聊天室數>、assignment-fixture、dispatch-fixture[:old]、long-label-fixture、selection-fixture、spread-fixture、spread30-fixture、mode:graph|list、panel:open|close、
+        //   tab-click:<分頁索引>、sidebar-open:<聊天室標題>、viewport:<倍率>:<dx>:<dy>、area-lead:<區名>:<聊天室名|clear>、
         //   state:<聊天室名稱>:working|idle|waiting|complete|error|sleep、probe:<JSON 檔>、dump:<JSON 檔>。
         for (i, a) in args.enumerated() where a == "--graph-op" && i + 1 < args.count && args.contains("--state-dir") {
             let parts = args[i + 1].split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
@@ -8886,6 +9065,48 @@ extension AppDelegate {
                         RightPanelModel.shared.dividerHeight = CGFloat(h)
                     }
                 case "panel": if arg == "open" { self.main.graphPanel.show() } else { self.main.graphPanel.hide() }
+                case "selection-fixture":
+                    guard let s = self.store.currentSessionLayout, let root = self.store.areaRoot(s),
+                          let pid = self.store.projects.first?.id else { return }
+                    let keep = self.store.selectedProject
+                    // 讓總指揮分頁（index 0）具備左右分割格（焦點留在總指揮），供後續 resize 驗證無關版面操作不重設圖上選取。
+                    if let chiefID = s.chief, let (si, wi) = self.store.locate(chiefID) {
+                        let slot = self.store.newEmptySlot()
+                        self.store.sessions[si].windows[wi].root = .split(vertical: false, ratio: 0.5, a: .leaf(chiefID), b: .leaf(slot))
+                        self.store.sessions[si].windows[wi].focused = chiefID
+                    }
+                    let worker = self.store.createConversation(in: pid)
+                    self.store.selectedProject = keep
+                    self.store.move(worker.id, toGroup: root)
+                    self.store.rename(worker.id, to: "C582Worker", byUser: false)
+                    self.store.movePaneToNewWindow(worker.id, inSession: s.id)
+                    if let other = self.store.sessions.first(where: { $0.id != s.id && $0.area == nil && $0.groups != nil }),
+                       let otherRoot = self.store.areaRoot(other) {
+                        let foreignPID = self.store.projectsCovered(by: other.groups ?? []).first?.id ?? pid
+                        let foreign = self.store.createConversation(in: foreignPID)
+                        self.store.selectedProject = keep
+                        self.store.move(foreign.id, toGroup: otherRoot)
+                        self.store.rename(foreign.id, to: "C582Foreign", byUser: false)
+                        self.store.movePaneToNewWindow(foreign.id, inSession: s.id)
+                    }
+                    // 初始停在第 2 個分頁（index 1＝C582Worker），再測從分頁列切回總指揮、點圈圈、無關版面操作與切到不在圖裡的聊天室。
+                    self.store.selectWindow(at: 1)
+                    _ = self.store.saveNow()
+                    let snap = RPData.graph(self.store, workspace: self.workspace)
+                    ChatGraphView.rightInstance?.apply(snap)
+                    self.main.graphPanel.graphView?.apply(snap)
+                case "spread-fixture":
+                    self.runGraphSpreadFixture()
+                case "spread30-fixture":
+                    self.runGraphSpread30Fixture()
+                case "tab-click":
+                    if let idx = Int(arg) {
+                        self.main.host.tabBar.onSelect?(idx)
+                    }
+                case "sidebar-open":
+                    if let c = self.store.conversations.first(where: { $0.title == arg }) {
+                        self.store.open(c.id)
+                    }
                 case "select":
                     RightPanelModel.shared.selectedChat = self.store.conversations.first { $0.title == arg }?.id
                 case "dump", "probe":
@@ -8908,6 +9129,18 @@ extension AppDelegate {
                     }
                     o["sheet"] = self.main.window?.attachedSheet.map { String(describing: type(of: $0)) } ?? "none"
                     o["selected"] = RightPanelModel.shared.selectedChat.flatMap { self.store.conversation($0)?.title } ?? NSNull()
+                    o["selectedID"] = RightPanelModel.shared.selectedChat?.uuidString.lowercased() ?? NSNull()
+                    o["activeChat"] = self.store.selected.flatMap { self.store.conversation($0)?.title } ?? NSNull()
+                    o["activeChatID"] = self.store.selected?.uuidString.lowercased() ?? NSNull()
+                    o["tabIndex"] = self.store.scoped(nil) { self.store.windowIndex } ?? -1
+                    o["tabTitles"] = (self.store.currentSessionLayout?.windows.filter { !$0.detached }.map { w in
+                        w.focused.flatMap { self.store.conversation($0)?.title } ?? w.name
+                    } ?? [])
+                    if case .split(_, let ratio, _, _) = self.store.currentWindow?.root {
+                        o["splitRatio"] = ratio
+                    } else {
+                        o["splitRatio"] = NSNull()
+                    }
                     o["infoChat"] = RightPanelModel.shared.infoChat.flatMap { self.store.conversation($0)?.title } ?? NSNull()
                     o["areas"] = self.store.currentSessionLayout.map { s in self.store.areaNodes(s).map { self.store.areaPath($0.group.id, in: s) } } ?? []
                     if let d = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys]) { try? d.write(to: URL(fileURLWithPath: arg), options: .atomic) }
@@ -9217,8 +9450,8 @@ extension AppDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
                 guard let self, let w = self.main.window else { return }
                 let m = UsageMonitor.shared
-                var out = "目前分頁的組：" + self.store.usagePoolsInCurrentWindow.map { $0.pool.rawValue + ($0.argon ? "+argon" : "") }.joined(separator: ", ") + "\n"
-                for p in self.store.usagePoolsInCurrentWindow { for r in m.rows(p.pool, argon: p.argon) { out += "  側欄 \(p.pool.rawValue) | \(r.label) | \(r.bucket.remaining)% | \(r.bucket.resets)\n" } }
+                var out = "目前分頁的組：" + self.store.usagePoolsInCurrentWindow.map(\.rawValue).joined(separator: ", ") + "\n"
+                for p in self.store.usagePoolsInCurrentWindow { for r in m.rows(p) { out += "  側欄 \(p.rawValue) | \(r.label) | \(r.bucket.remaining)% | \(r.bucket.resets)\n" } }
                 for p in UsagePool.allCases { for r in m.rows(p) { out += "  全部 \(p.rawValue) | \(r.label) | \(r.bucket.remaining)%\n" }; if let n = m.note(p) { out += "  附註 \(p.rawValue) | \(n)\n" } }
                 try? out.write(toFile: base + ".txt", atomically: true, encoding: .utf8)
                 if let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
@@ -9281,6 +9514,206 @@ extension AppDelegate {
                 if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
                     host.cacheDisplay(in: host.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                }
+            }
+        }
+        // --pulse-animate-test（僅 --state-dir）：背景測試時略過 NSApp.isActive 檢查，讓 PulseHalo／PulseDot 時鐘照常推進
+        if args.contains("--state-dir"), args.contains("--pulse-animate-test") {
+            PulseClock.forceAnimateForTest = true
+        }
+        // --fake-bg-shell "秒數:<spec|clear>"（僅 --state-dir，可重複）：注入指定「已跑秒數／timeout（毫秒）」的假背景 shell，或 clear 清除。
+        // spec 格式：<elapsedSec>[/<timeoutMs>[/<agy|label>]]，多筆用逗號分開，例：900/1800000,1620/1800000/agy
+        if args.contains("--state-dir") {
+            for (i, a) in args.enumerated() where a == "--fake-bg-shell" && i + 1 < args.count {
+                let parts = args[i + 1].split(separator: ":", maxSplits: 1)
+                guard parts.count == 2, let sec = Double(parts[0]) else { continue }
+                let specRaw = String(parts[1]).trimmingCharacters(in: .whitespaces)
+                DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
+                    guard let self, let id = self.store.selected ?? self.store.currentWindow?.root?.leaves.first else { return }
+                    if specRaw.lowercased() == "clear" || specRaw == "0" {
+                        SessionActivity.shared.injectFakeForTest(id, count: 0)
+                    } else if let specs = SessionActivity.parseFakeSpecs(specRaw) {
+                        SessionActivity.shared.injectFakeBackgroundShellsForTest(id, specs: specs)
+                    }
+                }
+            }
+        }
+        // --render-activity-pair "起始秒:間隔秒:圖1.png:圖2.png[:meta.json]"（僅 --state-dir）：
+        // 在離屏不搶焦點的 NSWindow 掛載同一個活的 ActivityBlock，開啟 PulseClock.forceAnimateForTest 與版面座標探針，
+        // 相隔指定秒數（如 0.5）各拍一張 PNG 供後續原生考卷比對光環區像素差與量進度條寬度比例，並選擇輸出各列與元件座標 JSON。
+        if args.contains("--state-dir") {
+            for (i, a) in args.enumerated() where a == "--render-activity-pair" && i + 1 < args.count {
+                let parts = args[i + 1].split(separator: ":", maxSplits: 4).map(String.init)
+                guard parts.count >= 4, let startSec = Double(parts[0]), let intervalSec = Double(parts[1]), intervalSec >= 0 else { continue }
+                let path1 = parts[2], path2 = parts[3]
+                let metaPath = parts.count >= 5 && !parts[4].isEmpty ? parts[4] : nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + startSec) { [weak self] in
+                    guard let self else { return }
+                    final class ProbeBox { var metrics: [String: ActivityBlock.BackgroundShellLayoutMetric] = [:] }
+                    let box = ProbeBox()
+                    let prevForce = PulseClock.forceAnimateForTest
+                    let prevProbe = ActivityBlock.probeEnabled
+                    PulseClock.forceAnimateForTest = true
+                    ActivityBlock.probeEnabled = true
+                    let width: CGFloat = 300
+                    let root = ZStack(alignment: .topLeading) {
+                        Color(white: 0.13)
+                        ActivityBlock(store: self.store).padding(12)
+                    }
+                    .frame(width: width)
+                    .environment(\.uiScale, 1)
+                    .environment(\.colorScheme, .dark)
+                    .coordinateSpace(name: ActivityBlock.probeCoordinateSpace)
+                    .onPreferenceChange(ActivityBlock.ActivityProbePreferenceKey.self) { box.metrics = $0 }
+                    let host = NSHostingView(rootView: root)
+                    host.appearance = NSAppearance(named: .darkAqua)
+                    let initialH = max(40, host.fittingSize.height)
+                    let win = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: initialH),
+                                       styleMask: [.borderless], backing: .buffered, defer: false)
+                    win.isReleasedWhenClosed = false
+                    win.ignoresMouseEvents = true
+                    win.contentView = host
+                    host.frame = NSRect(origin: .zero, size: NSSize(width: width, height: initialH))
+                    host.layoutSubtreeIfNeeded()
+
+                    func capture(_ path: String) -> (points: CGSize, pixels: CGSize, scale: Double, ok: Bool, error: String?) {
+                        let h = max(40, host.fittingSize.height)
+                        if abs(host.frame.height - h) > 0.5 {
+                            host.frame = NSRect(origin: .zero, size: NSSize(width: width, height: h))
+                            win.setContentSize(host.frame.size)
+                        }
+                        host.layoutSubtreeIfNeeded()
+                        let url = URL(fileURLWithPath: path)
+                        if FileManager.default.fileExists(atPath: path) {
+                            do {
+                                try FileManager.default.removeItem(at: url)
+                            } catch {
+                                let msg = "remove existing png failed: \(error.localizedDescription)"
+                                fputs("--render-activity-pair: \(msg) (\(path))\n", stderr)
+                                EventLog.log("測試", "--render-activity-pair \(msg) path=\(path)")
+                                return (host.bounds.size, .zero, 1, false, msg)
+                            }
+                        }
+                        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+                            let msg = "bitmapImageRepForCachingDisplay returned nil"
+                            fputs("--render-activity-pair: \(msg) (\(path))\n", stderr)
+                            EventLog.log("測試", "--render-activity-pair \(msg) path=\(path)")
+                            return (host.bounds.size, .zero, 1, false, msg)
+                        }
+                        host.cacheDisplay(in: host.bounds, to: rep)
+                        let scale = host.bounds.width > 0 ? Double(rep.pixelsWide) / Double(host.bounds.width) : 1
+                        guard let pngData = rep.representation(using: .png, properties: [:]) else {
+                            let msg = "png representation failed"
+                            fputs("--render-activity-pair: \(msg) (\(path))\n", stderr)
+                            EventLog.log("測試", "--render-activity-pair \(msg) path=\(path)")
+                            return (host.bounds.size, CGSize(width: rep.pixelsWide, height: rep.pixelsHigh), scale, false, msg)
+                        }
+                        do {
+                            try pngData.write(to: url, options: .atomic)
+                            return (host.bounds.size, CGSize(width: rep.pixelsWide, height: rep.pixelsHigh), scale, true, nil)
+                        } catch {
+                            let msg = "png write failed: \(error.localizedDescription)"
+                            fputs("--render-activity-pair: \(msg) (\(path))\n", stderr)
+                            EventLog.log("測試", "--render-activity-pair \(msg) path=\(path)")
+                            return (host.bounds.size, CGSize(width: rep.pixelsWide, height: rep.pixelsHigh), scale, false, msg)
+                        }
+                    }
+
+                    func rectArray(_ r: CGRect?) -> Any {
+                        guard let r else { return NSNull() }
+                        return [Double(r.minX), Double(r.minY), Double(r.width), Double(r.height)]
+                    }
+
+                    func serializeMetrics(_ map: [String: ActivityBlock.BackgroundShellLayoutMetric]) -> [[String: Any]] {
+                        map.values.sorted { ($0.rowFrame?.minY ?? 0) < ($1.rowFrame?.minY ?? 0) }.map { m in
+                            var row: [String: Any] = [
+                                "id": m.id,
+                                "name": m.name,
+                                "rowFrame": rectArray(m.rowFrame),
+                                "haloFrame": rectArray(m.haloFrame),
+                                "barTrackFrame": rectArray(m.barTrackFrame),
+                                "barFillFrame": rectArray(m.barFillFrame),
+                                "hasHalo": m.hasHalo ?? false,
+                            ]
+                            if let r = m.ratio { row["ratio"] = r }
+                            if let w = m.isWarning { row["isWarning"] = w }
+                            if let l = m.label { row["label"] = l }
+                            if let e = m.elapsedSeconds { row["elapsedSeconds"] = e }
+                            if let t = m.timeoutSeconds { row["timeoutSeconds"] = t }
+                            return row
+                        }
+                    }
+
+                    let settle: TimeInterval = 0.15
+                    DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+                        let cap1 = capture(path1)
+                        let clock1 = (phase: PulseClock.shared.phase, alpha: PulseClock.shared.alpha,
+                                      users: PulseClock.shared.users, running: PulseClock.shared.isRunning)
+                        let metrics1 = box.metrics
+                        DispatchQueue.main.asyncAfter(deadline: .now() + intervalSec) {
+                            let cap2 = capture(path2)
+                            let clock2 = (phase: PulseClock.shared.phase, alpha: PulseClock.shared.alpha,
+                                          users: PulseClock.shared.users, running: PulseClock.shared.isRunning)
+                            let metrics2 = box.metrics
+                            win.contentView = nil
+                            win.close()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                let usersAfter = PulseClock.shared.users
+                                let runningAfter = PulseClock.shared.isRunning
+                                PulseClock.forceAnimateForTest = prevForce
+                                ActivityBlock.probeEnabled = prevProbe
+                                if let metaPath {
+                                    var frame1Dict: [String: Any] = [
+                                        "path": path1,
+                                        "writeOK": cap1.ok,
+                                        "phase": clock1.phase,
+                                        "alpha": clock1.alpha,
+                                        "pulseUsers": clock1.users,
+                                        "pulseRunning": clock1.running,
+                                        "items": serializeMetrics(metrics1),
+                                    ]
+                                    if let err = cap1.error { frame1Dict["writeError"] = err }
+                                    var frame2Dict: [String: Any] = [
+                                        "path": path2,
+                                        "writeOK": cap2.ok,
+                                        "phase": clock2.phase,
+                                        "alpha": clock2.alpha,
+                                        "pulseUsers": clock2.users,
+                                        "pulseRunning": clock2.running,
+                                        "imagePoints": [Double(cap2.points.width), Double(cap2.points.height)],
+                                        "items": serializeMetrics(metrics2),
+                                    ]
+                                    if let err = cap2.error { frame2Dict["writeError"] = err }
+                                    let payload: [String: Any] = [
+                                        "pid": Int(ProcessInfo.processInfo.processIdentifier),
+                                        "capturedAt": Date().timeIntervalSince1970,
+                                        "intervalSeconds": intervalSec,
+                                        "imagePoints": [Double(cap1.points.width), Double(cap1.points.height)],
+                                        "imagePixels": [Double(cap1.pixels.width), Double(cap1.pixels.height)],
+                                        "pixelScale": cap1.scale,
+                                        "frame1": frame1Dict,
+                                        "frame2": frame2Dict,
+                                        "afterClose": [
+                                            "pulseUsers": usersAfter,
+                                            "pulseRunning": runningAfter,
+                                        ],
+                                    ]
+                                    let metaURL = URL(fileURLWithPath: metaPath)
+                                    do {
+                                        if FileManager.default.fileExists(atPath: metaPath) {
+                                            try FileManager.default.removeItem(at: metaURL)
+                                        }
+                                        let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+                                        try data.write(to: metaURL, options: .atomic)
+                                    } catch {
+                                        let msg = "meta write failed: \(error.localizedDescription)"
+                                        fputs("--render-activity-pair: \(msg) (\(metaPath))\n", stderr)
+                                        EventLog.log("測試", "--render-activity-pair \(msg) path=\(metaPath)")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -9512,7 +9945,7 @@ extension AppDelegate {
                     }
                     m.buckets = [quota("5 小時", remaining: 71), quota("每週", remaining: 42)]
                     m.agyBuckets = [quota("Gemini 5 小時", remaining: 83), quota("Gemini 每週", remaining: 64),
-                                    quota("Claude 每週", remaining: 51), quota("Argon 每週", remaining: 39)]
+                                    quota("Claude 每週", remaining: 51)]
                     m.codexBuckets = []
                     m.copilotBuckets = [quota("每月", remaining: 92)]
                     m.updated = Date(); m.error = nil; m.loading = false
@@ -9612,7 +10045,7 @@ extension AppDelegate {
                 m.modelName = "Opus 5.5"; m.levels = Effort.order; m.defaultEffort = "high"; m.showingModels = true
                 let r = { (id: String, t: String, c: Bool) in ModelRow(id: id, title: t, tip: "", checked: c) }
                 m.sections = [[r("opus", "Opus 5.5", true), r("claude-opus-5", "Opus 5", false)], [r("sonnet", "Sonnet 5.5", false)],
-                              [r("agy:gemini-4-hydrogen-high", "Gemini 4 Hydrogen", false), r("agy:gemini-4-argon-high", "Gemini 4 Argon", false),
+                              [r("agy:gemini-4-hydrogen-high", "Gemini 4 Hydrogen", false), r("agy:gemini-4-carbon-high", "Gemini 4 Carbon", false),
                                r("agy:claude-opus-5-5-high", "Claude Opus 5.5", false), r("agy:claude-sonnet-5-5-high", "Claude Sonnet 5.5", false),
                                r("agy:gemini-3.8-flash-high", "Gemini 3.8 Flash", false)],
                               [r("codex:gpt-6-luna", "GPT-6 Luna", false), r("codex:gpt-5.6-terra", "GPT-5.6 Terra", false)],
@@ -9831,6 +10264,25 @@ extension AppDelegate {
                 }
             }
         }
+        // --timers-layout-probe "秒數:檔案"（限 --state-dir）：那時塞一個進度任務、1 秒後取消，記 layoutPetSlot 呼叫次數。
+        //   寫「alive=yes startCalls=N addCalls=N removeCalls=N」。考題 C580：桌寵空位關著＋沒任務時進度列高度不能跟版面互相重排到當機
+        for (i, a) in args.enumerated() where a == "--timers-layout-probe" && i + 1 < args.count && args.contains("--state-dir") {
+            let parts = args[i + 1].split(separator: ":", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let sec = Double(parts[0]) else { continue }
+            DispatchQueue.main.asyncAfter(deadline: .now() + sec) {
+                let c0 = WindowHost.debugLayoutPetSlotCalls
+                PetTimers.shared.inject(id: "c580", label: "考卷", eta: 3600)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    let c1 = WindowHost.debugLayoutPetSlotCalls
+                    PetTimers.shared.handle(["cmd": "cancel", "id": "c580"])
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        let c2 = WindowHost.debugLayoutPetSlotCalls
+                        let out = "alive=yes startCalls=\(c0) addCalls=\(c1 - c0) removeCalls=\(c2 - c1)\n"
+                        try? out.write(toFile: parts[1], atomically: true, encoding: .utf8)
+                    }
+                }
+            }
+        }
         // --frame-stats "開始秒數:標籤:檔案"：開始秒數起記錄右欄滑動動畫的每幀耗時，1 秒後把摘要附加寫進檔案（接在 --toggle-right 前一點開始）
         for (i, a) in args.enumerated() where a == "--frame-stats" && i + 1 < args.count {
             let parts = args[i + 1].split(separator: ":", maxSplits: 2).map(String.init)
@@ -9897,17 +10349,34 @@ extension AppDelegate {
             guard let sec = Double(args[i + 1]) else { continue }
             DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in self?.main.newConversation() }
         }
-        // 環境變數 CODENV_FAKE_RUNNING=<個數|badges>（要有 --state-dir）：開機 3 秒後在目前選的對話塞假的背景項目，拍「正在跑」版面用
+        // 環境變數 CODENV_FAKE_RUNNING=<個數|badges|spec:...>（要有 --state-dir）：開機 3 秒後在目前選的對話塞假的背景項目，拍「正在跑」版面用
+        // 可選配 CODENV_FAKE_RUNNING_ELAPSED=<秒數>、CODENV_FAKE_RUNNING_TIMEOUT_MS=<毫秒>（用於調整已跑秒數與 timeout 上限）
         if args.contains("--state-dir"), let raw = ProcessInfo.processInfo.environment["CODENV_FAKE_RUNNING"] {
+            let env = ProcessInfo.processInfo.environment
+            let elapsedOverride = env["CODENV_FAKE_RUNNING_ELAPSED"].flatMap(Double.init).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            let timeoutOverride: TimeInterval? = env["CODENV_FAKE_RUNNING_TIMEOUT_MS"].map { rawMs in
+                if let ms = Double(rawMs) { return BackgroundShellProgress.parseTimeoutSeconds(ms) }
+                return BackgroundShellProgress.parseTimeoutSeconds(rawMs)
+            }
             if raw == "badges" {
                 for t in [3.0, 6.0, 9.0] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in
                         if let id = self?.store.selected { SessionActivity.shared.injectFakeBadgesForTest(id) }
                     }
                 }
+            } else if raw.hasPrefix("spec:"), let specs = SessionActivity.parseFakeSpecs(String(raw.dropFirst(5))) {
+                for t in [3.0, 6.0, 9.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in
+                        if let id = self?.store.selected { SessionActivity.shared.injectFakeBackgroundShellsForTest(id, specs: specs) }
+                    }
+                }
             } else if let n = Int(raw), n > 0 {
                 for t in [3.0, 6.0, 9.0] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in if let id = self?.store.selected { SessionActivity.shared.injectFakeForTest(id, count: n) } }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in
+                        if let id = self?.store.selected {
+                            SessionActivity.shared.injectFakeForTest(id, count: n, elapsedSeconds: elapsedOverride, timeoutSeconds: timeoutOverride)
+                        }
+                    }
                 }
             }
         }
@@ -10064,7 +10533,11 @@ extension AppDelegate {
         }
         // --store-op "秒數:動作:第幾段:參數"：shift（參數＝上移負數／下移正數）、archive（1 封存／0 取消）、unread（1 標成做完沒看／0 取消）、before（排到第參數段前面）、handoff（參數＝0，略過確認框，仍跑全部開始前檢查）。段數從 0 數。
         // 名稱操作另用 "秒數:pickcommander:名稱"，不需要對話索引，與左欄點選一樣先清獨立視窗 scope 再 selectSession。
-        for (i, a) in args.enumerated() where a == "--store-op" && i + 1 < args.count {
+        let hasValidStoreOpStateDir: Bool = {
+            if case .allowed(let dir) = TestHarnessStateDirGuard.validateStateDir(args), dir != nil { return true }
+            return false
+        }()
+        for (i, a) in args.enumerated() where hasValidStoreOpStateDir && a == "--store-op" && i + 1 < args.count {
             let named = args[i + 1].split(separator: ":", maxSplits: 2).map(String.init)
             if named.count == 3, named[1] == "pickcommander" {
                 guard let sec = Double(named[0]), sec.isFinite, sec >= 0 else { continue }
@@ -10114,6 +10587,7 @@ extension AppDelegate {
                 case "dframe": self.main.detachedWindows.values.first?.window?.setFrame(NSRect(x: 120 + CGFloat(v), y: 210, width: 640, height: 480), display: true)   // 把（第一個）獨立視窗搬到固定位置（測記位置用）
                 case "dscreen": if let f = self.main.detachedWindows.values.first?.window { f.setFrame(NSRect(x: 99000, y: 99000, width: 5000, height: 4000), display: false) }   // 搬到所有螢幕外面
                 case "winoffset": self.store.selectWindow(offset: v)   // ⌘ ⇧ [ ／ ] 切 Window 分頁（v＝+1／−1）
+                case "resize": self.store.resize(dx: v, dy: 0)          // 調整目前 Window 的分割格比例（不改現用聊天室）
                 case "scope": self.store.scope = v == 1 ? self.store.sessions.flatMap(\.windows).first { $0.detached }?.id : nil   // 模擬獨立視窗拿到（1）或還回（0）焦點      // 切到第 v 個 Window
                 case "splitwith": self.store.split(vertical: false, with: id)   // 從紫框那格左右切開、放第 n 段
                 case "gemini": self.store.addGadget(.gemini, to: id)
@@ -10431,7 +10905,7 @@ extension AppDelegate {
         }
         // --hang-send：把 send 指令換成永遠不回的（測 BrowserServer 的逾時：--wait 要等到 timeout、不能固定 15 秒就叫呼叫端重送）
         if args.contains("--hang-send"), args.contains("--state-dir") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { BrowserServer.shared.sendChat = { _, _, _, _, _, _, _, _, _ in } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { BrowserServer.shared.sendChat = { _, _, _, _, _, _, _, _, _, _ in } }
         }
         // --usage-date-probe 輸出檔：friendlyDate 沒有年份的字串跨年時要選對年（用假的「現在」，不碰真資料）
         if let i = args.firstIndex(of: "--usage-date-probe"), i + 1 < args.count, args.contains("--state-dir") {
@@ -11026,7 +11500,7 @@ extension AppDelegate {
             let out = args[i + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 let conv = "aaaaaaaa-1111-2222-3333-444444444444"
-                BrowserServer.shared.sendChat = { c, target, text, _, _, _, _, _, done in
+                BrowserServer.shared.sendChat = { c, target, text, _, _, _, _, _, _, done in
                     try? "conv=\(c ?? "nil")\ntarget=\(target)\n\(text)".write(toFile: out + ".send", atomically: true, encoding: .utf8)
                     done(["ok": true])
                 }
@@ -11217,22 +11691,27 @@ extension AppDelegate {
                     self.main.commanderDispatchEvent(conversationID: worker.id, messageID: "",
                                                      event: ["type": "result", "subtype": "success", "is_error": false,
                                                              "result": "重複結果不應再通知"])
-                    let dispatchConsumed = self.store.conversation(worker.id)?.commanderDispatches?.isEmpty ?? false
+                    let dispatchConsumed = self.store.isDispatchConsumed(conversationID: worker.id, messageID: messageID)
                     if !completionNoticesEnabled {
                         record(["event": "completion_notice_suppressed", "reason": "preference_disabled",
                                 "preferenceEnabled": completionNoticesEnabled, "notices": completionNoticeCount,
-                                "dispatchConsumed": dispatchConsumed])
+                                "dispatchConsumed": dispatchConsumed, "terminalRecordRetained": dispatchConsumed])
                     }
                     record(["event": "completion_summary_redaction", "inputHadSyntheticKey": true,
                             "deliveredNotice": deliveredCompletionNotice ?? "",
                             "syntheticKeyLeaked": (deliveredCompletionNotice ?? "").contains("sk-ant-FAKE")
                                 || (deliveredCompletionNotice ?? "").contains("nvapi-FAKE")])
                     record(["event": "duplicate_result", "noticeCountAfterFirstResult": countAfterFirstResult,
-                            "noticeCountAfterDuplicate": completionNoticeCount, "dispatchConsumed": dispatchConsumed])
+                            "noticeCountAfterDuplicate": completionNoticeCount, "dispatchConsumed": dispatchConsumed,
+                            "terminalRecordRetained": dispatchConsumed])
                 }
+                let noticeRemovedAfterResult = dispatch.map {
+                    self.store.isDispatchConsumed(conversationID: worker.id, messageID: $0.messageID)
+                } ?? false
                 record(["event": "dispatch", "response": dispatchResponse,
                         "assigner": lead.id.uuidString.lowercased(), "sequence": dispatch?.sequence ?? 0,
-                        "noticeRemovedAfterResult": self.store.conversation(worker.id)?.commanderDispatches?.isEmpty ?? false,
+                        "noticeRemovedAfterResult": noticeRemovedAfterResult,
+                        "terminalRecordRetained": noticeRemovedAfterResult,
                         "completionNoticeCount": completionNoticeCount])
 
                 var reportResponse: [String: Any] = [:]
@@ -12075,13 +12554,13 @@ extension AppDelegate {
                       let chief = self.store.conversation(chiefID), let folder = self.store.projects.first(where: { $0.path == parts[1] }) else { return }
                 let caller = chiefID.uuidString
                 func created(_ mode: String) -> String {
-                    Prefs.shared.commanderChatPermission = mode == "default" ? nil : mode
+                    Prefs.shared.setCommanderChatPermissionForTest(mode, for: .claude, arguments: args)
                     let r = self.store.commanderCreate(caller: caller, name: "C110-\(mode)", dir: nil)
                     return r.conversation?.permissionMode ?? "default"
                 }
                 let normal = created("default")
                 let open = created("bypassPermissions")
-                Prefs.shared.commanderChatPermission = "bypassPermissions"
+                Prefs.shared.setCommanderChatPermissionForTest("bypassPermissions", for: .claude, arguments: args)
                 let user = self.store.createConversation(in: folder.id)
                 let result: [String: String] = ["default": normal, "bypass": open, "user": user.permissionMode ?? Prefs.shared.permissionMode ?? "default"]
                 if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]),
@@ -12336,6 +12815,70 @@ extension AppDelegate {
             }
         }
 
+        // --quote-focus-probe "秒數:輸出檔"
+        // 考卷掛鉤：直接走與網頁 quotes 訊息等價的 Swift 路徑，檢查加入、取消、鎖住三種焦點結果。
+        for (i, a) in args.enumerated() where a == "--quote-focus-probe" && i + 1 < args.count && args.contains("--state-dir") {
+            let parts = args[i + 1].split(separator: ":", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let sec = Double(parts[0]), parts[1].hasPrefix("/") else { continue }
+            let outFile = parts[1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
+                guard let self else { return }
+                guard let f = self.store.currentWindow?.focused,
+                      let p = self.workspace.panes[f] as? ChatPane,
+                      let w = self.main.window else {
+                    try? "error=找不到聊天格或主視窗\n".write(toFile: outFile, atomically: true, encoding: .utf8)
+                    return
+                }
+                func chatWebViews(_ v: NSView) -> [WKWebView] {
+                    (v as? WKWebView).map { [$0] } ?? v.subviews.flatMap(chatWebViews)
+                }
+                guard let chatWeb = chatWebViews(p).first else {
+                    try? "error=找不到聊天網頁\n".write(toFile: outFile, atomically: true, encoding: .utf8)
+                    return
+                }
+
+                let prevAllow = ChatPane.allowPlainClickFocus
+                defer { ChatPane.allowPlainClickFocus = prevAllow }
+                ChatPane.allowPlainClickFocus = { _, _ in true }
+
+                let inputBar = p.inputBar
+                let inputTV = inputBar.textView
+                inputBar.setLocked(nil)
+                p.testApplyQuoteMessage(items: [], sourceIsUserClick: false)
+                w.makeFirstResponder(chatWeb)
+
+                let quote = MessageQuote(qid: "quote-focus-probe", role: "assistant", text: "")
+                p.testApplyQuoteMessage(items: [quote], sourceIsUserClick: true)
+                let addedCount = p.quoteCount
+                let afterAdd: String
+                if w.firstResponder === inputTV { afterAdd = "聊天輸入框" }
+                else if let r = w.firstResponder as? NSView { afterAdd = String(describing: type(of: r)) }
+                else { afterAdd = "nil" }
+
+                w.makeFirstResponder(chatWeb)
+                p.testApplyQuoteMessage(items: [], sourceIsUserClick: true)
+                let afterRemove: String
+                if w.firstResponder === inputTV { afterRemove = "聊天輸入框" }
+                else if let r = w.firstResponder as? NSView { afterRemove = String(describing: type(of: r)) }
+                else { afterRemove = "nil" }
+
+                inputBar.setLocked("測試鎖住")
+                w.makeFirstResponder(chatWeb)
+                p.testApplyQuoteMessage(items: [quote], sourceIsUserClick: true)
+                let afterAddLocked: String
+                if w.firstResponder === inputTV { afterAddLocked = "聊天輸入框" }
+                else if let r = w.firstResponder as? NSView { afterAddLocked = String(describing: type(of: r)) }
+                else { afterAddLocked = "nil" }
+                inputBar.setLocked(nil)
+
+                let output = "first_responder_after_add=\(afterAdd)\n" +
+                             "after_remove=\(afterRemove)\n" +
+                             "after_add_locked=\(afterAddLocked)\n" +
+                             "added_count=\(addedCount)\n"
+                try? output.write(toFile: outFile, atomically: true, encoding: .utf8)
+            }
+        }
+
         // --codelab-focus-keys-probe "秒數:輸出檔"
         // 考卷 C15 規格：焦點在程式碼編輯器時 Tab、/、⌃C、⌃Enter 留在編輯器；焦點在聊天輸入框時照聊天行為（修正 d0b1f06）
         for (i, a) in args.enumerated() where a == "--codelab-focus-keys-probe" && i + 1 < args.count && args.contains("--state-dir") {
@@ -12515,6 +13058,321 @@ extension AppDelegate {
                 }
             }
         }
+
+        // --caret-ghost-probe "秒數:輸出檔"（僅在帶 --state-dir 時啟用）
+        // 驗證聊天輸入框失焦後的游標狀態（s1 多行送出清空、s2 單行中文失焦）；
+        // info_pixel_* 係 cacheDisplay 重繪全部之結果，無法偵測增量殘影，僅作資訊性記錄、不作為通過依據；絕不輸出任何輸入框文字內容。
+        for (i, a) in args.enumerated() where a == "--caret-ghost-probe" && i + 1 < args.count && args.contains("--state-dir") {
+            let parts = args[i + 1].split(separator: ":", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let sec = Double(parts[0]), parts[1].hasPrefix("/") else { continue }
+            let outFile = parts[1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + sec) { [weak self] in
+                guard let self else { return }
+                let paneID = self.store.currentWindow?.focused ?? self.store.selected
+                guard let f = paneID,
+                      let p = self.workspace.panes[f] as? ChatPane,
+                      let w = self.main.window else {
+                    try? "error=找不到聊天格或主視窗\n".write(toFile: outFile, atomically: true, encoding: .utf8)
+                    return
+                }
+                if p.inputBar.isLocked {
+                    try? "error=聊天輸入框目前鎖定\n".write(toFile: outFile, atomically: true, encoding: .utf8)
+                    return
+                }
+                let tv = p.inputBar.textView
+                let chatWeb = Self.find(DropWebView.self, in: p)
+                let editorWeb = p.codeLab.flatMap { Self.find(WKWebView.self, in: $0) }
+                guard let blurTarget: NSView = chatWeb ?? editorWeb ?? w.contentView else {
+                    try? "error=找不到可移轉焦點的目標視圖\n".write(toFile: outFile, atomically: true, encoding: .utf8)
+                    return
+                }
+
+                func responderKind(_ responder: NSResponder?) -> String {
+                    guard let r = responder else { return "nil" }
+                    if r === tv { return "chat_input" }
+                    if let v = r as? NSView {
+                        if let cw = chatWeb, v === cw || v.isDescendant(of: cw) { return "chat_web" }
+                        if let ew = editorWeb, v === ew || v.isDescendant(of: ew) { return "editor_web" }
+                        if let lab = p.codeLab, v === lab || v.isDescendant(of: lab) { return "codelab_other" }
+                        if v === p || v.isDescendant(of: p) { return "chat_pane_other" }
+                    }
+                    return "other:\(String(describing: type(of: r)))"
+                }
+
+                func waitForCaretDraw(attempt: Int = 0, done: @escaping (NSRect?, String) -> Void) {
+                    if let rect = tv.lastDrawnCaretRect {
+                        done(rect, "appkit")
+                        return
+                    }
+                    if attempt == 0 {
+                        tv.updateInsertionPointStateAndRestartTimer(true)
+                        tv.displayIfNeeded()
+                    }
+                    if attempt < 8 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            waitForCaretDraw(attempt: attempt + 1, done: done)
+                        }
+                        return
+                    }
+                    // --background 模式下視窗通常非 key window，AppKit 不會主動閃爍游標；改在合法離屏 graphics context 呼叫真實 drawInsertionPoint。
+                    if let fallbackRect = Self.caretGhostFallbackRect(for: tv),
+                       tv.bounds.width > 0, tv.bounds.height > 0,
+                       let rep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds),
+                       let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                        NSGraphicsContext.saveGraphicsState()
+                        NSGraphicsContext.current = ctx
+                        tv.drawInsertionPoint(in: fallbackRect, color: tv.insertionPointColor, turnedOn: true)
+                        NSGraphicsContext.restoreGraphicsState()
+                        done(tv.lastDrawnCaretRect, tv.lastDrawnCaretRect != nil ? "synthetic_offscreen" : "none")
+                    } else {
+                        done(nil, "none")
+                    }
+                }
+
+                func appendScenarioLines(
+                    prefix: String,
+                    preBlurRect: NSRect?,
+                    drawnVia: String,
+                    hidePlaceholderDuringPixelCheck: Bool,
+                    into lines: inout [String]
+                ) {
+                    // 先 flush 真正被標記 needsDisplay 的重繪（若修復未生效而未標髒，displayIfNeeded 不會誤清 lastCaretPaintRect）。
+                    tv.displayIfNeeded()
+                    let diag = tv.caretDiagnostics()
+                    lines.append("\(prefix)pre_blur_caret_rect_nil=\(preBlurRect == nil)")
+                    lines.append("\(prefix)caret_drawn_via=\(drawnVia)")
+                    lines.append("\(prefix)last_drawn_caret_rect_nil=\(tv.lastDrawnCaretRect == nil)")
+                    lines.append("\(prefix)last_caret_paint_rect_nil=\(tv.lastCaretPaintRect == nil)")
+                    lines.append("\(prefix)chat_blinking=\(diag.chatBlinking)")
+                    lines.append("\(prefix)chat_uncleaned=\(diag.chatUncleaned)")
+                    lines.append("\(prefix)indicator_visible=\(diag.indicatorVisible)")
+                    lines.append("\(prefix)first_responder_kind=\(responderKind(w.firstResponder))")
+
+                    // 資訊性記錄：cacheDisplay 重繪全部，無法偵測增量殘影，不作為通過依據。
+                    // 必須在所有診斷欄位讀完後才進行離屏 cacheDisplay，避免 cacheDisplay 呼叫 draw(_:) 影響上方診斷值。
+                    let savedPlaceholder = tv.placeholder
+                    let savedSuggestion = tv.suggestion
+                    if hidePlaceholderDuringPixelCheck {
+                        tv.placeholder = ""
+                        tv.suggestion = nil
+                    }
+                    defer {
+                        if hidePlaceholderDuringPixelCheck {
+                            tv.placeholder = savedPlaceholder
+                            tv.suggestion = savedSuggestion
+                        }
+                    }
+                    let px = Self.inspectCaretGhostPixels(in: tv, preBlurCaretRect: preBlurRect)
+                    lines.append("\(prefix)info_pixel_clean=\(px.status)")
+                    lines.append("\(prefix)info_pixel_diff_count=\(px.diffCount)")
+                    lines.append("\(prefix)info_pixel_sampled_count=\(px.sampledCount)")
+                    lines.append("\(prefix)info_pixel_clean_reason=\(px.reason)")
+                }
+
+                var lines: [String] = [
+                    "window_is_key=\(w.isKeyWindow)",
+                    "blur_target_kind=\(responderKind(blurTarget))"
+                ]
+
+                // ── s1：多行文字送出後清空 ──
+                tv.string = "第一行測試文字\n第二行測試文字\n第三行測試文字"
+                tv.didChangeText()
+                p.layoutSubtreeIfNeeded()
+                p.inputBar.layoutSubtreeIfNeeded()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    p.layoutSubtreeIfNeeded()
+                    p.inputBar.layoutSubtreeIfNeeded()
+                    let multiLen = (tv.string as NSString).length
+                    tv.setSelectedRange(NSRange(location: multiLen, length: 0))
+                    let multiHeight = Int(tv.bounds.height.rounded())
+                    _ = w.makeFirstResponder(tv)
+                    waitForCaretDraw { multiRect, _ in
+                        lines.append("s1_multiline_height=\(multiHeight)")
+                        lines.append("s1_multiline_caret_drawn=\(multiRect != nil)")
+                        // 模擬送出後清空並觸發高度縮回
+                        tv.string = ""
+                        tv.didChangeText()
+                        p.layoutSubtreeIfNeeded()
+                        p.inputBar.layoutSubtreeIfNeeded()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            p.layoutSubtreeIfNeeded()
+                            p.inputBar.layoutSubtreeIfNeeded()
+                            let clearedHeight = Int(tv.bounds.height.rounded())
+                            lines.append("s1_after_clear_height=\(clearedHeight)")
+                            // 清空縮回後仍在輸入框內，等單行游標畫過再記下失焦前矩形，接著移開焦點
+                            waitForCaretDraw { preBlurRect1, drawnVia1 in
+                                _ = w.makeFirstResponder(blurTarget)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                    appendScenarioLines(
+                                        prefix: "s1_",
+                                        preBlurRect: preBlurRect1,
+                                        drawnVia: drawnVia1,
+                                        hidePlaceholderDuringPixelCheck: true,
+                                        into: &lines
+                                    )
+
+                                    // ── s2：單行打中文後失焦 ──
+                                    // 尾端附兩個半形空白讓游標與中文字形拉開 > 2pt，避免外擴 2pt 掃到最後一個中文字的筆劃邊緣。
+                                    tv.string = "你好測試  "
+                                    tv.didChangeText()
+                                    p.layoutSubtreeIfNeeded()
+                                    p.inputBar.layoutSubtreeIfNeeded()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                        p.layoutSubtreeIfNeeded()
+                                        p.inputBar.layoutSubtreeIfNeeded()
+                                        let singleLen = (tv.string as NSString).length
+                                        tv.setSelectedRange(NSRange(location: singleLen, length: 0))
+                                        _ = w.makeFirstResponder(tv)
+                                        waitForCaretDraw { preBlurRect2, drawnVia2 in
+                                            _ = w.makeFirstResponder(blurTarget)
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                                appendScenarioLines(
+                                                    prefix: "s2_",
+                                                    preBlurRect: preBlurRect2,
+                                                    drawnVia: drawnVia2,
+                                                    hidePlaceholderDuringPixelCheck: false,
+                                                    into: &lines
+                                                )
+                                                let diag = p.codeLab?.focusDiag
+                                                lines.append("focus_diag_present=\(diag != nil)")
+                                                lines.append("focus_diag_heal_failures=\(diag?.healFailureCountForDiag ?? -1)")
+                                                let out = lines.joined(separator: "\n") + "\n"
+                                                try? out.write(toFile: outFile, atomically: true, encoding: .utf8)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        installColabUIDump(args)
+    }
+
+    private struct CaretGhostPixelResult {
+        let status: String      // "true" / "false" / "unknown"
+        let diffCount: Int      // -1 代表無法量測
+        let sampledCount: Int
+        let reason: String
+    }
+
+    private static func caretGhostFallbackRect(for tv: ChatTextView) -> NSRect? {
+        guard let lm = tv.layoutManager, let tc = tv.textContainer else { return nil }
+        lm.ensureLayout(for: tc)
+        let nsText = tv.string as NSString
+        let loc = min(max(0, tv.selectedRange().location), nsText.length)
+        let origin = tv.textContainerOrigin
+        if nsText.length == 0 {
+            let line = tv.emptyLineFragmentRect()
+            return NSRect(x: line.minX + tc.lineFragmentPadding, y: line.minY, width: 1, height: max(1, line.height))
+        }
+        if loc == nsText.length, lm.extraLineFragmentTextContainer === tc, lm.extraLineFragmentRect.height > 0 {
+            let extra = lm.extraLineFragmentRect
+            return NSRect(x: extra.minX + tc.lineFragmentPadding + origin.x,
+                          y: extra.minY + origin.y,
+                          width: 1,
+                          height: extra.height)
+        }
+        let glyphCount = lm.numberOfGlyphs
+        guard glyphCount > 0 else {
+            let line = tv.emptyLineFragmentRect()
+            return NSRect(x: line.minX + tc.lineFragmentPadding, y: line.minY, width: 1, height: max(1, line.height))
+        }
+        let glyphIndex = lm.glyphIndexForCharacter(at: min(loc, nsText.length - 1))
+        let clampedGlyph = min(glyphIndex, glyphCount - 1)
+        let lineRect = lm.lineFragmentRect(forGlyphAt: clampedGlyph, effectiveRange: nil)
+        let locX: CGFloat
+        if loc >= nsText.length {
+            let used = lm.lineFragmentUsedRect(forGlyphAt: clampedGlyph, effectiveRange: nil)
+            let lastGlyphRect = lm.boundingRect(forGlyphRange: NSRange(location: clampedGlyph, length: 1), in: tc)
+            locX = max(used.maxX, lastGlyphRect.maxX)
+        } else {
+            locX = lm.location(forGlyphAt: clampedGlyph).x + lineRect.minX
+        }
+        return NSRect(x: locX + origin.x, y: lineRect.minY + origin.y, width: 1, height: max(1, lineRect.height))
+    }
+
+    /// 僅供資訊性記錄：cacheDisplay 重繪全部，無法偵測增量殘影，不作為通過依據。
+    /// 即使髒區修復被撤掉，tv.cacheDisplay(in: bounds, to: 新 rep) 仍會整塊重畫而恆為 true，不是增量更新結果。
+    private static func inspectCaretGhostPixels(in tv: ChatTextView, preBlurCaretRect: NSRect?) -> CaretGhostPixelResult {
+        guard let caretRect = preBlurCaretRect, !caretRect.isNull, !caretRect.isEmpty else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "no_pre_blur_caret_rect")
+        }
+        let bounds = tv.bounds
+        guard bounds.width > 1, bounds.height > 1 else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "invalid_bounds")
+        }
+        guard let rep = tv.bitmapImageRepForCachingDisplay(in: bounds) else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "bitmap_creation_failed")
+        }
+        tv.cacheDisplay(in: bounds, to: rep)
+        guard rep.pixelsWide > 2, rep.pixelsHigh > 2 else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "empty_bitmap")
+        }
+        let expanded = caretRect.insetBy(dx: -2, dy: -2).intersection(bounds)
+        guard !expanded.isNull, !expanded.isEmpty else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "caret_rect_outside_bounds")
+        }
+        let scaleX = CGFloat(rep.pixelsWide) / bounds.width
+        let scaleY = CGFloat(rep.pixelsHigh) / bounds.height
+        let minPX = max(0, Int(floor((expanded.minX - bounds.minX) * scaleX)))
+        let maxPX = min(rep.pixelsWide, Int(ceil((expanded.maxX - bounds.minX) * scaleX)))
+        let minPY: Int
+        let maxPY: Int
+        if tv.isFlipped {
+            minPY = max(0, Int(floor((expanded.minY - bounds.minY) * scaleY)))
+            maxPY = min(rep.pixelsHigh, Int(ceil((expanded.maxY - bounds.minY) * scaleY)))
+        } else {
+            minPY = max(0, Int(floor((bounds.maxY - expanded.maxY) * scaleY)))
+            maxPY = min(rep.pixelsHigh, Int(ceil((bounds.maxY - expanded.minY) * scaleY)))
+        }
+        guard minPX < maxPX, minPY < maxPY else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "empty_pixel_region")
+        }
+
+        // 取同一張圖內遠離文字與游標的角落像素作為背景基準（依序試右下、右上、左下）。
+        let candidateCorners = [
+            (rep.pixelsWide - 2, rep.pixelsHigh - 2),
+            (rep.pixelsWide - 2, 1),
+            (1, rep.pixelsHigh - 2)
+        ]
+        guard let corner = candidateCorners.first(where: { (cx, cy) in
+            cx >= 0 && cx < rep.pixelsWide && cy >= 0 && cy < rep.pixelsHigh
+                && !(cx >= minPX && cx < maxPX && cy >= minPY && cy < maxPY)
+        }) else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "no_background_corner")
+        }
+        guard let bgColor = rep.colorAt(x: corner.0, y: corner.1)?.usingColorSpace(.sRGB) else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "corner_color_unavailable")
+        }
+        let bgR = bgColor.redComponent
+        let bgG = bgColor.greenComponent
+        let bgB = bgColor.blueComponent
+        let bgA = bgColor.alphaComponent
+
+        let tolerance: CGFloat = 0.02
+        var sampled = 0
+        var diff = 0
+        for py in minPY..<maxPY {
+            for px in minPX..<maxPX {
+                guard let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else {
+                    return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: sampled, reason: "pixel_color_unavailable")
+                }
+                sampled += 1
+                if abs(c.redComponent - bgR) > tolerance
+                    || abs(c.greenComponent - bgG) > tolerance
+                    || abs(c.blueComponent - bgB) > tolerance
+                    || abs(c.alphaComponent - bgA) > tolerance {
+                    diff += 1
+                }
+            }
+        }
+        guard sampled > 0 else {
+            return CaretGhostPixelResult(status: "unknown", diffCount: -1, sampledCount: 0, reason: "zero_sampled_pixels")
+        }
+        return CaretGhostPixelResult(status: diff == 0 ? "true" : "false", diffCount: diff, sampledCount: sampled, reason: "ok")
     }
 
     /// 測試用：把「C-a」「|」「h」這種寫法變成真的按鍵事件丟進 App
@@ -12614,11 +13472,23 @@ extension AppDelegate {
         }
     }
 
-    /// `--agy-background-probe <next|sprint|next-cancel> <結果檔>`（規格 3 F）：
+    /// `--agy-background-probe <next|sprint|next-cancel|next-cancel-early> <結果檔>`（規格 3 F）：
     /// 只在帶 `--state-dir` 時啟用，開機後各觸發一次對應的背景工具 agy 啟動並將結果寫入 `<state-dir>` 下指定檔。
+    /// 選用 `--agy-background-probe-ready <就緒檔>`（須位於 `<state-dir>` 內）：
+    /// - `next-cancel`：等待假 `run` 寫出就緒檔後再過 1.0 秒觸發 `stop?()`，消除滿載冷啟動造成的 `t_term - t_start` 飄移；
+    /// - `next-cancel-early`：等待假 `status` 寫出就緒檔後立刻觸發 `stop?()`，確定性命中「stop 搶在 run 之前」；
+    /// - 若等待逾時就緒檔仍未出現：絕不執行取消，改於輸出檔同層寫出 `ready-timeout` 失敗標記並於結果檔記 `readyTimedOut: true`，防止假通過。
     private func installAgyBackgroundProbes(_ args: [String]) {
         guard let stateIndex = args.firstIndex(of: "--state-dir"), stateIndex + 1 < args.count else { return }
         let stateRoot = URL(fileURLWithPath: args[stateIndex + 1], isDirectory: true).standardizedFileURL
+
+        var readyURL: URL?
+        if let readyIndex = args.firstIndex(of: "--agy-background-probe-ready") {
+            guard readyIndex + 1 < args.count else { exit(2) }
+            let candidate = URL(fileURLWithPath: args[readyIndex + 1]).standardizedFileURL
+            guard isTestProbeOutput(candidate, inside: stateRoot) else { exit(2) }
+            readyURL = candidate
+        }
 
         for (i, arg) in args.enumerated() where arg == "--agy-background-probe" {
             guard i + 2 < args.count else { exit(2) }
@@ -12626,9 +13496,27 @@ extension AppDelegate {
             let outputURL = URL(fileURLWithPath: args[i + 2]).standardizedFileURL
             guard isTestProbeOutput(outputURL, inside: stateRoot) else { exit(2) }
 
+            let stateLock = NSLock()
+            var probeFinished = false
+            var readyTimedOut = false
+
+            func isProbeFinished() -> Bool {
+                stateLock.lock()
+                defer { stateLock.unlock() }
+                return probeFinished
+            }
+
             func writeOutcome(_ outcome: AgyBackgroundProbeOutcome) {
+                stateLock.lock()
+                probeFinished = true
+                let didReadyTimeout = readyTimedOut
+                stateLock.unlock()
+                var payload = outcome.jsonObject()
+                if didReadyTimeout {
+                    payload["readyTimedOut"] = true
+                }
                 guard let data = try? JSONSerialization.data(
-                    withJSONObject: outcome.jsonObject(),
+                    withJSONObject: payload,
                     options: [.sortedKeys, .prettyPrinted]
                 ) else { return }
                 try? FileManager.default.createDirectory(
@@ -12636,6 +13524,48 @@ extension AppDelegate {
                     withIntermediateDirectories: true
                 )
                 try? data.write(to: outputURL, options: .atomic)
+            }
+
+            func writeReadyTimeoutMarker(readyURL: URL, maxWait: TimeInterval) {
+                stateLock.lock()
+                if probeFinished {
+                    stateLock.unlock()
+                    return
+                }
+                readyTimedOut = true
+                stateLock.unlock()
+                let markerURL = outputURL.deletingLastPathComponent().appendingPathComponent("ready-timeout")
+                guard isTestProbeOutput(markerURL, inside: stateRoot) else { return }
+                let payload: [String: Any] = [
+                    "action": action,
+                    "readyFile": readyURL.path,
+                    "maxWait": maxWait,
+                    "reason": "ready-timeout",
+                ]
+                guard let data = try? JSONSerialization.data(
+                    withJSONObject: payload,
+                    options: [.sortedKeys, .prettyPrinted]
+                ) else { return }
+                try? FileManager.default.createDirectory(
+                    at: markerURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try? data.write(to: markerURL, options: .atomic)
+            }
+
+            func waitForReadyFile(_ url: URL, maxWait: TimeInterval, then action: @escaping () -> Void) {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let deadline = Date().addingTimeInterval(maxWait)
+                    while !isProbeFinished() && !FileManager.default.fileExists(atPath: url.path) && Date() < deadline {
+                        Thread.sleep(forTimeInterval: 0.02)
+                    }
+                    guard !isProbeFinished() else { return }
+                    guard FileManager.default.fileExists(atPath: url.path) else {
+                        writeReadyTimeoutMarker(readyURL: url, maxWait: maxWait)
+                        return
+                    }
+                    action()
+                }
             }
 
             switch action {
@@ -12656,16 +13586,43 @@ extension AppDelegate {
                 }
 
             case "next-cancel":
-                let stop = NextGuess.probeRunHydrogen(
+                var stop: (() -> Void)?
+                stop = NextGuess.probeRunHydrogen(
+                    user: "請幫我檢查這段程式。",
+                    assistant: "已完成檢查，目前沒有錯誤。",
+                    onRunStarted: {
+                        if let readyURL {
+                            waitForReadyFile(readyURL, maxWait: 15.0) {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                    stop?()
+                                }
+                            }
+                        } else {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                stop?()
+                            }
+                        }
+                    }
+                ) { outcome in
+                    writeOutcome(outcome)
+                }
+
+            case "next-cancel-early":
+                var stop: (() -> Void)?
+                stop = NextGuess.probeRunHydrogen(
                     user: "請幫我檢查這段程式。",
                     assistant: "已完成檢查，目前沒有錯誤。"
                 ) { outcome in
                     writeOutcome(outcome)
                 }
-                if let stop {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                        stop()
+                if let readyURL {
+                    waitForReadyFile(readyURL, maxWait: 8.0) {
+                        DispatchQueue.main.async {
+                            stop?()
+                        }
                     }
+                } else {
+                    stop?()
                 }
 
             default:
@@ -12679,6 +13636,28 @@ extension AppDelegate {
         guard let d = try? JSONSerialization.data(withJSONObject: [s]),
               let a = String(data: d, encoding: .utf8) else { return "\"\"" }
         return String(a.dropFirst().dropLast())
+    }
+
+    /// --codelab "秒:seq:輸出檔" 每步輸出轉成單行 JSON（NDJSON）：已是 JSON 物件者保留原欄位重編為單行，否則包裝為 {"action","output"|"error"}。
+    static func codelabSeqJSONLine(action: String, raw: String, isError: Bool) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isError,
+           let data = trimmed.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data),
+           let dict = parsed as? [String: Any],
+           JSONSerialization.isValidJSONObject(dict),
+           let out = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+           let json = String(data: out, encoding: .utf8) {
+            return json.replacingOccurrences(of: "\n", with: "")
+        }
+        let payload: [String: Any] = isError
+            ? ["action": action, "error": raw]
+            : ["action": action, "output": raw]
+        guard let out = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              let json = String(data: out, encoding: .utf8) else {
+            return "{}"
+        }
+        return json.replacingOccurrences(of: "\n", with: "")
     }
 }
 
@@ -12844,6 +13823,207 @@ extension AppDelegate {
         }
     }
 
+    /// `--focus-dual-probe <輸出檔>`（只在 `--state-dir` 測試實例生效）：
+    /// 考卷 C509：CodeLab 裡聊天輸入框（原生）與 Monaco 編輯器（網頁）同時顯示游標的重現矩陣。
+    /// 每個日常操作後同時記「原生 firstResponder」與「編輯器網頁 DOM 焦點（hasTextFocus／document.hasFocus／activeElement）」，
+    /// 不送真鍵盤、不 activate、不搶焦點。違規（dualCursor）＝原生焦點不在編輯器網頁、編輯器卻同時說自己有文字焦點。
+    private func installFocusDualProbe(_ args: [String]) {
+        guard let optIdx = args.firstIndex(of: "--focus-dual-probe"), optIdx + 1 < args.count,
+              let stateIdx = args.firstIndex(of: "--state-dir"), stateIdx + 1 < args.count else { return }
+        let stateDir = URL(fileURLWithPath: args[stateIdx + 1], isDirectory: true).standardizedFileURL
+        let outputURL = URL(fileURLWithPath: args[optIdx + 1]).standardizedFileURL
+        guard isTestProbeOutput(outputURL, inside: stateDir) else {
+            EventLog.log("測試", "focus-dual-probe 輸出路徑不在 state-dir 內，已拒寫")
+            return
+        }
+        func writeJSON(_ payload: [String: Any]) {
+            guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else { return }
+            try? data.write(to: outputURL, options: .atomic)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self else { return }
+            let projDirURL = stateDir.appendingPathComponent("codelab-proj", isDirectory: true)
+            try? FileManager.default.createDirectory(at: projDirURL, withIntermediateDirectories: true)
+            let sampleCpp = projDirURL.appendingPathComponent("main.cpp")
+            if !FileManager.default.fileExists(atPath: sampleCpp.path) {
+                try? "// c509 focus dual probe\nint main() { return 0; }\n".write(to: sampleCpp, atomically: true, encoding: .utf8)
+            }
+            if self.store.currentWindow?.focused.flatMap({ self.workspace.panes[$0] as? ChatPane }) == nil {
+                let pid = self.store.projects.first(where: { $0.path == projDirURL.path })?.id
+                    ?? self.store.addProject(path: projDirURL.path).id
+                _ = self.store.newConversation(in: pid)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self else { return }
+                guard let f = self.store.currentWindow?.focused,
+                      let p = self.workspace.panes[f] as? ChatPane,
+                      let w = self.main.window else { writeJSON(["schemaVersion": 1, "error": "找不到聊天格或主視窗"]); return }
+                let projDir = self.store.project(self.store.conversation(f)?.projectID ?? UUID())?.path ?? projDirURL.path
+                if p.codeLab == nil { p.attachCodeLab(directory: projDir, key: f.uuidString) }
+                guard let lab = p.codeLab else { writeJSON(["schemaVersion": 1, "error": "無法建立程式碼區"]); return }
+                self.recoveryProbeLabs.append(lab)
+                func pollReady(attempt: Int = 0, done: @escaping () -> Void) {
+                    lab.testAction("js=typeof cl !== 'undefined'") { res in
+                        if res.contains("true") || res.contains("1") { done() }
+                        else if attempt < 50 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { pollReady(attempt: attempt + 1, done: done) } }
+                        else { writeJSON(["schemaVersion": 1, "error": "編輯器初始化超時"]) }
+                    }
+                }
+                pollReady {
+                    guard let editorWeb = Self.find(WKWebView.self, in: lab) else { writeJSON(["schemaVersion": 1, "error": "找不到編輯器網頁"]); return }
+                    let inputTV = p.inputBar.textView
+                    var rows: [[String: Any]] = []
+                    var diagLog: [String] = []
+                    EventLog.testSink = { cat, msg in if cat == "焦點", msg.hasPrefix("程式碼區") { diagLog.append(msg) } }
+                    let domJS = "JSON.stringify({text: monaco.editor.getEditors()[0].hasTextFocus() && document.activeElement.classList.contains('inputarea'), hasTextFocus: monaco.editor.getEditors()[0].hasTextFocus(), doc: document.hasFocus(), active: (document.activeElement||{}).className||(document.activeElement||{}).tagName||''})"
+                    func snap(_ name: String, _ op: String, _ done: @escaping () -> Void) {
+                        let r = w.firstResponder
+                        let native: [String: Any] = [
+                            "class": r.map { String(describing: type(of: $0)) } ?? "nil",
+                            "isChatInput": r === inputTV,
+                            "inEditorWeb": (r as? NSView).map { $0 === editorWeb || $0.isDescendant(of: editorWeb) } ?? false,
+                            "inCodeLab": self.main.inCodeLab(p, r as? NSView),
+                        ]
+                        lab.testAction("js=\(domJS)") { res in
+                            var dom: [String: Any] = ["raw": res]
+                            if let a = res.firstIndex(of: "{"), let data = String(res[a...]).data(using: .utf8),
+                               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { dom = o }
+                            let inEditor = native["inEditorWeb"] as? Bool ?? false
+                            let textFocus = dom["text"] as? Bool ?? false
+                            rows.append(["scenario": name, "op": op, "native": native, "dom": dom, "dualCursor": textFocus && !inEditor])
+                            done()
+                        }
+                    }
+                    func settle(_ block: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { block() } }
+                    func editorFocused(_ then: @escaping () -> Void) {
+                        w.makeFirstResponder(editorWeb)
+                        lab.testAction("js=cl.focus()") { _ in settle(then) }
+                    }
+                    let steps: [(String, String, (@escaping () -> Void) -> Void)] = [
+                        ("editor-baseline", "原生與 DOM 都在編輯器", { next in editorFocused(next) }),
+                        ("editor-to-chat-focusInput", "編輯器有游標 → 點聊天框（focusInput）", { next in editorFocused { _ = p.focusInput(); settle(next) } }),
+                        ("chat-to-editor-focusEditor", "聊天框有游標 → 點編輯器（focusEditor）", { next in w.makeFirstResponder(inputTV); settle { lab.focusEditor(); settle(next) } }),
+                        ("editor-app-reactivate", "編輯器有游標 → 切 App 再切回", { next in editorFocused { self.main.clearWebEditingAfterAppResign(); self.main.handleAppDidBecomeActive(requireKeyWindow: false) { _ in settle(next) } } }),
+                        ("chat-app-reactivate", "聊天框有游標 → 切 App 再切回", { next in w.makeFirstResponder(inputTV); settle { self.main.clearWebEditingAfterAppResign(); self.main.handleAppDidBecomeActive(requireKeyWindow: false) { _ in settle(next) } } }),
+                        ("chat-mode-switch", "聊天框有游標 → 切換程式碼區版面（setMode）", { next in w.makeFirstResponder(inputTV); settle { lab.setMode(.swap); settle { lab.setMode(.below); settle(next) } } }),
+                        ("editor-slashFocus", "編輯器有游標 → 按 /（slashFocus）", { next in editorFocused { _ = self.main.slashFocus(); settle(next) } }),
+                        ("chat-then-dom-only-focus", "聊天框有游標 → 只叫編輯器網頁 focus、原生不動（模擬 JS 端自己 focus），等 3.2 秒讓巡檢放手", { next in w.makeFirstResponder(inputTV); settle { lab.testAction("js=cl.focus()") { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { next() } } } }),
+                        ("dom-only-then-reactivate", "上一步之後切 App 再切回（原生在聊天框）", { next in self.main.clearWebEditingAfterAppResign(); self.main.handleAppDidBecomeActive(requireKeyWindow: false) { _ in settle(next) } }),
+                        ("heal-keeps-editor-usable", "放手之後再點編輯器（focusEditor）→ 原生與 DOM 都回編輯器", { next in lab.focusEditor(); settle(next) }),
+                    ]
+                    func run(_ i: Int) {
+                        if i >= steps.count {
+                            EventLog.testSink = nil
+                            writeJSON(["schemaVersion": 1, "scenarios": rows, "diagLog": diagLog])
+                            return
+                        }
+                        let (name, op, act) = steps[i]
+                        act { snap(name, op) { run(i + 1) } }
+                    }
+                    run(0)
+                }
+            }
+        }
+    }
+
+    /// `--alert-focus-probe <輸出檔>`（只在 `--state-dir` 測試實例生效，輸出路徑須在 state-dir 內）：
+    /// 考卷 C508：NSAlert＋文字欄位（AlertFieldFocus 共用）切 App 再切回後游標回到欄位。
+    /// 不顯示對話框、不 activate、不送真鍵盤：用 makeFirstResponder(nil) 模擬「切回後游標掉了」，
+    /// 再走與 willResignActive／didBecomeActive 相同的 noteResign／restoreIfNeeded 路徑。
+    private func installAlertFieldFocusProbe(_ args: [String]) {
+        guard let optIdx = args.firstIndex(of: "--alert-focus-probe"), optIdx + 1 < args.count,
+              let stateIdx = args.firstIndex(of: "--state-dir"), stateIdx + 1 < args.count else { return }
+        let stateDir = URL(fileURLWithPath: args[stateIdx + 1], isDirectory: true).standardizedFileURL
+        let outputURL = URL(fileURLWithPath: args[optIdx + 1]).standardizedFileURL
+        guard isTestProbeOutput(outputURL, inside: stateDir) else {
+            EventLog.log("測試", "alert-focus-probe 輸出路徑不在 state-dir 內，已拒寫")
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            func snap(_ w: NSWindow, _ t: NSView) -> [String: Any] {
+                var row: [String: Any] = ["editing": AlertFieldFocus.isEditing(t, in: w)]
+                if let text = (t as? NSTextField)?.currentEditor() ?? (w.firstResponder as? NSText), AlertFieldFocus.isEditing(t, in: w) {
+                    row["string"] = text.string
+                    row["selLoc"] = text.selectedRange.location
+                    row["selLen"] = text.selectedRange.length
+                    row["length"] = (text.string as NSString).length
+                }
+                return row
+            }
+            func makeAlert() -> NSAlert {
+                let a = NSAlert()
+                a.messageText = "probe"
+                a.addButton(withTitle: "OK")
+                return a
+            }
+            var rows: [[String: Any]] = []
+
+            /// 通用情境：把欄位放進 alert、打字、記下切走、模擬游標掉了、切回
+            func scenario(_ name: String, useKeeper: Bool, accessory: ((NSView) -> NSView)? = nil, makeField: () -> (NSView, () -> Void), initiallyFocused: Bool = true, expectTouch: Bool) {
+                let a = makeAlert()
+                let (field, typeText) = makeField()
+                a.accessoryView = accessory?(field) ?? field
+                a.layout()                  // 把 accessoryView 排進視窗（不顯示）
+                let w = a.window
+                let keeper = useKeeper ? AlertFieldFocus(alert: a, field: field, initiallyFocused: initiallyFocused) : nil
+                if initiallyFocused {
+                    w.makeFirstResponder(field)
+                    typeText()
+                }
+                let before = snap(w, field)
+                keeper?.noteResign()
+                w.makeFirstResponder(nil)   // 模擬切回後游標掉了
+                let lost = snap(w, field)
+                let acted = keeper?.restoreIfNeeded() ?? false
+                let after = snap(w, field)
+                keeper?.stop()
+                rows.append(["scenario": name, "expectTouch": expectTouch, "acted": acted, "before": before, "lost": lost, "after": after])
+            }
+
+            // ① 單行文字欄位（CodeLab 新檔案、ChatGraph／MainWindow 改名、KeyGuard 取名）：打到一半
+            scenario("textfield", useKeeper: true, makeField: {
+                let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+                return (tf, { tf.currentEditor()?.string = "hw1"; tf.stringValue = "hw1"; tf.currentEditor()?.selectedRange = NSRange(location: 3, length: 0) })
+            }, expectTouch: true)
+            // ② 已有預設文字（改名：原標題）→ 切回後文字不變、插入點在結尾
+            scenario("textfield-prefilled", useKeeper: true, makeField: {
+                let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+                tf.stringValue = "原標題"
+                return (tf, { tf.currentEditor()?.selectedRange = NSRange(location: 3, length: 0) })
+            }, expectTouch: true)
+            // ③ 多行 NSTextView（Feedback 說明欄）
+            scenario("textview-feedback", useKeeper: true, accessory: { tv in
+                let sc = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 90))
+                sc.documentView = tv
+                return sc
+            }, makeField: {
+                let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 90))
+                tv.isRichText = false
+                return (tv, { tv.string = "說明文字"; tv.setSelectedRange(NSRange(location: 4, length: 0)) })
+            }, expectTouch: true)
+            // ④ KeyGuard：欄位隱藏（選的是現成項目）→ 不碰
+            scenario("hidden-field-untouched", useKeeper: true, makeField: {
+                let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+                tf.isHidden = true
+                return (tf, {})
+            }, initiallyFocused: false, expectTouch: false)
+            // ⑤ 一開始游標就不在欄位上（使用者在按鈕／下拉）→ 不碰
+            scenario("not-editing-untouched", useKeeper: true, makeField: {
+                let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+                return (tf, {})
+            }, initiallyFocused: false, expectTouch: false)
+            // ⑥ 對照組：沒有共用函式（修前行為）→ 游標掉了就一直掉
+            scenario("control-no-keeper", useKeeper: false, makeField: {
+                let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+                return (tf, { tf.currentEditor()?.string = "hw1"; tf.stringValue = "hw1"; tf.currentEditor()?.selectedRange = NSRange(location: 3, length: 0) })
+            }, expectTouch: true)
+
+            if let data = try? JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "scenarios": rows], options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: outputURL, options: .atomic)
+            }
+        }
+    }
+
     /// `--activation-focus-probe <輸出檔>`（只在 `--state-dir` 測試實例生效，輸出路徑須在 state-dir 內）：
     /// 考卷 C506：不送真鍵盤、不 activate 視窗、不搶焦點，依序驗證三情境
     /// （codelab／chatinput／rename-field）走與 didResignActive／didBecomeActive 相同路徑後的 firstResponder 與 focusChatInput 回傳值。
@@ -13002,5 +14182,490 @@ extension AppDelegate {
                 }
             }
         }
+    }
+
+    /// `--colab-ui-dump <輸出檔>`（只在 `--state-dir` 測試實例生效，輸出路徑須在 state-dir 內）：
+    /// 考卷 C525 專用唯讀快照：不修改 App 狀態、不搶焦點，
+    /// 透過離屏無互動視窗收集真實 `SidebarFooter` 與 `RightPanelView`（視窗分頁）渲染文字與 `ColabMonitor.shared` 狀態。
+    private func installColabUIDump(_ args: [String]) {
+        guard let optIdx = args.firstIndex(of: "--colab-ui-dump"), optIdx + 1 < args.count,
+              let stateIdx = args.firstIndex(of: "--state-dir"), stateIdx + 1 < args.count else { return }
+        let stateDir = URL(fileURLWithPath: args[stateIdx + 1], isDirectory: true).standardizedFileURL
+        let outputURL = URL(fileURLWithPath: args[optIdx + 1]).standardizedFileURL
+        guard isTestProbeOutput(outputURL, inside: stateDir) else {
+            EventLog.log("測試", "colab-ui-dump 輸出路徑不在 state-dir 內，已拒寫")
+            return
+        }
+
+        func collectUITexts(from root: AnyObject) -> [String] {
+            var seen = Set<ObjectIdentifier>()
+            var texts: [String] = []
+            var textSet = Set<String>()
+            func appendText(_ raw: String?) {
+                guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !trimmed.isEmpty,
+                      textSet.insert(trimmed).inserted else { return }
+                texts.append(trimmed)
+            }
+            func stringSelector(_ obj: NSObject, _ name: String) -> String? {
+                let sel = Selector(name)
+                guard obj.responds(to: sel),
+                      let unmanaged = obj.perform(sel) else { return nil }
+                return unmanaged.takeUnretainedValue() as? String
+            }
+            func arraySelector(_ obj: NSObject, _ name: String) -> [AnyObject]? {
+                let sel = Selector(name)
+                guard obj.responds(to: sel),
+                      let unmanaged = obj.perform(sel) else { return nil }
+                return unmanaged.takeUnretainedValue() as? [AnyObject]
+            }
+            func walk(_ node: AnyObject, depth: Int) {
+                guard depth < 64 else { return }
+                let oid = ObjectIdentifier(node)
+                guard seen.insert(oid).inserted else { return }
+                if let view = node as? NSView {
+                    appendText(view.toolTip)
+                    if let tf = view as? NSTextField { appendText(tf.stringValue) }
+                    if let btn = view as? NSButton { appendText(btn.title) }
+                    for sub in view.subviews {
+                        walk(sub, depth: depth + 1)
+                    }
+                }
+                if let obj = node as? NSObject {
+                    appendText(stringSelector(obj, "accessibilityTitle"))
+                    appendText(stringSelector(obj, "accessibilityLabel"))
+                    appendText(stringSelector(obj, "accessibilityValue"))
+                    appendText(stringSelector(obj, "accessibilityHelp"))
+                    if let children = arraySelector(obj, "accessibilityChildren") {
+                        for child in children {
+                            walk(child, depth: depth + 1)
+                        }
+                    }
+                }
+            }
+            walk(root, depth: 0)
+            return texts
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self else { return }
+            let footerWindow = NSWindow(
+                contentRect: NSRect(x: -10000, y: -10000, width: 260, height: 140),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            footerWindow.isReleasedWhenClosed = false
+            footerWindow.alphaValue = 0
+            footerWindow.ignoresMouseEvents = true
+            let footerHost = NSHostingView(rootView: SidebarFooter(store: self.store))
+            footerHost.frame = NSRect(x: 0, y: 0, width: 260, height: 140)
+            footerWindow.contentView = footerHost
+            footerWindow.orderBack(nil)
+            footerHost.layoutSubtreeIfNeeded()
+
+            let rightWindow = NSWindow(
+                contentRect: NSRect(x: -10000, y: -10000, width: 340, height: 520),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            rightWindow.isReleasedWhenClosed = false
+            rightWindow.alphaValue = 0
+            rightWindow.ignoresMouseEvents = true
+            let rightHost = NSHostingView(rootView: RightPanelView(store: self.store, workspace: self.workspace))
+            rightHost.frame = NSRect(x: 0, y: 0, width: 340, height: 520)
+            rightWindow.contentView = rightHost
+            rightWindow.orderBack(nil)
+            rightHost.layoutSubtreeIfNeeded()
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                footerHost.layoutSubtreeIfNeeded()
+                rightHost.layoutSubtreeIfNeeded()
+                let footerTexts = collectUITexts(from: footerHost)
+                let rightTexts = collectUITexts(from: rightHost)
+                footerWindow.close()
+                rightWindow.close()
+
+                let colab = ColabMonitor.shared
+                let colabModel = ColabCardModel.make(
+                    balance: colab.balance,
+                    rate: colab.ratePerHour,
+                    machineCount: colab.machines.count
+                )
+                let footerHasColab = footerTexts.contains { $0.localizedCaseInsensitiveContains("colab") }
+                let expectedButtonText = colab.machines.isEmpty ? nil : "Colab (\(colab.machines.count))"
+                let rightMatchedButton = rightTexts.first { text in
+                    if let expectedButtonText, text.contains(expectedButtonText) { return true }
+                    return text.contains("Colab (")
+                }
+                let rightButtonVisible = rightMatchedButton != nil
+                let machinesPayload: [[String: Any]] = colab.machines.map { m in
+                    [
+                        "id": m.id,
+                        "name": m.name,
+                        "hardware": m.hardware,
+                        "hasLastRun": m.lastRun != nil,
+                    ]
+                }
+                func jsonValue<T>(_ value: T?) -> Any {
+                    if let value { return value }
+                    return NSNull()
+                }
+                let colabPayload: [String: Any] = [
+                    "balance": jsonValue(colab.balance),
+                    "ratePerHour": jsonValue(colab.ratePerHour),
+                    "assignments": jsonValue(colab.assignments),
+                    "machineCount": colab.machines.count,
+                    "highlightMachinesOrange": colabModel.highlightMachinesOrange,
+                    "machines": machinesPayload,
+                ]
+                let payload: [String: Any] = [
+                    "schemaVersion": 1,
+                    "sidebarFooterTexts": footerTexts,
+                    "sidebarFooterHasColab": footerHasColab,
+                    "rightPanelTexts": rightTexts,
+                    "rightPanelColabButtonVisible": rightButtonVisible,
+                    "rightPanelColabButtonText": jsonValue(rightMatchedButton),
+                    "expectedRightPanelColabButtonText": jsonValue(expectedButtonText),
+                    "colab": colabPayload,
+                ]
+                guard isTestProbeOutput(outputURL, inside: stateDir),
+                      let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else { return }
+                try? FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: outputURL, options: .atomic)
+            }
+        }
+    }
+
+    /// `--tab-dblclick-probe <輸出檔>`（限 `--state-dir`，輸出路徑須在 state-dir 內）：
+    /// 考卷 C581 專用探針：在隔離實例中建立兩個普通分頁 A／B，依序驗證：
+    /// 1) 人在 A 對 B 點兩下 → 現用變 B（且第一、二下之間 TabButton 確實重建）且沒有改名框；
+    /// 2) 已在現用分頁 B 上點兩下 → 出現「Window 新名字」改名框；
+    /// 3) 收掉改名框後按 F2（經 PrefixKeys 本地事件監聽）→ 出現改名框。
+    private func installTabDoubleClickProbe(_ args: [String]) {
+        guard let optIdx = args.firstIndex(of: "--tab-dblclick-probe"), optIdx + 1 < args.count,
+              let stateIdx = args.firstIndex(of: "--state-dir"), stateIdx + 1 < args.count else { return }
+        let stateDir = URL(fileURLWithPath: args[stateIdx + 1], isDirectory: true).standardizedFileURL
+        let outputURL = URL(fileURLWithPath: args[optIdx + 1]).standardizedFileURL
+        guard isTestProbeOutput(outputURL, inside: stateDir) else { exit(2) }
+
+        func writeJSON(_ payload: [String: Any]) {
+            guard isTestProbeOutput(outputURL, inside: stateDir),
+                  let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else { return }
+            try? FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: outputURL, options: .atomic)
+        }
+
+        func currentSheet(in w: NSWindow) -> NSWindow? {
+            w.attachedSheet ?? NSApp.windows.first(where: { $0.sheetParent === w && $0.isVisible })
+        }
+
+        func inspectRenameSheet(in w: NSWindow) -> [String: Any] {
+            guard let sheet = currentSheet(in: w) else {
+                return ["present": false, "hasEditableField": false, "texts": [String]()]
+            }
+            var hasEditableField = false
+            var texts: [String] = []
+            func walk(_ v: NSView) {
+                if let tf = v as? NSTextField {
+                    if tf.isEditable { hasEditableField = true }
+                    let s = tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !s.isEmpty, !texts.contains(s) { texts.append(s) }
+                }
+                for sub in v.subviews { walk(sub) }
+            }
+            if let cv = sheet.contentView { walk(cv) }
+            return ["present": true, "hasEditableField": hasEditableField, "texts": texts]
+        }
+
+        func dismissSheet(in w: NSWindow, done: @escaping (Bool) -> Void) {
+            guard let sheet = currentSheet(in: w) else { done(true); return }
+            w.endSheet(sheet, returnCode: .cancel)
+            var tries = 0
+            func poll() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    tries += 1
+                    if currentSheet(in: w) == nil {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            done(currentSheet(in: w) == nil)
+                        }
+                    } else if tries >= 20 {
+                        done(false)
+                    } else {
+                        poll()
+                    }
+                }
+            }
+            poll()
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, let main = self.main, let window = main.window else {
+                writeJSON(["schemaVersion": 1, "error": "主視窗尚未就緒"])
+                return
+            }
+            let bar = main.host.tabBar
+            let projectID = self.store.projects.first(where: { $0.path == stateDir.path })?.id
+                ?? self.store.addProject(path: stateDir.path).id
+            let convA = self.store.newConversation(in: projectID)
+            let convB = self.store.newConversation(in: projectID)
+            self.store.newWindow(with: convA.id)
+            self.store.newWindow(with: convB.id)
+
+            let visibleWindows = (self.store.currentSessionLayout?.windows ?? []).filter { !$0.detached }
+            guard let indexA = visibleWindows.firstIndex(where: { $0.root?.contains(convA.id) == true }),
+                  let indexB = visibleWindows.firstIndex(where: { $0.root?.contains(convB.id) == true }),
+                  indexA != indexB else {
+                writeJSON(["schemaVersion": 1, "error": "無法建立兩個獨立分頁 A/B"])
+                return
+            }
+
+            self.store.selectWindow(at: indexA)
+            self.store.windowSelected = false
+            main.host.render()
+            window.layoutIfNeeded()
+            bar.layoutSubtreeIfNeeded()
+
+            func hitTabButton(at windowPoint: NSPoint) -> NSView? {
+                guard let superview = bar.superview else { return nil }
+                return bar.hitTest(superview.convert(windowPoint, from: nil))
+            }
+
+            func performDoubleClick(on tabIndex: Int, done: @escaping ([String: Any]) -> Void) {
+                window.layoutIfNeeded()
+                bar.layoutSubtreeIfNeeded()
+                guard let pt1 = bar.tabCenter(tabIndex), let btn1 = hitTabButton(at: pt1) else {
+                    done(["error": "第 1 下找不到分頁 \(tabIndex) 的按鈕"])
+                    return
+                }
+                guard let down1 = NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: pt1, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ), let up1 = NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: pt1, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime + 0.01, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ) else {
+                    done(["error": "無法建立第 1 下滑鼠事件"])
+                    return
+                }
+                // 先放進事件佇列前端，讓 TabButton.mouseDown 內的 window.nextEvent 立刻收到 leftMouseUp 而不阻塞或搶焦點。
+                NSApp.postEvent(up1, atStart: true)
+                btn1.mouseDown(with: down1)
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    window.layoutIfNeeded()
+                    bar.layoutSubtreeIfNeeded()
+                    guard let pt2 = bar.tabCenter(tabIndex), let btn2 = hitTabButton(at: pt2) else {
+                        done(["error": "第 2 下找不到分頁 \(tabIndex) 的按鈕"])
+                        return
+                    }
+                    guard let down2 = NSEvent.mouseEvent(
+                        with: .leftMouseDown, location: pt2, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 2, pressure: 1
+                    ) else {
+                        done(["error": "無法建立第 2 下滑鼠事件"])
+                        return
+                    }
+                    let rebuilt = (btn1 !== btn2)
+                    btn2.mouseDown(with: down2)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        let sheet = inspectRenameSheet(in: window)
+                        done([
+                            "targetIndex": tabIndex,
+                            "rebuiltButtonBetweenClicks": rebuilt,
+                            "windowIndexAfter": self.store.windowIndex ?? -1,
+                            "windowSelectedAfter": self.store.windowSelected,
+                            "sheetPresent": sheet["present"] as? Bool ?? false,
+                            "hasEditableField": sheet["hasEditableField"] as? Bool ?? false,
+                            "sheetTexts": sheet["texts"] as? [String] ?? []
+                        ])
+                    }
+                }
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                let initialSheet = inspectRenameSheet(in: window)
+                let setupInfo: [String: Any] = [
+                    "indexA": indexA,
+                    "indexB": indexB,
+                    "initialWindowIndex": self.store.windowIndex ?? -1,
+                    "initialSheetPresent": initialSheet["present"] as? Bool ?? false
+                ]
+
+                // 步驟 1：從 A 對 B 點兩下 → 現用變 B 且沒有改名框
+                performDoubleClick(on: indexB) { step1 in
+                    dismissSheet(in: window) { closed1 in
+                        guard closed1 else {
+                            writeJSON([
+                                "schemaVersion": 1,
+                                "error": "改名框沒關掉（步驟 1 後逾時）",
+                                "setup": setupInfo,
+                                "switchDoubleClick": step1
+                            ])
+                            return
+                        }
+                        // 步驟 2：現在已在現用分頁 B，對 B 點兩下 → 出現改名框
+                        performDoubleClick(on: indexB) { step2 in
+                            dismissSheet(in: window) { closed2 in
+                                guard closed2 else {
+                                    writeJSON([
+                                        "schemaVersion": 1,
+                                        "error": "改名框沒關掉（步驟 2 後逾時）",
+                                        "setup": setupInfo,
+                                        "switchDoubleClick": step1,
+                                        "activeDoubleClick": step2
+                                    ])
+                                    return
+                                }
+                                // 步驟 3：收掉改名框後按 F2 → 出現改名框
+                                let sheetBeforeF2 = currentSheet(in: window) != nil
+                                guard !sheetBeforeF2 else {
+                                    writeJSON([
+                                        "schemaVersion": 1,
+                                        "error": "改名框沒關掉（按 F2 前仍存在）",
+                                        "setup": setupInfo,
+                                        "switchDoubleClick": step1,
+                                        "activeDoubleClick": step2
+                                    ])
+                                    return
+                                }
+                                let f2Char = String(UnicodeScalar(NSF2FunctionKey)!)
+                                let responderClass = window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+                                guard let f2Event = NSEvent.keyEvent(
+                                    with: .keyDown, location: .zero, modifierFlags: [.function],
+                                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                    context: nil, characters: f2Char, charactersIgnoringModifiers: f2Char,
+                                    isARepeat: false, keyCode: 120
+                                ) else {
+                                    writeJSON([
+                                        "schemaVersion": 1,
+                                        "error": "無法建立 F2 按鍵事件",
+                                        "setup": setupInfo,
+                                        "switchDoubleClick": step1,
+                                        "activeDoubleClick": step2
+                                    ])
+                                    return
+                                }
+                                NSApp.postEvent(f2Event, atStart: false)
+                                Self.flushEvents(window)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                    let sheet = inspectRenameSheet(in: window)
+                                    let step3: [String: Any] = [
+                                        "windowNumber": window.windowNumber,
+                                        "firstResponderClass": responderClass,
+                                        "sheetPresentBefore": sheetBeforeF2,
+                                        "windowIndexAfter": self.store.windowIndex ?? -1,
+                                        "sheetPresent": sheet["present"] as? Bool ?? false,
+                                        "hasEditableField": sheet["hasEditableField"] as? Bool ?? false,
+                                        "sheetTexts": sheet["texts"] as? [String] ?? []
+                                    ]
+                                    dismissSheet(in: window) { closed3 in
+                                        var payload: [String: Any] = [
+                                            "schemaVersion": 1,
+                                            "setup": setupInfo,
+                                            "switchDoubleClick": step1,
+                                            "activeDoubleClick": step2,
+                                            "f2": step3
+                                        ]
+                                        if !closed3 {
+                                            payload["error"] = "改名框沒關掉（步驟 3 後逾時）"
+                                        }
+                                        writeJSON(payload)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func runGraphSpreadFixture() {
+        guard let s = self.store.currentSessionLayout, let root = self.store.areaRoot(s),
+              let pid = self.store.projects.first?.id else { return }
+        let keep = self.store.selectedProject
+        let area = self.store.addGroup(named: "施工班", parent: root)
+        func makeSpreadChat(_ title: String, in group: UUID, status: ChatStatus = .idle) -> Conversation {
+            let c = self.store.createConversation(in: pid)
+            self.store.selectedProject = keep
+            self.store.move(c.id, toGroup: group)
+            self.store.rename(c.id, to: title, byUser: false)
+            self.store.status[c.id] = status
+            return self.store.conversation(c.id) ?? c
+        }
+        _ = makeSpreadChat("codex", in: area.id, status: .idle)
+        let deputy = makeSpreadChat("副把手", in: area.id, status: .working)
+        let chiefID = s.chief ?? s.id
+        let chiefTitle = self.store.conversation(chiefID)?.title ?? s.name
+        if let ci = self.store.conversations.firstIndex(where: { $0.id == deputy.id }) {
+            self.store.conversations[ci].commanderDispatchSequence = 1
+            self.store.conversations[ci].commanderDispatches = [
+                CommanderDispatch(messageID: UUID().uuidString.lowercased(), assignerID: chiefID, sequence: 1, started: true)
+            ]
+        }
+        RPData.setGraphTestState(.stuck(10), for: deputy.id)
+        let tracker = GraphAssignmentTracker.shared
+        tracker.clearSeeds()
+        tracker.seed(deputy.id, taskTitle: "修復關聯圖分散與紅框歸屬", stage: .stuck,
+                     dispatchedAt: Date().addingTimeInterval(-600), lastAction: "等待回覆",
+                     assignerName: chiefTitle, assignerID: chiefID)
+        _ = self.store.saveNow()
+        let snap = RPData.graph(self.store, workspace: self.workspace)
+        ChatGraphView.rightInstance?.apply(snap)
+        self.main.graphPanel.graphView?.apply(snap)
+    }
+
+    private func runGraphSpread30Fixture() {
+        guard let s = self.store.currentSessionLayout, let root = self.store.areaRoot(s),
+              let pid = self.store.projects.first?.id else { return }
+        let keep = self.store.selectedProject
+        let areaNames = ["前端區", "後端區", "測試區", "維運區"]
+        let counts = [8, 8, 7, 7]
+        let areaIDs = areaNames.map { self.store.addGroup(named: $0, parent: root).id }
+        var firstChatsPerArea: [Conversation] = []
+        var seq = 1
+        for (ai, areaID) in areaIDs.enumerated() {
+            for k in 0..<counts[ai] {
+                let c = self.store.createConversation(in: pid)
+                self.store.selectedProject = keep
+                self.store.move(c.id, toGroup: areaID)
+                self.store.rename(c.id, to: String(format: "工作%02d", seq), byUser: false)
+                let updated = self.store.conversation(c.id) ?? c
+                if k == 0 { firstChatsPerArea.append(updated) }
+                seq += 1
+            }
+        }
+        let chiefID = s.chief ?? s.id
+        let chiefTitle = self.store.conversation(chiefID)?.title ?? s.name
+        let tracker = GraphAssignmentTracker.shared
+        tracker.clearSeeds()
+        let specs: [(Int, GraphAssignment.Stage, String, TimeInterval, RPState)] = [
+            (0, .working, "重構前端排版引擎", -180, .working),
+            (1, .stuck, "排查後端卡住任務", -720, .stuck(12)),
+            (2, .dispatched, "執行測試區回歸檢查", -25, .working)
+        ]
+        for (idx, stage, title, age, graphState) in specs where idx < firstChatsPerArea.count {
+            let target = firstChatsPerArea[idx]
+            self.store.status[target.id] = .working
+            RPData.setGraphTestState(graphState, for: target.id)
+            if let ci = self.store.conversations.firstIndex(where: { $0.id == target.id }) {
+                self.store.conversations[ci].commanderDispatchSequence = idx + 1
+                self.store.conversations[ci].commanderDispatches = [
+                    CommanderDispatch(messageID: UUID().uuidString.lowercased(), assignerID: chiefID, sequence: idx + 1, started: true)
+                ]
+            }
+            tracker.seed(target.id, taskTitle: title, stage: stage,
+                         dispatchedAt: Date().addingTimeInterval(age), lastAction: "探針派工中",
+                         assignerName: chiefTitle, assignerID: chiefID)
+        }
+        _ = self.store.saveNow()
+        let snap = RPData.graph(self.store, workspace: self.workspace)
+        ChatGraphView.rightInstance?.apply(snap)
+        self.main.graphPanel.graphView?.apply(snap)
     }
 }

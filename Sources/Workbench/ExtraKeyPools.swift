@@ -424,21 +424,33 @@ enum ExtraKeyPools {
         switch src.readKey(id) {
         case .value(let key): return build(key)
         case .missing: return nil
-        case .denied: return ExtraKeyPool(name: name, source: "鑰匙圈", buckets: [], message: ExtraKeySources.denied)
-        case .failed(let code): return ExtraKeyPool(name: name, source: "鑰匙圈", buckets: [], message: "讀金鑰失敗（鑰匙圈 \(code)）")
-        case .pending: return ExtraKeyPool(name: name, source: "鑰匙圈", buckets: [], message: "等鑰匙圈授權中")
+        case .denied:
+            return ExtraKeyPool(name: name, source: "鑰匙圈", buckets: [], message: ExtraKeySources.denied,
+                                snapshotMetrics: ExtraKeyPoolMetrics(errorCode: "credential_denied"))
+        case .failed(let code):
+            return ExtraKeyPool(name: name, source: "鑰匙圈", buckets: [], message: "讀金鑰失敗（鑰匙圈 \(code)）",
+                                snapshotMetrics: ExtraKeyPoolMetrics(errorCode: "credential_failed"))
+        case .pending:
+            return ExtraKeyPool(name: name, source: "鑰匙圈", buckets: [], message: "等鑰匙圈授權中",
+                                snapshotMetrics: ExtraKeyPoolMetrics(errorCode: "credential_pending"))
         }
     }
 
     // MARK: OpenRouter
 
     private static func openRouterPool(key: String, _ src: ExtraKeySources) -> ExtraKeyPool {
-        if let data = src.fetchOpenRouter(key), let r = parseOpenRouter(data, now: src.now()) {
-            let calls = src.poolUsage.callsToday("openrouter", now: src.now()).map { ["今天呼叫 \($0) 次（dsfree）"] } ?? []
-            return ExtraKeyPool(name: "OpenRouter", source: "官方即時", buckets: r.buckets, notes: r.notes + calls)
+        let now = src.now()
+        let callsToday = src.poolUsage.callsToday("openrouter", now: now)
+        let calls = callsToday.map { ["今天呼叫 \($0) 次（dsfree）"] } ?? []
+        if let data = src.fetchOpenRouter(key), let r = parseOpenRouterDetailed(data, now: now) {
+            var metrics = r.metrics
+            metrics.callsToday = callsToday
+            return ExtraKeyPool(name: "OpenRouter", source: "官方即時", buckets: r.buckets, notes: r.notes + calls,
+                                readAt: now, snapshotMetrics: metrics)
         }
-        let calls = src.poolUsage.callsToday("openrouter", now: src.now()).map { ["今天呼叫 \($0) 次（dsfree）"] } ?? []
-        return ExtraKeyPool(name: "OpenRouter", source: "本機估計", buckets: src.localEstimate("openrouter"), notes: calls)
+        let metrics = callsToday.map { ExtraKeyPoolMetrics(callsToday: $0) }
+        return ExtraKeyPool(name: "OpenRouter", source: "本機估計", buckets: src.localEstimate("openrouter"), notes: calls,
+                            snapshotMetrics: metrics)
     }
 
     private static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
@@ -455,27 +467,39 @@ enum ExtraKeyPools {
 
     /// GET /api/v1/key：免費帳號 limit=0、有 free_model_daily_requests；有花錢額度（limit>0）才列美元那行。
     static func parseOpenRouter(_ body: Data, now: Date) -> (buckets: [UsageBucket], notes: [String])? {
+        guard let r = parseOpenRouterDetailed(body, now: now) else { return nil }
+        return (r.buckets, r.notes)
+    }
+
+    private static func parseOpenRouterDetailed(_ body: Data, now: Date) -> (buckets: [UsageBucket], notes: [String], metrics: ExtraKeyPoolMetrics)? {
         guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let data = object["data"] as? [String: Any] else { return nil }
         var rows: [UsageBucket] = []
         var notes: [String] = []
+        var metrics = ExtraKeyPoolMetrics()
         if let free = data["free_model_daily_requests"] as? [String: Any], let limit = num(free["limit"]), limit > 0 {
             let remaining = max(0, num(free["remaining"]) ?? (limit - (num(free["used"]) ?? 0)))
             let reset = nextUTCMidnight(after: now)
             rows.append(UsageBucket(label: "免費模型每日 剩 \(Int(remaining))／\(Int(limit)) 次",
                                     used: percentUsed(remaining: remaining, total: limit),
                                     resets: UsageMonitor.when(reset), resetAt: reset))
+            metrics.freeDailyRemaining = Int(remaining)
+            metrics.freeDailyLimit = Int(limit)
         }
         let paid = (num(data["limit"]) ?? 0) > 0
         if paid, let limit = num(data["limit"]) {
             let usage = num(data["usage"]) ?? 0
             rows.append(UsageBucket(label: String(format: "用量 $%.2f／$%.2f", usage, limit),
                                     used: percentUsed(remaining: limit - usage, total: limit), resets: ""))
+            metrics.paidUsageUSD = usage
+            metrics.paidLimitUSD = limit
             let dailyUsage = num(data["usage_daily"] ?? data["daily_usage"])
             let dailyLimit = num(data["limit_daily"] ?? data["daily_limit"])
             if let dailyUsage, let dailyLimit, dailyLimit > 0 {
                 rows.append(UsageBucket(label: String(format: "今日 $%.2f／$%.2f", dailyUsage, dailyLimit),
                                         used: percentUsed(remaining: dailyLimit - dailyUsage, total: dailyLimit), resets: ""))
+                metrics.dailyUsageUSD = dailyUsage
+                metrics.dailyLimitUSD = dailyLimit
             }
         }
         // 花費摘要：付費帳號才列（免費帳號的美元數字沒意義）
@@ -484,11 +508,27 @@ enum ExtraKeyPools {
                 num(data[k]).map { String(format: "%@ $%.2f", label, $0) }
             }
             if !spent.isEmpty { notes.append("已花 " + spent.joined(separator: "　")) }
+            if metrics.dailyUsageUSD == nil { metrics.dailyUsageUSD = num(data["usage_daily"]) }
+            metrics.weeklyUsageUSD = num(data["usage_weekly"])
+            metrics.monthlyUsageUSD = num(data["usage_monthly"])
         }
-        return rows.isEmpty && notes.isEmpty ? nil : (rows, notes)
+        return rows.isEmpty && notes.isEmpty ? nil : (rows, notes, metrics)
     }
 
     // MARK: Groq
+
+    private static func groqHeaderMetrics(_ h: [String: String]) -> ExtraKeyPoolMetrics {
+        func boundedInt(_ key: String) -> Int? {
+            guard let v = h[key].flatMap(Double.init), v.isFinite, v >= 0, v <= 1_000_000_000_000 else { return nil }
+            return Int(v)
+        }
+        var m = ExtraKeyPoolMetrics()
+        m.remainingRequests = boundedInt("x-ratelimit-remaining-requests")
+        m.limitRequests = boundedInt("x-ratelimit-limit-requests")
+        m.remainingTokens = boundedInt("x-ratelimit-remaining-tokens")
+        m.limitTokens = boundedInt("x-ratelimit-limit-tokens")
+        return m
+    }
 
     private static func groqPool(key: String, _ src: ExtraKeySources, cache: GroqProbeCache?) -> ExtraKeyPool {
         let now = src.now()
@@ -497,15 +537,21 @@ enum ExtraKeyPools {
             if age >= 0 && age < GroqProbeCache.ttl {
                 let headers = groqHeaders(from: row)
                 let rows = parseGroq(headers, now: updated) ?? []
-                let notes = src.poolUsage.callsToday("groq", now: now).map { ["今天呼叫 \($0) 次"] } ?? []
-                return ExtraKeyPool(name: "Groq", source: "官方數字（\(PoolUsageSnapshot.clock(updated)) 使用時）", buckets: rows, notes: notes)
+                let callsToday = src.poolUsage.callsToday("groq", now: now)
+                let notes = callsToday.map { ["今天呼叫 \($0) 次"] } ?? []
+                var metrics = groqHeaderMetrics(headers)
+                metrics.callsToday = callsToday
+                return ExtraKeyPool(name: "Groq", source: "官方數字（\(PoolUsageSnapshot.clock(updated)) 使用時）",
+                                    buckets: rows, notes: notes, readAt: updated, snapshotMetrics: metrics)
             }
         }
         let result = cache?.getOrFetch(now: now, fetch: { src.fetchGroq(key) })
         let headers = result?.headers ?? (cache == nil ? src.fetchGroq(key).map(GroqProbeCache.rateHeadersOnly) : nil)
         let probedAt = result?.timestamp ?? now
         if let headers, let rows = parseGroq(headers, now: probedAt) {
-            return ExtraKeyPool(name: "Groq", source: "官方數字（\(PoolUsageSnapshot.clock(probedAt)) 探測）", buckets: rows)
+            let metrics = groqHeaderMetrics(headers)
+            return ExtraKeyPool(name: "Groq", source: "官方數字（\(PoolUsageSnapshot.clock(probedAt)) 探測）",
+                                buckets: rows, readAt: probedAt, snapshotMetrics: metrics)
         }
         return ExtraKeyPool(name: "Groq", source: "本機估計", buckets: src.localEstimate("groq"))
     }
@@ -522,28 +568,41 @@ enum ExtraKeyPools {
     }
 
     private static func nvidiaPool(_ src: ExtraKeySources) -> ExtraKeyPool {
-        var notes = ["無法自動查詢剩餘點數"]
-        if let calls = src.poolUsage.callsToday("nvidia", now: src.now()) { notes.append("今天呼叫 \(calls) 次") }
+        var notes = ["限速制，沒有餘額（約每分鐘 40 次）"]
+        var metrics = ExtraKeyPoolMetrics()
+        if let calls = src.poolUsage.callsToday("nvidia", now: src.now()) {
+            notes.append("今天呼叫 \(calls) 次")
+            metrics.callsToday = calls
+        }
         if let date = src.poolUsage.date("last_429_at", in: src.poolUsage.row("nvidia")) {
             notes.append("最近一次 429：\(PoolUsageSnapshot.shortDateTime(date))")
+            metrics.last429At = date
         }
         return ExtraKeyPool(name: "NVIDIA", source: "本機計數", buckets: [], notes: notes,
-                            actionTitle: "開 build.nvidia.com", actionURL: "https://build.nvidia.com")
+                            actionTitle: "開 build.nvidia.com", actionURL: "https://build.nvidia.com",
+                            snapshotMetrics: metrics)
     }
 
     private static func aiStudioPool(_ src: ExtraKeySources) -> ExtraKeyPool {
         var notes: [String] = []
-        if let calls = src.poolUsage.callsToday("gemini_free", now: src.now()) { notes.append("今天呼叫 \(calls) 次") }
+        var metrics = ExtraKeyPoolMetrics()
+        if let calls = src.poolUsage.callsToday("gemini_free", now: src.now()) {
+            notes.append("今天呼叫 \(calls) 次")
+            metrics.callsToday = calls
+        }
         if let row = src.poolUsage.row("gemini_free"), let raw = src.poolUsage.string("last_429_at", in: row),
            let date = PoolUsageSnapshot.parseISODate(raw) {
             notes.append("最近一次 429：\(PoolUsageSnapshot.shortDateTime(date))")
+            metrics.last429At = date
             if let metric = src.poolUsage.string("last_429_metric", in: row), ["RPM", "TPM", "RPD"].contains(metric.uppercased()) {
                 notes.append("超額項目：\(metric.uppercased())")
+                metrics.last429Metric = metric.uppercased()
             }
         }
         if notes.isEmpty { notes.append("尚無本機呼叫紀錄") }
         return ExtraKeyPool(name: "AI Studio", source: "本機計數", buckets: [], notes: notes,
-                            actionTitle: "開 AI Studio", actionURL: "https://aistudio.google.com")
+                            actionTitle: "開 AI Studio", actionURL: "https://aistudio.google.com",
+                            snapshotMetrics: metrics)
     }
 
     private static func kagglePool(_ src: ExtraKeySources, cache: KaggleQuotaCache?) -> ExtraKeyPool {
@@ -558,19 +617,24 @@ enum ExtraKeyPools {
                                              timestamp: src.now(), cached: false)
         }
         let notes: [String]
+        let metrics: ExtraKeyPoolMetrics?
         if !result.rows.isEmpty {
             notes = result.rows.map { row in
                 let remaining = String(format: "%.2f", row.remaining)
                 let total = String(format: "%.2f", row.total)
-                let refresh = row.refreshAt.map { "，下次重置 \(PoolUsageSnapshot.shortDateTime($0))" } ?? ""
+                let refresh = UsageMonitor.validResetDate(row.refreshAt).map { "，下次重置 \(PoolUsageSnapshot.shortDateTime($0))" } ?? ""
                 return "每週 \(row.resource) 剩 \(remaining)／\(total) 小時\(refresh)"
             }
+            metrics = nil
         } else {
             notes = ["查不到（\(result.error ?? "無額度資料")）"]
+            metrics = ExtraKeyPoolMetrics(errorCode: "fetch_failed")
         }
         let at = result.timestamp.map(PoolUsageSnapshot.clock) ?? PoolUsageSnapshot.clock(src.now())
         let source = result.cached ? "官方數字（\(at) 快取）" : "官方數字（\(at) 探測）"
-        return ExtraKeyPool(name: "Kaggle", source: source, buckets: [], notes: notes, kaggleQuotas: result.rows)
+        return ExtraKeyPool(name: "Kaggle", source: source, buckets: [], notes: notes,
+                            kaggleQuotas: result.rows, readAt: result.rows.isEmpty ? nil : result.timestamp,
+                            snapshotMetrics: metrics)
     }
 
     private static func opencodePool(_ src: ExtraKeySources) -> ExtraKeyPool {
@@ -578,11 +642,14 @@ enum ExtraKeyPools {
         var notes = ["官方動態上限，查不到"]
         let calls = src.poolUsage.callsToday("opencode", now: src.now()) ?? 0
         notes.append("今天呼叫 \(calls) 次")
+        var metrics = ExtraKeyPoolMetrics(callsToday: calls)
         if let status = src.poolUsage.number("last_status", in: row), status != 0,
            let date = src.poolUsage.date("updated_at", in: row) {
             notes.append("最近失敗：\(PoolUsageSnapshot.shortDateTime(date))")
+            metrics.lastFailureAt = date
         }
-        return ExtraKeyPool(name: "OpenCode 免費模型", source: "本機計數", buckets: [], notes: notes)
+        return ExtraKeyPool(name: "OpenCode 免費模型", source: "本機計數", buckets: [], notes: notes,
+                            snapshotMetrics: metrics)
     }
 
     static func parseKaggleQuota(_ body: Data) -> [KaggleQuotaLine]? {
@@ -593,7 +660,7 @@ enum ExtraKeyPools {
             guard let resource = row["resource"] as? String,
                   let remaining = quotaHours(row["remaining"]),
                   let total = quotaHours(row["total"]), remaining.isFinite, total.isFinite, total > 0 else { return nil }
-            let refresh = (row["refreshAt"] as? String).flatMap(PoolUsageSnapshot.parseISODate)
+            let refresh = UsageMonitor.validResetDate((row["refreshAt"] as? String).flatMap(PoolUsageSnapshot.parseISODate))
             return KaggleQuotaLine(resource: resource, remaining: max(0, remaining), total: total, refreshAt: refresh)
         }
         return parsed.isEmpty ? nil : parsed
@@ -909,7 +976,7 @@ enum ExtraKeyPools {
         return d.isFinite ? d : nil
     }
 
-    private static func deepSeekAmount(_ value: Any?) -> String? {
+    private static func deepSeekNumericAmount(_ value: Any?) -> Double? {
         let numeric: Double
         if let d = jsonFiniteNumber(value) {
             numeric = d
@@ -920,46 +987,63 @@ enum ExtraKeyPools {
         } else {
             return nil
         }
-        let normalized = abs(numeric) < 0.0005 ? 0.0 : numeric
+        return abs(numeric) < 0.0005 ? 0.0 : numeric
+    }
+
+    private static func deepSeekAmount(_ value: Any?) -> String? {
+        guard let normalized = deepSeekNumericAmount(value) else { return nil }
         return String(format: "%.2f", locale: posixLocale, normalized)
     }
 
     /// 解析 DeepSeek `GET /user/balance` 回應：金額欄位同時接受字串或數字。
     static func parseDeepSeek(_ body: Data) -> DeepSeekBalanceParseResult? {
+        guard let parsed = parseDeepSeekDetailed(body) else { return nil }
+        return parsed.result
+    }
+
+    private static func parseDeepSeekDetailed(_ body: Data) -> (result: DeepSeekBalanceParseResult, entries: [DeepSeekBalanceEntry])? {
         guard let root = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
               let isAvailable = jsonBool(root["is_available"]) else {
             return nil
         }
         if !isAvailable {
-            return .unavailable
+            return (.unavailable, [])
         }
         guard let infos = root["balance_infos"] as? [[String: Any]], !infos.isEmpty else {
             return nil
         }
         var notes: [String] = []
+        var entries: [DeepSeekBalanceEntry] = []
         for info in infos {
             guard let rawCurrency = info["currency"] as? String else { return nil }
             let currency = rawCurrency.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !currency.isEmpty,
-                  let total = deepSeekAmount(info["total_balance"]),
-                  let toppedUp = deepSeekAmount(info["topped_up_balance"]),
-                  let granted = deepSeekAmount(info["granted_balance"]) else {
+                  let totalNum = deepSeekNumericAmount(info["total_balance"]),
+                  let toppedUpNum = deepSeekNumericAmount(info["topped_up_balance"]),
+                  let grantedNum = deepSeekNumericAmount(info["granted_balance"]) else {
                 return nil
             }
+            let total = String(format: "%.2f", locale: posixLocale, totalNum)
+            let toppedUp = String(format: "%.2f", locale: posixLocale, toppedUpNum)
+            let granted = String(format: "%.2f", locale: posixLocale, grantedNum)
             notes.append("餘額 \(total) \(currency)（儲值 \(toppedUp)＋贈送 \(granted)）")
+            entries.append(DeepSeekBalanceEntry(currency: currency, total: totalNum, toppedUp: toppedUpNum, granted: grantedNum))
         }
-        return notes.isEmpty ? nil : .available(notes: notes)
+        return notes.isEmpty ? nil : (.available(notes: notes), entries)
     }
 
     static func deepSeekPool(key token: String, _ src: ExtraKeySources) -> ExtraKeyPool {
-        guard let data = src.fetchDeepSeek(token), let parsed = parseDeepSeek(data) else {
-            return ExtraKeyPool(name: "DeepSeek", source: "DeepSeek 官方 API", buckets: [], message: "查不到餘額")
+        guard let data = src.fetchDeepSeek(token), let parsed = parseDeepSeekDetailed(data) else {
+            return ExtraKeyPool(name: "DeepSeek", source: "DeepSeek 官方 API", buckets: [], message: "查不到餘額",
+                                snapshotMetrics: ExtraKeyPoolMetrics(errorCode: "fetch_failed"))
         }
-        switch parsed {
+        switch parsed.result {
         case .available(let notes):
-            return ExtraKeyPool(name: "DeepSeek", source: "DeepSeek 官方 API", buckets: [], notes: notes)
+            return ExtraKeyPool(name: "DeepSeek", source: "DeepSeek 官方 API", buckets: [], notes: notes,
+                                snapshotMetrics: ExtraKeyPoolMetrics(deepSeekBalances: parsed.entries))
         case .unavailable:
-            return ExtraKeyPool(name: "DeepSeek", source: "DeepSeek 官方 API", buckets: [], message: "帳戶餘額不足，無法呼叫")
+            return ExtraKeyPool(name: "DeepSeek", source: "DeepSeek 官方 API", buckets: [], message: "帳戶餘額不足，無法呼叫",
+                                snapshotMetrics: ExtraKeyPoolMetrics(errorCode: "balance_unavailable"))
         }
     }
 
@@ -1028,13 +1112,20 @@ enum ExtraKeyPools {
         case .missing:
             return nil
         case .unreadable:
-            return ExtraKeyPool(name: "Qwen", source: "本機帳本", buckets: [], message: "查不到帳本")
+            return ExtraKeyPool(name: "Qwen", source: "本機帳本", buckets: [], message: "查不到帳本",
+                                snapshotMetrics: ExtraKeyPoolMetrics(errorCode: "ledger_unreadable"))
         case .data(let data):
             guard let parsed = parseQwenLedger(data),
                   let notes = formatQwenNotes(spentUSD: parsed.spentUSD, capUSD: parsed.capUSD, callCount: parsed.callCount) else {
-                return ExtraKeyPool(name: "Qwen", source: "本機帳本", buckets: [], message: "查不到帳本")
+                return ExtraKeyPool(name: "Qwen", source: "本機帳本", buckets: [], message: "查不到帳本",
+                                    snapshotMetrics: ExtraKeyPoolMetrics(errorCode: "ledger_unreadable"))
             }
-            return ExtraKeyPool(name: "Qwen", source: "本機帳本", buckets: [], notes: notes)
+            return ExtraKeyPool(name: "Qwen", source: "本機帳本", buckets: [], notes: notes,
+                                snapshotMetrics: ExtraKeyPoolMetrics(
+                                    qwenSpentUSD: parsed.spentUSD,
+                                    qwenCapUSD: parsed.capUSD,
+                                    qwenCallCount: parsed.callCount
+                                ))
         }
     }
 }

@@ -22,6 +22,31 @@ final class MainWindowController: NSWindowController {
     var commanderDeliver: (ChatPane, String, String?, Bool, TimeInterval?, ((Bool) -> Void)?, String) -> Bool = {
         $0.sendAutomatedText($1, source: $6, uuid: $2, now: $3, deliveryTimeout: $4, onDelivery: $5)
     }
+    private let inboxWakeLedger: InboxWakeLedger
+
+    func withDispatchDeliveryContext<T>(_ ctx: DispatchDeliveryContext, _ body: () -> T) -> T {
+        let previous = DispatchDeliveryContext.current
+        DispatchDeliveryContext.current = ctx
+        defer { DispatchDeliveryContext.current = previous }
+        return body()
+    }
+
+    /// 同步所有已建立 ChatPane 的頂部重啟派工提示列與按鈕回呼（本機使用者親手點按，不經 socket）。
+    func syncDispatchBanners() {
+        for (id, pane) in workspace.panes {
+            guard let chat = pane as? ChatPane, let conv = store.conversation(id) else { continue }
+            chat.onDispatchBannerAction = { [weak self] messageID, forceUncertain, discard in
+                self?.localUIDispatchAction(targetID: id, messageID: messageID, forceUncertain: forceUncertain, discard: discard) { reply in
+                    if reply["ok"] as? Bool == false, let err = reply["error"] as? String {
+                        chat.notice(err)
+                    } else if let warning = reply["warning"] as? String {
+                        chat.notice(warning)
+                    }
+                }
+            }
+            chat.updateDispatchBanner(dispatches: conv.commanderDispatches ?? [], isArchived: store.isArchived(conv))
+        }
+    }
     /// 測試實例（--state-dir）專用：confirm() 被要求的次數與 sweepDrafts() 刪掉的聊天室數。
     private(set) var testConfirmRequestCount = 0
     var testSweepDraftsDeletedCount = 0
@@ -32,6 +57,7 @@ final class MainWindowController: NSWindowController {
     init(store: Store, workspace: Workspace) {
         self.store = store
         self.workspace = workspace
+        self.inboxWakeLedger = InboxWakeLedger(fileURL: store.directory.appendingPathComponent(InboxWakeLedger.defaultFileName))
         host = WindowHost(store: store, workspace: workspace)
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -68,7 +94,8 @@ final class MainWindowController: NSWindowController {
             about: { [weak self] id in self?.showAbout(id) },
             toggleCollab: { [weak self] in self?.toggleCollabBoard() },
             schedule: { [weak self] id in self?.showSchedule(id) },
-            toggleSandbox: { [weak self] id in self?.toggleSandbox(id) })
+            toggleSandbox: { [weak self] id in self?.toggleSandbox(id) },
+            reportBug: { [weak self] in self?.showBugReport() })
         let side = NSHostingController(rootView: Scaled { SidebarView(store: store, workspace: workspace, actions: actions) })
         // 側欄最上面那條（紅綠燈右邊、跟分頁列一樣高）：按住拖整個視窗、點兩下放大
         // （SwiftUI 的 hosting view 點擊只看自己的內容、不看加進去的子 view，所以放在它外面那層，對齊它的上緣）
@@ -122,6 +149,7 @@ final class MainWindowController: NSWindowController {
             .sink { [weak self] _ in self?.store.syncWindowBundles() }.store(in: &bag)
         // 使用者改聊天室名字：正在跑的 Claude 也改 session 名字（ListAgents、cross-session 的 from-name 才會跟著變）
         installChatInfoKey()
+        RightPanelModel.shared.bindSelection(to: store)
         store.onUserRename = { [weak self] id, title in (self?.workspace.panes[id] as? ChatPane)?.session.syncName(title) }
         // 聊天室改名：非 Claude 聊天室的 md 紀錄檔名跟著改（Transcripts.swift）
         store.$conversations.map { Dictionary($0.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }) }
@@ -220,14 +248,30 @@ final class MainWindowController: NSWindowController {
                               SessionActivity.shared.$scanned.map { _ in () }.eraseToAnyPublisher(),
                               SessionActivity.shared.$background.map { _ in () }.eraseToAnyPublisher()])
             .debounce(for: .seconds(2), scheduler: RunLoop.main)   // 等狀態穩定 2 秒（剛閒下來可能馬上讀排隊的下一則）
-            .sink { [weak self] _ in self?.workspace.releaseUnplaced() }.store(in: &bag)
+            .sink { [weak self] _ in
+                self?.workspace.releaseUnplaced()
+                UnattendedModeController.shared.syncSleepGuard()
+            }.store(in: &bag)
         // 保底：別格事件一直來時防抖會一直延後，每 15 秒一定檢查一次（Codex 11/6）
         Timer.publish(every: 15, on: .main, in: .common).autoconnect()
-            .sink { [weak self] _ in self?.workspace.releaseUnplaced(); self?.workspace.releaseBackgroundIdle() }.store(in: &bag)
+            .sink { [weak self] _ in
+                self?.workspace.releaseUnplaced()
+                self?.workspace.releaseBackgroundIdle()
+                UnattendedModeController.shared.reloadIfChanged()
+                UnattendedModeController.shared.syncSleepGuard()
+            }.store(in: &bag)
+        // App 啟動於受理任何 socket 派工指令前，同步對帳未完成派工與孤兒派工 outbox（永不自動重送）。
+        reconcileDispatchesOnLaunch()
+        // 派工帳本或選取聊天室變動時同步頂部提示列。
+        Publishers.Merge(
+            store.$conversations.map { _ in () }.eraseToAnyPublisher(),
+            store.$selected.map { _ in () }.eraseToAnyPublisher()
+        ).receive(on: RunLoop.main).sink { [weak self] _ in self?.syncDispatchBanners() }.store(in: &bag)
         reconnectPlaced()
         // 瀏覽器格子給 AI 讀的通道（codenv-browser）；名字照側欄
         BrowserServer.shared.titleOf = { [weak self] id in self?.store.conversation(id)?.title }
         BrowserServer.shared.wake = { [weak self] name, conv, done in self?.wake(name: name, caller: conv, done: done) ?? done(["ok": false, "error": "codenv 關閉中"]) }
+        BrowserServer.shared.wakeCommander = { [weak self] conv, done in self?.wakeCommander(caller: conv, done: done) ?? done(["ok": false, "error": "codenv 關閉中"]) }
         BrowserServer.shared.team = { [weak self] conv, name, done in
             guard let self else { return done(["ok": false, "error": "codenv 關閉中"]) }
             done(self.store.teamInfo(conversation: conv, name: name) { [weak self] id in (self?.workspace.panes[id] as? ChatPane)?.session.isRunning == true })
@@ -288,9 +332,17 @@ final class MainWindowController: NSWindowController {
             guard let self else { return done(["ok": false, "error": "codenv 關閉中"]) }
             done(self.commanderStopChat(caller: conv, target: target))
         }
-        BrowserServer.shared.sendChat = { [weak self] conv, target, text, wait, timeout, interrupt, steer, worktree, done in
+        BrowserServer.shared.sendChat = { [weak self] conv, target, text, wait, timeout, interrupt, steer, worktree, dispatchID, done in
             guard let self else { return done(["ok": false, "error": "codenv 關閉中"]) }
-            self.commanderSendChat(caller: conv, target: target, text: text, wait: wait, timeout: timeout, interrupt: interrupt, steer: steer, worktree: worktree, done: done)
+            self.commanderSendChat(caller: conv, target: target, text: text, wait: wait, timeout: timeout, interrupt: interrupt, steer: steer, worktree: worktree, dispatchID: dispatchID, done: done)
+        }
+        BrowserServer.shared.dispatchList = { [weak self] conv, target, team, done in
+            guard let self else { return done(["ok": false, "error": "codenv 關閉中"]) }
+            done(self.commanderDispatchList(caller: conv, target: target, team: team))
+        }
+        BrowserServer.shared.dispatchResume = { [weak self] conv, idPrefix, forceUncertain, discard, done in
+            guard let self else { return done(["ok": false, "error": "codenv 關閉中"]) }
+            self.commanderDispatchResume(caller: conv, idPrefix: idPrefix, forceUncertain: forceUncertain, discard: discard, done: done)
         }
         BrowserServer.shared.mergeCheck = { [weak self] conv, branch, base, done in
             guard let self else { return done(["ok": false, "error": "codenv 關閉中"]) }
@@ -313,6 +365,15 @@ final class MainWindowController: NSWindowController {
         setupLidKeeper()
         sprintRunner = SprintRunner(host: self)
         BrowserServer.shared.sprintCmd = { [weak self] req, done in done(self?.sprintRunner?.command(req) ?? ["ok": false, "error": "codenv 關閉中"]) }
+        setupUnattendedMode()
+        BrowserServer.shared.unattendedCmd = { [weak self] req, done in
+            guard let self else { return done(["ok": false, "error": "codenv 關閉中"]) }
+            done(self.handleUnattendedSocketCommand(req))
+        }
+        BrowserServer.shared.inboxWake = { [weak self] files, done in
+            guard let self else { return done(["ok": false, "error": "codenv 關閉中"]) }
+            done(self.handleInboxWake(files: files))
+        }
         // 右邊欄的記憶體：哪個程序是哪個聊天室
         MemoryMonitor.shared.labeler = { [weak self] in
             guard let self else { return [:] }
@@ -330,6 +391,22 @@ final class MainWindowController: NSWindowController {
             for (id, p) in self.workspace.panes {
                 if let c = p as? ChatPane, let pid = c.session.pid { out[pid] = id }
                 else if let t = p as? TerminalPane, t.terminal.process.shellPid > 0 { out[t.terminal.process.shellPid] = id }
+            }
+            return out
+        }
+        // codenv 目前只有一個主視窗；全機明細用此主視窗的 PID 映射。
+        AgentActivityMonitor.shared.ownerLabeler = { [weak self] in
+            guard let self else { return [:] }
+            var out: [Int32: String] = [:]
+            for (id, pane) in self.workspace.panes {
+                let conversation = self.store.conversation(id)
+                let title = conversation?.title ?? L("聊天室")
+                let commander = self.store.commander(of: id)?.name
+                let owner = commander.map { "\($0)／\(title)" } ?? conversation?.title ?? L("不明")
+                if let chat = pane as? ChatPane, let pid = chat.session.pid { out[pid] = owner }
+                else if let terminal = pane as? TerminalPane, terminal.terminal.process.shellPid > 0 {
+                    out[terminal.terminal.process.shellPid] = owner
+                }
             }
             return out
         }
@@ -795,7 +872,7 @@ final class MainWindowController: NSWindowController {
         a.addButton(withTitle: L("好"))
         a.addButton(withTitle: L("取消"))
         a.window.initialFirstResponder = field
-        a.beginSheetModal(for: window) { r in if r == .alertFirstButtonReturn { done(field.stringValue) } }
+        AlertFieldFocus.beginSheet(a, for: window, field: field) { r in if r == .alertFirstButtonReturn { done(field.stringValue) } }
     }
 
     @objc func addProjectAction() { addProject() }
@@ -1106,6 +1183,8 @@ final class MainWindowController: NSWindowController {
     /// 實際刪除對話（不含確認視窗；供手動刪除確認後、整理視窗批次刪除與空草稿自動清理共用）
     func reallyDeleteConversation(_ id: UUID) {
         workspace.close(id)
+        // 永久刪除前若尚有未送達／不確定派工 outbox，改名隔離留存（.deleted-<時間>.json）並通知派工者，不靜默蒸發。
+        store.preserveDispatchOutboxBeforeDelete(conversationID: id)
         // 草稿檔：格子沒開也要刪，不然留下孤兒檔；放在關格之後，關格時寫的草稿也一起刪
         DraftPersistence(directory: store.directory, conversationID: id).remove()
         store.removeConversation(id)
@@ -1143,6 +1222,9 @@ final class MainWindowController: NSWindowController {
         } else { autoCollapsed.remove("board") }
     }
     var sidebarCollapsed: Bool { splitController?.splitViewItems.first?.isCollapsed ?? false }
+    var sidebarThicknessBounds: (min: CGFloat, max: CGFloat)? {
+        splitController?.splitViewItems.first.map { ($0.minimumThickness, $0.maximumThickness) }
+    }
 
     /// F6：大的關聯圖面板（總指揮模式才有）；左緣貼左欄右邊緣，左欄收起或在程式碼學習專區時貼視窗左邊
     lazy var graphPanel: GraphPanelController = {
@@ -1165,6 +1247,10 @@ final class MainWindowController: NSWindowController {
             PetSlot.enabled = true
         }
         NotificationCenter.default.post(name: .rightPanelToggled, object: nil)
+    }
+
+    func showBugReport() {
+        BugReport.present(store: store, window: window)
     }
     static let frameKey = "mainWindowFrame"
 
@@ -1357,5 +1443,40 @@ extension MainWindowController {
         })
         sheet = host
         vc.presentAsSheet(host)
+    }
+
+    /// 收件匣自動叫醒：驗證基準資料夾內的 .md 檔名，於同一互斥區內驗額度、先寫入占位再投遞給 codenv 總指揮，投遞失敗盡力退回占位。
+    func handleInboxWake(files: [String]) -> [String: Any] {
+        let inboxDir = InboxWakePolicy.resolveInboxDir()
+        let service = InboxWakeService(
+            inboxDir: inboxDir,
+            ledger: inboxWakeLedger,
+            deliver: { [weak self] text in
+                guard let self else {
+                    return .failure(.deliveryFailed("codenv 關閉中"))
+                }
+                let chief: Conversation
+                switch self.store.resolveCommanderChief(named: InboxWakePolicy.defaultCommanderName) {
+                case .success(let found):
+                    chief = found
+                case .failure(let err):
+                    return .failure(err)
+                }
+                guard let pane = self.workspace.pane(for: chief) as? ChatPane else {
+                    return .failure(.deliveryFailed("開不出總指揮「\(chief.title)」聊天室"))
+                }
+                let alreadyWoken = self.workspace.woken.contains(chief.id)
+                self.workspace.woken.insert(chief.id)
+                let delivered = self.commanderDeliver(pane, text, nil, false, nil, nil, "收件匣")
+                guard delivered else {
+                    if !alreadyWoken {
+                        self.workspace.woken.remove(chief.id)
+                    }
+                    return .failure(.deliveryFailed("總指揮「\(chief.title)」目前無法接收收件匣通知"))
+                }
+                return .success(chief.title)
+            }
+        )
+        return service.handle(files: files)
     }
 }

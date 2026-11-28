@@ -310,4 +310,148 @@ final class WindowDiagFieldsTests: XCTestCase {
         XCTAssertEqual(EventLog.maxMessageLength(for: "視窗半透明"), 1600)
         XCTAssertEqual(EventLog.maxMessageLength(for: "一般"), 400)
     }
+
+    // MARK: - Space 診斷事件格式化（activeSpaceDidChange／救援步驟 1 還原後追蹤）
+
+    func testFormatSpaceDiagLineWithoutSheetOrChildren() {
+        let line = WindowDiagFieldsFormatter.formatSpaceDiagLine(
+            trigger: "activeSpaceDidChange",
+            mainOnActiveSpace: true,
+            mainOccVisible: true,
+            mainWsOnscreen: true,
+            sheet: nil,
+            children: [],
+            screenCount: 4
+        )
+        XCTAssertEqual(
+            line,
+            "事件=Space診斷 | 觸發=activeSpaceDidChange | 主視窗 onActiveSpace=true occ=visible ws=true | sheet=none | children=none | screens=4"
+        )
+        XCTAssertLessThan(line.count, EventLog.maxMessageLength(for: "視窗診斷"))
+    }
+
+    func testFormatSpaceDiagLineWithSheetAndMultipleChildren() {
+        let sheet = WindowDiagSpaceSheetInfo(
+            windowNumber: 35835,
+            className: "SwiftUI.SheetPresentationWindow<AnyView>",
+            isOnActiveSpace: false,
+            occVisible: false,
+            wsOnscreen: false
+        )
+        let children = [
+            WindowDiagSpaceChildInfo(windowNumber: 35835, isOnActiveSpace: false, occVisible: false, wsOnscreen: false),
+            WindowDiagSpaceChildInfo(windowNumber: 35838, isOnActiveSpace: true, occVisible: true, wsOnscreen: true),
+        ]
+        let line = WindowDiagFieldsFormatter.formatSpaceDiagLine(
+            trigger: "救援#1步驟1還原+0.3s",
+            mainOnActiveSpace: false,
+            mainOccVisible: false,
+            mainWsOnscreen: false,
+            sheet: sheet,
+            children: children,
+            screenCount: 4
+        )
+        XCTAssertEqual(
+            line,
+            "事件=Space診斷 | 觸發=救援#1步驟1還原+0.3s | 主視窗 onActiveSpace=false occ=hidden ws=false | sheet=35835(cls=SheetPresentationWindow,onActiveSpace=false,occ=hidden,ws=false) | children=35835(onActiveSpace=false,occ=hidden,ws=false),35838(onActiveSpace=true,occ=visible,ws=true) | screens=4"
+        )
+        XCTAssertFalse(line.contains("SwiftUI."))
+        XCTAssertFalse(line.contains("<AnyView>"))
+        XCTAssertLessThan(line.count, EventLog.maxMessageLength(for: "視窗診斷"))
+    }
+
+    func testFormatSpaceDiagLineWithNilOccChildrenCapAndSuppressedCount() {
+        let sheet = WindowDiagSpaceSheetInfo(
+            windowNumber: 40001,
+            className: "AppKit.NSPanel",
+            isOnActiveSpace: true,
+            occVisible: nil,
+            wsOnscreen: true
+        )
+        let manyChildren = (1...20).map { idx in
+            WindowDiagSpaceChildInfo(
+                windowNumber: 50000 + idx,
+                isOnActiveSpace: idx % 2 == 0,
+                occVisible: idx == 1 ? nil : (idx % 2 == 0),
+                wsOnscreen: idx == 1 ? false : (idx % 2 == 0)
+            )
+        }
+        let line = WindowDiagFieldsFormatter.formatSpaceDiagLine(
+            trigger: "bad | trigger\nline",
+            mainOnActiveSpace: true,
+            mainOccVisible: nil,
+            mainWsOnscreen: true,
+            sheet: sheet,
+            children: manyChildren,
+            screenCount: 2,
+            suppressedCount: 12
+        )
+        XCTAssertTrue(line.hasPrefix("事件=Space診斷 | 觸發=bad_trigger_line | 主視窗 onActiveSpace=true occ=n/a ws=true | sheet=40001(cls=NSPanel,onActiveSpace=true,occ=n/a,ws=true) | children=50001(onActiveSpace=false,occ=n/a,ws=false),"))
+        XCTAssertTrue(line.contains("50016(onActiveSpace=true,occ=visible,ws=true),+4more"))
+        XCTAssertFalse(line.contains("50017("))
+        XCTAssertTrue(line.hasSuffix(" | screens=2 | 節流略過=×12"))
+        XCTAssertLessThan(line.count, EventLog.maxMessageLength(for: "視窗診斷"))
+
+        let suppressedLine = WindowDiagFieldsFormatter.formatSpaceDiagSuppressedLine(
+            trigger: "activeSpaceDidChange",
+            suppressedCount: 7
+        )
+        XCTAssertEqual(suppressedLine, "事件=Space診斷 | 觸發=activeSpaceDidChange | 節流略過=×7")
+    }
+
+    func testFormatSpaceDiagLineWithNilWsOnscreenAndWorstCaseLength() {
+        let sheet = WindowDiagSpaceSheetInfo(
+            windowNumber: 90001,
+            className: "Workbench.SheetPresentationWindow",
+            isOnActiveSpace: false,
+            occVisible: false,
+            wsOnscreen: nil
+        )
+        let children = [
+            WindowDiagSpaceChildInfo(windowNumber: 90002, isOnActiveSpace: false, occVisible: false, wsOnscreen: nil),
+            WindowDiagSpaceChildInfo(windowNumber: 90003, isOnActiveSpace: true, occVisible: true, wsOnscreen: true),
+        ]
+        let line = WindowDiagFieldsFormatter.formatSpaceDiagLine(
+            trigger: "activeSpaceDidChange",
+            mainOnActiveSpace: false,
+            mainOccVisible: false,
+            mainWsOnscreen: nil,
+            sheet: sheet,
+            children: children,
+            screenCount: 3
+        )
+        XCTAssertEqual(
+            line,
+            "事件=Space診斷 | 觸發=activeSpaceDidChange | 主視窗 onActiveSpace=false occ=hidden ws=n/a | sheet=90001(cls=SheetPresentationWindow,onActiveSpace=false,occ=hidden,ws=n/a) | children=90002(onActiveSpace=false,occ=hidden,ws=n/a),90003(onActiveSpace=true,occ=visible,ws=true) | screens=3"
+        )
+        XCTAssertLessThan(line.count, EventLog.maxMessageLength(for: "視窗診斷"))
+
+        // 最壞情況：trigger 40 字、sheet className 40 字、超過上限 16 筆最長字面 child、加上節流略過尾綴
+        let worstSheet = WindowDiagSpaceSheetInfo(
+            windowNumber: 99_999_999,
+            className: String(repeating: "W", count: 50),
+            isOnActiveSpace: false,
+            occVisible: true,
+            wsOnscreen: false
+        )
+        let worstChildren = (1...25).map { idx in
+            WindowDiagSpaceChildInfo(
+                windowNumber: 99_999_900 + idx,
+                isOnActiveSpace: false,
+                occVisible: true,
+                wsOnscreen: false
+            )
+        }
+        let worstLine = WindowDiagFieldsFormatter.formatSpaceDiagLine(
+            trigger: String(repeating: "T", count: 60),
+            mainOnActiveSpace: false,
+            mainOccVisible: true,
+            mainWsOnscreen: false,
+            sheet: worstSheet,
+            children: worstChildren,
+            screenCount: 10,
+            suppressedCount: 99999
+        )
+        XCTAssertLessThan(worstLine.count, EventLog.maxMessageLength(for: "視窗診斷"))
+    }
 }

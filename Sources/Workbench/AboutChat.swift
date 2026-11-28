@@ -11,8 +11,7 @@ struct AboutChatView: View {
     @ObservedObject var context = ContextMonitor.shared
 
     private func copy(_ s: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(s, forType: .string)
+        AppPasteboard.copy(s)
     }
     private func reveal(_ path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])

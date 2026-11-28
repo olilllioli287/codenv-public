@@ -9,7 +9,7 @@ final class F12PanelLayoutTests: XCTestCase {
 
     override func tearDown() {
         for suite in createdSuiteNames {
-            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            removeTestSuiteFile(suite)
         }
         createdSuiteNames = []
         super.tearDown()
@@ -497,7 +497,7 @@ final class F12PanelLayoutTests: XCTestCase {
     }
 
     func testDropTargetHitTestingCardGapEdgeBelowAndOutside() {
-        // 2 欄瀑布流：左欄一張高卡（0..400），右欄兩張矮卡（0..150、162..312），另含干擾用的內部 sub-frame
+        // 2 欄固定欄：左欄一張高卡（0..400），右欄兩張矮卡（0..150、162..312），另含干擾用的內部 sub-frame
         let frames: [String: CGRect] = [
             "pool:cc": CGRect(x: 0, y: 0, width: 300, height: 400),
             "pool:gemini": CGRect(x: 312, y: 0, width: 300, height: 150),
@@ -505,64 +505,66 @@ final class F12PanelLayoutTests: XCTestCase {
             "codex:paid": CGRect(x: 0, y: 0, width: 300, height: 100),
             "codex:free-row:1": CGRect(x: 312, y: 10, width: 200, height: 20),
         ]
-        let visible = ["pool:cc", "pool:gemini", "extra:Qwen"]
+        let visibleColumns = [["pool:cc"], ["pool:gemini", "extra:Qwen"]]
         let gridSize = CGSize(width: 620, height: 400)
+        let colGeos = UsageCardOrder.columnGeometries(columnCount: 2, cardWidth: 300, gap: 12, gridWidth: gridSize.width)
 
-        // 1) 在卡內 → 依左半／右半回 .before／.after（不會誤中內部 sub-frame）
+        // 1) 在卡內 → 依上半／下半回 .before／.after（與左右位置無關，不會誤中內部 sub-frame）
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 100, y: 50), gridSize: gridSize, cardFrames: frames, visibleOrder: visible),
+            UsageCardOrder.dropTarget(at: CGPoint(x: 100, y: 50), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames),
             .before("pool:cc")
         )
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 150, y: 50), gridSize: gridSize, cardFrames: frames, visibleOrder: visible),
+            UsageCardOrder.dropTarget(at: CGPoint(x: 50, y: 300), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames),
             .after("pool:cc")
         )
+        // Gemini 左下角（下半、左半）→ .after("pool:gemini")（完成標準 1c）
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 400, y: 20), gridSize: gridSize, cardFrames: frames, visibleOrder: visible),
-            .before("pool:gemini")
+            UsageCardOrder.dropTarget(at: CGPoint(x: 330, y: 120), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames),
+            .after("pool:gemini")
         )
+        // 對照組（完成標準 4）：改回左右半時，Gemini 左下角會誤判為 .before("pool:gemini")
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 500, y: 200), gridSize: gridSize, cardFrames: frames, visibleOrder: visible),
-            .after("extra:Qwen")
+            UsageCardOrder.dropTarget(at: CGPoint(x: 330, y: 120), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames, useLegacyLeftRightHalf: true),
+            .before("pool:gemini")
         )
 
-        // 2) 在兩欄縫隙（x = 304，離 pool:cc 只有 4pt、在 pool:cc 右側 → .after）
+        // 2) 在兩欄縫隙（x = 304 < 306 屬第 0 欄；x = 309 >= 306 屬第 1 欄）
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 304, y: 50), gridSize: gridSize, cardFrames: frames, visibleOrder: visible),
-            .after("pool:cc")
+            UsageCardOrder.dropTarget(at: CGPoint(x: 304, y: 50), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames),
+            .before("pool:cc")
         )
-        // 靠右邊縫隙（x = 309，離 pool:gemini 只有 3pt、在 pool:gemini 左側 → .before）
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 309, y: 50), gridSize: gridSize, cardFrames: frames, visibleOrder: visible),
+            UsageCardOrder.dropTarget(at: CGPoint(x: 309, y: 50), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames),
             .before("pool:gemini")
         )
-        // 右欄兩卡垂直縫隙（y = 158，離 extra:Qwen 4pt、x=450 在左半 → .before）
+        // 右欄兩卡垂直縫隙（y = 156）→ 插在下面那張 extra:Qwen 前面
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 450, y: 158), gridSize: gridSize, cardFrames: frames, visibleOrder: visible),
+            UsageCardOrder.dropTarget(at: CGPoint(x: 450, y: 156), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames),
             .before("extra:Qwen")
         )
-        // 格子右緣內空白（x = 618, y = 200）→ 最近卡 extra:Qwen 右側 .after
+        // 最右欄右緣內空白（x = 618, y = 200）→ 屬第 1 欄 extra:Qwen 上半 .before
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 618, y: 200), gridSize: gridSize, cardFrames: frames, visibleOrder: visible),
-            .after("extra:Qwen")
+            UsageCardOrder.dropTarget(at: CGPoint(x: 618, y: 200), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames),
+            .before("extra:Qwen")
         )
 
-        // 3) 在所有卡下方（y > 400 且在允許區內）→ .end
+        // 3) 右欄底部空白（y = 350 > 右欄最後一張 maxY 312，但 < 左欄 maxY 400）→ 第 1 欄最後（完成標準 1e，不用全畫面 maxBottom）
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 200, y: 412), gridSize: gridSize, cardFrames: frames, visibleOrder: visible, bottomMargin: 20),
-            .end
+            UsageCardOrder.dropTarget(at: CGPoint(x: 450, y: 350), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames),
+            .columnEnd(1)
         )
-        // 若 gridSize 本身就比所有卡高（例如 460），在 430 處也是 .end
+        // 左欄底部含 bottomMargin → 第 0 欄最後
         XCTAssertEqual(
-            UsageCardOrder.dropTarget(at: CGPoint(x: 200, y: 430), gridSize: CGSize(width: 620, height: 460), cardFrames: frames, visibleOrder: visible),
-            .end
+            UsageCardOrder.dropTarget(at: CGPoint(x: 200, y: 412), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames, bottomMargin: 20),
+            .columnEnd(0)
         )
 
         // 4) 在格子外（左、右、上、超過下界）→ nil（取消）
-        XCTAssertNil(UsageCardOrder.dropTarget(at: CGPoint(x: -5, y: 100), gridSize: gridSize, cardFrames: frames, visibleOrder: visible))
-        XCTAssertNil(UsageCardOrder.dropTarget(at: CGPoint(x: 625, y: 100), gridSize: gridSize, cardFrames: frames, visibleOrder: visible))
-        XCTAssertNil(UsageCardOrder.dropTarget(at: CGPoint(x: 100, y: -1), gridSize: gridSize, cardFrames: frames, visibleOrder: visible))
-        XCTAssertNil(UsageCardOrder.dropTarget(at: CGPoint(x: 100, y: 425), gridSize: gridSize, cardFrames: frames, visibleOrder: visible, bottomMargin: 20))
+        XCTAssertNil(UsageCardOrder.dropTarget(at: CGPoint(x: -5, y: 100), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames))
+        XCTAssertNil(UsageCardOrder.dropTarget(at: CGPoint(x: 625, y: 100), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames))
+        XCTAssertNil(UsageCardOrder.dropTarget(at: CGPoint(x: 100, y: -1), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames))
+        XCTAssertNil(UsageCardOrder.dropTarget(at: CGPoint(x: 100, y: 425), gridSize: gridSize, columnGeometries: colGeos, visibleColumns: visibleColumns, cardFrames: frames, bottomMargin: 20))
     }
 
     // MARK: - 5. 拖曳取消狀態機（Esc／被拖卡消失／格子外放開）
@@ -573,12 +575,14 @@ final class F12PanelLayoutTests: XCTestCase {
             "extra:Qwen": CGRect(x: 312, y: 0, width: 300, height: 150),
         ]
         let visible = ["pool:cc", "extra:Qwen"]
+        let visibleCols = [["pool:cc"], ["extra:Qwen"]]
         let grid = CGSize(width: 612, height: 150)
+        let colGeos = UsageCardOrder.columnGeometries(columnCount: 2, cardWidth: 300, gap: 12, gridWidth: grid.width)
 
         let drag = UsageCardDragState()
 
         // Esc 取消後，同一手勢後續 onChanged 與 onEnded 都不得再重啟或提交
-        drag.updateDrag(key: "pool:cc", startLocation: CGPoint(x: 20, y: 20), location: CGPoint(x: 350, y: 40), gridSize: grid, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
+        drag.updateDrag(key: "pool:cc", startLocation: CGPoint(x: 20, y: 20), location: CGPoint(x: 350, y: 40), gridSize: grid, columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
         XCTAssertTrue(drag.isDragging)
         XCTAssertEqual(drag.dropTarget, .before("extra:Qwen"))
 
@@ -586,27 +590,27 @@ final class F12PanelLayoutTests: XCTestCase {
         XCTAssertFalse(drag.isDragging)
         XCTAssertNil(drag.dropTarget)
 
-        drag.updateDrag(key: "pool:cc", startLocation: CGPoint(x: 20, y: 20), location: CGPoint(x: 360, y: 40), gridSize: grid, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
+        drag.updateDrag(key: "pool:cc", startLocation: CGPoint(x: 20, y: 20), location: CGPoint(x: 360, y: 40), gridSize: grid, columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
         XCTAssertFalse(drag.isDragging)
-        XCTAssertNil(drag.finishDrag(key: "pool:cc", location: CGPoint(x: 360, y: 40), gridSize: grid, cardFrames: frames, visibleKeys: visible, bottomMargin: 18))
+        XCTAssertNil(drag.finishDrag(key: "pool:cc", location: CGPoint(x: 360, y: 40), gridSize: grid, columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, visibleKeys: visible, bottomMargin: 18))
 
         // 下一次新手勢（不同起點）可正常拖曳並提交
-        drag.updateDrag(key: "pool:cc", startLocation: CGPoint(x: 30, y: 30), location: CGPoint(x: 380, y: 50), gridSize: grid, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
+        drag.updateDrag(key: "pool:cc", startLocation: CGPoint(x: 30, y: 30), location: CGPoint(x: 380, y: 50), gridSize: grid, columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
         XCTAssertEqual(drag.activeKey, "pool:cc")
-        let commit = drag.finishDrag(key: "pool:cc", location: CGPoint(x: 380, y: 50), gridSize: grid, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
+        let commit = drag.finishDrag(key: "pool:cc", location: CGPoint(x: 380, y: 50), gridSize: grid, columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
         XCTAssertEqual(commit, UsageCardDragState.Commit(sourceKey: "pool:cc", target: .before("extra:Qwen")))
 
         // 拖曳中卡片因刷新消失 → 自動取消不提交
-        drag.updateDrag(key: "extra:Qwen", startLocation: CGPoint(x: 330, y: 20), location: CGPoint(x: 100, y: 40), gridSize: grid, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
+        drag.updateDrag(key: "extra:Qwen", startLocation: CGPoint(x: 330, y: 20), location: CGPoint(x: 100, y: 40), gridSize: grid, columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
         XCTAssertEqual(drag.activeKey, "extra:Qwen")
         drag.handleVisibleKeysChanged(["pool:cc"])
         XCTAssertFalse(drag.isDragging)
-        XCTAssertNil(drag.finishDrag(key: "extra:Qwen", location: CGPoint(x: 100, y: 40), gridSize: grid, cardFrames: frames, visibleKeys: ["pool:cc"], bottomMargin: 18))
+        XCTAssertNil(drag.finishDrag(key: "extra:Qwen", location: CGPoint(x: 100, y: 40), gridSize: grid, columnGeometries: colGeos, visibleColumns: [["pool:cc"], []], cardFrames: frames, visibleKeys: ["pool:cc"], bottomMargin: 18))
 
         // 放開在格子外 → 取消
-        drag.updateDrag(key: "pool:cc", startLocation: CGPoint(x: 25, y: 25), location: CGPoint(x: -40, y: 25), gridSize: grid, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
+        drag.updateDrag(key: "pool:cc", startLocation: CGPoint(x: 25, y: 25), location: CGPoint(x: -40, y: 25), gridSize: grid, columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, visibleKeys: visible, bottomMargin: 18)
         XCTAssertNil(drag.dropTarget)
-        XCTAssertNil(drag.finishDrag(key: "pool:cc", location: CGPoint(x: -40, y: 25), gridSize: grid, cardFrames: frames, visibleKeys: visible, bottomMargin: 18))
+        XCTAssertNil(drag.finishDrag(key: "pool:cc", location: CGPoint(x: -40, y: 25), gridSize: grid, columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, visibleKeys: visible, bottomMargin: 18))
     }
 
     // MARK: - 6. 測試旗標解析、隔離、dump 時機守衛與共用移動入口
@@ -727,20 +731,291 @@ final class F12PanelLayoutTests: XCTestCase {
         monitor.setExtraPoolsForTest(remote: [ds], local: [qw])
         monitor.setExtraLoadedAtForTest(Date(timeIntervalSince1970: 1_800_000_000))
 
-        // 呼叫與手勢共用的 UsageSheet.moveCard 入口把 extra:Qwen 移到 pool:cc 位置
-        XCTAssertTrue(UsageSheet.moveCard(from: "extra:Qwen", to: "pool:cc", monitor: monitor, orderStore: orderStore))
+        // 呼叫與手勢共用的 UsageSheet.moveCard 入口把 extra:Qwen 移到 pool:cc 上方
+        XCTAssertTrue(UsageSheet.moveCard(from: "extra:Qwen", to: "pool:cc", columnCount: 4, monitor: monitor, orderStore: orderStore))
 
         let payload = monitor.buildUsagePanelDumpPayload(
             panelFrame: CGRect(x: 15.4, y: 100, width: 1481.2, height: 520),
             screenVisibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 945),
             columns: 4,
             panelScale: 1.15,
-            savedOrder: orderStore.savedOrder
+            savedOrder: orderStore.savedOrder,
+            savedColumnsByCount: orderStore.savedColumnsByCount,
+            defaults: defaults
         )
-        XCTAssertEqual(payload["order"] as? [String], ["extra:Qwen", "pool:cc", "pool:gemini", "extra:DeepSeek"])
+        XCTAssertEqual(payload["order"] as? [String], ["extra:Qwen", "pool:cc", "extra:Colab", "pool:gemini", "extra:DeepSeek"])
+        XCTAssertEqual(payload["columnCards"] as? [[String]], [["extra:Qwen", "pool:cc", "extra:Colab"], ["pool:gemini"], ["extra:DeepSeek"], []])
+        XCTAssertEqual(payload["hasSavedColumns"] as? Bool, true)
 
         // 單卡模式（onlyPool != nil）不受儲存順序影響，且不出額外卡
         let single = UsageFullPage.orderedItems(for: monitor, onlyPool: .gemini, savedOrder: orderStore.savedOrder)
         XCTAssertEqual(single.map(\.key), ["pool:gemini"])
+    }
+
+    // MARK: - 7. 固定欄規格第 2 版完成標準（1a～1j、2、3、4）
+
+    func testFixedColumnsSnapshotUnequalHeightsAndHiddenCardPreservation() {
+        // 1a: 不等高卡片（三種以上高度）、4 欄 → 拍照結果逐欄逐卡等於瀑布流實際擺法
+        let keys = ["pool:cc", "pool:gemini", "pool:codex", "extra:DeepSeek", "extra:Qwen", "extra:NVIDIA"]
+        let heights: [String: CGFloat] = [
+            "pool:cc": 260,
+            "pool:gemini": 120,
+            "pool:codex": 180,
+            "extra:DeepSeek": 90,
+            "extra:Qwen": 150,
+            "extra:NVIDIA": 200,
+        ]
+        // 模擬瀑布流（gap=12）：
+        // 0: cc (272), 1: gemini (132), 2: codex (192), 3: DeepSeek (102)
+        // Qwen -> col 3 (102 + 162 = 264)
+        // NVIDIA -> col 1 (132 + 212 = 344)
+        let expectedMasonry: [[String]] = [
+            ["pool:cc"],
+            ["pool:gemini", "extra:NVIDIA"],
+            ["pool:codex"],
+            ["extra:DeepSeek", "extra:Qwen"],
+        ]
+        XCTAssertEqual(UsageCardOrder.masonryColumns(columnCount: 4, orderedVisibleKeys: keys, cardHeights: heights, gap: 12), expectedMasonry)
+        XCTAssertEqual(
+            UsageCardOrder.snapshotFullColumns(
+                columnCount: 4, visibleKeys: keys, cardHeights: heights, gap: 12,
+                savedColumnsByCount: [:], legacySavedOrder: []
+            ),
+            expectedMasonry
+        )
+
+        // 1b: 隱藏 H 與前置隱藏 H0 時第一次拖曳 → 存檔裡 H 仍在「舊清單前一張可見卡」所在欄、緊接其後；H0 在第 1 欄最上
+        let defaults = makeIsolatedDefaults()
+        let legacy = ["extra:Hidden0", "pool:cc", "extra:Hidden1", "pool:gemini", "pool:codex", "extra:DeepSeek"]
+        UsageCardOrder.saveOrder(legacy, to: defaults)
+        let store = UsageCardOrderStore(defaults: defaults)
+        let visibleWithoutHidden = ["pool:cc", "pool:gemini", "pool:codex", "extra:DeepSeek"]
+        XCTAssertTrue(
+            store.moveCardInColumns(
+                sourceKey: "extra:DeepSeek",
+                target: .after("pool:gemini"),
+                columnCount: 4,
+                visibleKeys: visibleWithoutHidden,
+                cardHeights: heights,
+                gap: 12
+            )
+        )
+        // 驗證舊 usageCardOrder 完整保留不動
+        XCTAssertEqual(defaults.stringArray(forKey: UsageCardOrder.defaultsKey), legacy)
+        let saved4 = store.savedColumnsByCount[4]
+        XCTAssertEqual(saved4, [
+            ["extra:Hidden0", "pool:cc", "extra:Hidden1"],
+            ["pool:gemini", "extra:DeepSeek"],
+            ["pool:codex"],
+            [],
+        ])
+        // H0 與 H1 重新顯示時回到各自原位
+        let restored = store.resolveVisibleColumns(
+            columnCount: 4,
+            visibleKeys: legacy,
+            cardHeights: heights,
+            gap: 12
+        )
+        XCTAssertEqual(restored, [
+            ["extra:Hidden0", "pool:cc", "extra:Hidden1"],
+            ["pool:gemini", "extra:DeepSeek"],
+            ["pool:codex"],
+            [],
+        ])
+    }
+
+    func testFixedColumnsMovesSameColumnEmptyColumnAndNoOp() {
+        let defaults = makeIsolatedDefaults()
+        let initial4: [[String]] = [
+            ["pool:cc", "extra:A", "extra:B"],
+            ["pool:gemini"],
+            ["pool:codex"],
+            ["extra:DeepSeek"],
+        ]
+        XCTAssertTrue(UsageCardOrder.saveColumns(initial4, forColumnCount: 4, to: defaults))
+        let store = UsageCardOrderStore(defaults: defaults)
+        let allKeys = initial4.flatMap { $0 }
+
+        // 1d: 同欄由上往下拖（[cc, A, B] 拖 cc 到 B 下面 → [A, B, cc]）
+        XCTAssertTrue(store.moveCardInColumns(sourceKey: "pool:cc", target: .after("extra:B"), columnCount: 4, visibleKeys: allKeys))
+        XCTAssertEqual(store.savedColumnsByCount[4]?[0], ["extra:A", "extra:B", "pool:cc"])
+        // 同欄由下往上拖（拖 cc 到 A 上面 → [cc, A, B]）
+        XCTAssertTrue(store.moveCardInColumns(sourceKey: "pool:cc", target: .before("extra:A"), columnCount: 4, visibleKeys: allKeys))
+        XCTAssertEqual(store.savedColumnsByCount[4]?[0], ["pool:cc", "extra:A", "extra:B"])
+
+        // 1c: 把 DeepSeek 拖到 Gemini 下方 → DeepSeek 在 Gemini 欄緊接其下，其他欄完整清單不變
+        XCTAssertTrue(store.moveCardInColumns(sourceKey: "extra:DeepSeek", target: .after("pool:gemini"), columnCount: 4, visibleKeys: allKeys))
+        XCTAssertEqual(store.savedColumnsByCount[4], [
+            ["pool:cc", "extra:A", "extra:B"],
+            ["pool:gemini", "extra:DeepSeek"],
+            ["pool:codex"],
+            [],
+        ])
+
+        // 1f: 第 4 欄已被清空為 []，重讀後欄數仍是 4；再拖 codex 進空欄 → codex 在第 4 欄
+        let reloaded = UsageCardOrderStore(defaults: defaults)
+        XCTAssertEqual(reloaded.savedColumnsByCount[4]?.count, 4)
+        XCTAssertEqual(reloaded.savedColumnsByCount[4]?[3], [])
+        XCTAssertTrue(reloaded.moveCardInColumns(sourceKey: "pool:codex", target: .columnEnd(3), columnCount: 4, visibleKeys: allKeys))
+        XCTAssertEqual(reloaded.savedColumnsByCount[4]?[2], [])
+        XCTAssertEqual(reloaded.savedColumnsByCount[4]?[3], ["pool:codex"])
+
+        // 1g: 拖到自己／正上方縫隙／正下方縫隙／已在欄底又拖到同欄底 → 不存檔、不建固定欄
+        let freshDefaults = makeIsolatedDefaults()
+        let freshStore = UsageCardOrderStore(defaults: freshDefaults)
+        let cols1 = ["pool:cc", "extra:A", "extra:B"]
+        XCTAssertFalse(freshStore.moveCardInColumns(sourceKey: "extra:A", target: .before("extra:A"), columnCount: 1, visibleKeys: cols1))
+        XCTAssertFalse(freshStore.moveCardInColumns(sourceKey: "extra:A", target: .after("extra:A"), columnCount: 1, visibleKeys: cols1))
+        // 正上方縫隙（pool:cc 下半 = .after("pool:cc")）
+        XCTAssertFalse(freshStore.moveCardInColumns(sourceKey: "extra:A", target: .after("pool:cc"), columnCount: 1, visibleKeys: cols1))
+        // 正下方縫隙（.before("extra:B")）
+        XCTAssertFalse(freshStore.moveCardInColumns(sourceKey: "extra:A", target: .before("extra:B"), columnCount: 1, visibleKeys: cols1))
+        // 最後一張拖到同欄底
+        XCTAssertFalse(freshStore.moveCardInColumns(sourceKey: "extra:B", target: .columnEnd(0), columnCount: 1, visibleKeys: cols1))
+        XCTAssertNil(freshDefaults.object(forKey: UsageCardOrder.columnsDefaultsKey))
+    }
+
+    func testFixedColumnsCorruptDataGranularityDerivationAndNewCard() {
+        // 1h: 壞資料單欄數粒度 + 舊 usageCardOrder 不動
+        let defaults = makeIsolatedDefaults()
+        UsageCardOrder.saveOrder(["pool:cc", "pool:gemini"], to: defaults)
+        let valid3: [[String]] = [["pool:cc"], ["pool:gemini"], ["pool:codex"]]
+
+        let badCases: [Any] = [
+            "not-an-array",
+            [[1]],
+            [["pool:cc", "pool:cc"], [], [], []],
+            [["pool:cc"], ["pool:cc"], [], []],
+            [["pool:cc"], [], [], [], []],
+        ]
+        for bad in badCases {
+            defaults.set(["3": valid3, "4": bad] as [String: Any], forKey: UsageCardOrder.columnsDefaultsKey)
+            let decoded = UsageCardOrder.loadSavedColumns(from: defaults)
+            XCTAssertNil(decoded[4], "壞的 4 欄應視同沒存")
+            XCTAssertEqual(decoded[3], valid3, "合法的 3 欄應照常保留")
+            XCTAssertEqual(defaults.stringArray(forKey: UsageCardOrder.defaultsKey), ["pool:cc", "pool:gemini"])
+        }
+
+        // 寫前檢查跨欄重複 → 拒絕寫入，既有資料不動
+        defaults.set(["3": valid3] as [String: Any], forKey: UsageCardOrder.columnsDefaultsKey)
+        XCTAssertFalse(UsageCardOrder.saveColumns([["pool:cc"], ["pool:cc"], [], []], forColumnCount: 4, to: defaults))
+        XCTAssertNil(UsageCardOrder.loadSavedColumns(from: defaults)[4])
+        XCTAssertEqual(UsageCardOrder.loadSavedColumns(from: defaults)[3], valid3)
+
+        // 1i: 只存過 4 欄 → 3 欄把第 4 欄整欄接到當下最矮欄底部
+        let saved4: [Int: [[String]]] = [
+            4: [["a"], ["b"], ["c"], ["d", "e"]],
+        ]
+        let heights: [String: CGFloat] = ["a": 200, "b": 100, "c": 150, "d": 80, "e": 80]
+        let derived3 = UsageCardOrder.resolveVisibleColumns(
+            columnCount: 3,
+            visibleKeys: ["a", "b", "c", "d", "e"],
+            cardHeights: heights,
+            gap: 12,
+            savedColumnsByCount: saved4,
+            legacySavedOrder: []
+        )
+        XCTAssertEqual(derived3, [["a"], ["b", "d", "e"], ["c"]])
+
+        // 只存過 3 欄 → 4 欄＝逐欄由上到下攤平後瀑布流
+        let saved3: [Int: [[String]]] = [
+            3: [["a", "b"], ["c"], ["d", "e"]],
+        ]
+        let derived4 = UsageCardOrder.resolveVisibleColumns(
+            columnCount: 4,
+            visibleKeys: ["a", "b", "c", "d", "e"],
+            cardHeights: heights,
+            gap: 12,
+            savedColumnsByCount: saved3,
+            legacySavedOrder: []
+        )
+        let expected4 = UsageCardOrder.masonryColumns(
+            columnCount: 4,
+            orderedVisibleKeys: ["a", "b", "c", "d", "e"],
+            cardHeights: heights,
+            gap: 12
+        )
+        XCTAssertEqual(derived4, expected4)
+
+        // 1j: 新卡 → 可見卡總高度最矮欄最底，平手取最左
+        let savedForNew: [Int: [[String]]] = [
+            3: [["a"], ["b"], ["c"]],
+        ]
+        let tieHeights: [String: CGFloat] = ["a": 200, "b": 100, "c": 100, "new1": 90]
+        let withNew = UsageCardOrder.resolveVisibleColumns(
+            columnCount: 3,
+            visibleKeys: ["a", "b", "c", "new1"],
+            cardHeights: tieHeights,
+            gap: 12,
+            savedColumnsByCount: savedForNew,
+            legacySavedOrder: []
+        )
+        XCTAssertEqual(withNew, [["a"], ["b", "new1"], ["c"]])
+    }
+
+    func testHorizontalInsertionIndicatorAllFiveCasesAndNoOpHidden() {
+        let gap: CGFloat = 12
+        let colGeos = UsageCardOrder.columnGeometries(columnCount: 3, cardWidth: 300, gap: gap, gridWidth: 924)
+        let visibleCols = [
+            ["a", "b"],
+            ["c"],
+            [],
+        ]
+        let frames: [String: CGRect] = [
+            "a": CGRect(x: 0, y: 0, width: 300, height: 100),
+            "b": CGRect(x: 0, y: 112, width: 300, height: 140),
+            "c": CGRect(x: 312, y: 0, width: 300, height: 120),
+        ]
+
+        // 1) 卡內上半（第 1 張之前 → minY - gap/2 = -6）
+        let topInd = UsageCardOrder.insertionIndicator(
+            for: .before("a"), activeKey: "c", columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, gap: gap
+        )
+        XCTAssertNotNil(topInd)
+        XCTAssertLessThanOrEqual(topInd!.height, 4)
+        XCTAssertEqual(topInd!.width, 300, accuracy: 0.01)
+        XCTAssertEqual(topInd!.midY, -6, accuracy: 1.0)
+
+        // 2) 卡內下半（最後一張之後 → maxY + gap/2 = 258）
+        let bottomCardInd = UsageCardOrder.insertionIndicator(
+            for: .after("b"), activeKey: "c", columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, gap: gap
+        )
+        XCTAssertNotNil(bottomCardInd)
+        XCTAssertLessThanOrEqual(bottomCardInd!.height, 4)
+        XCTAssertEqual(bottomCardInd!.width, 300, accuracy: 0.01)
+        XCTAssertEqual(bottomCardInd!.midY, 258, accuracy: 1.0)
+
+        // 3) 兩卡縫隙（a 與 b 之間 → (100 + 112) / 2 = 106）
+        let gapInd = UsageCardOrder.insertionIndicator(
+            for: .before("b"), activeKey: "c", columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, gap: gap
+        )
+        XCTAssertNotNil(gapInd)
+        XCTAssertLessThanOrEqual(gapInd!.height, 4)
+        XCTAssertEqual(gapInd!.width, 300, accuracy: 0.01)
+        XCTAssertEqual(gapInd!.midY, 106, accuracy: 1.0)
+
+        // 4) 欄底空白（col 0 最後一張 b 的 maxY + gap/2 = 258）
+        let colEndInd = UsageCardOrder.insertionIndicator(
+            for: .columnEnd(0), activeKey: "c", columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, gap: gap
+        )
+        XCTAssertNotNil(colEndInd)
+        XCTAssertLessThanOrEqual(colEndInd!.height, 4)
+        XCTAssertEqual(colEndInd!.width, 300, accuracy: 0.01)
+        XCTAssertEqual(colEndInd!.midY, 258, accuracy: 1.0)
+
+        // 5) 空欄（col 2 → 欄頂 y = 0，寬 = 欄寬 300）
+        let emptyColInd = UsageCardOrder.insertionIndicator(
+            for: .columnEnd(2), activeKey: "c", columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, gap: gap
+        )
+        XCTAssertNotNil(emptyColInd)
+        XCTAssertLessThanOrEqual(emptyColInd!.height, 4)
+        XCTAssertEqual(emptyColInd!.width, 300, accuracy: 0.01)
+        XCTAssertEqual(emptyColInd!.minX, 624, accuracy: 0.01)
+        XCTAssertEqual(emptyColInd!.midY, 0, accuracy: 1.0)
+
+        // 6) 無效落點（拖到自己、正下方縫隙、已在欄底又拖到同欄底）→ 不顯示插入線（nil）
+        XCTAssertNil(UsageCardOrder.insertionIndicator(for: .before("a"), activeKey: "a", columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, gap: gap))
+        XCTAssertNil(UsageCardOrder.insertionIndicator(for: .before("b"), activeKey: "a", columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, gap: gap))
+        XCTAssertNil(UsageCardOrder.insertionIndicator(for: .columnEnd(0), activeKey: "b", columnGeometries: colGeos, visibleColumns: visibleCols, cardFrames: frames, gap: gap))
     }
 }

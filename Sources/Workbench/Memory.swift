@@ -49,7 +49,9 @@ final class MemoryMonitor: ObservableObject {
             tree.forEach { childSet.insert($0) }
             let bytes = tree.reduce(UInt64(0)) { $0 + Self.footprint($1) }
             let name = Self.name(c)
-            if name.lowercased().contains("claude") { claude += 1; claudeSum += bytes }
+            if AgentActivityLogic.isClaudeProcess(processName: name, executablePath: Self.executablePath(c)) {
+                claude += 1; claudeSum += bytes
+            }
             if let cid = ids[c] { per[cid, default: 0] += bytes }
             out.append(Row(id: "p\(c)", label: labels[c] ?? name, bytes: bytes, count: tree.count))
         }
@@ -70,6 +72,7 @@ final class MemoryMonitor: ObservableObject {
             claudeCount = n; claudeBytes = 2_800_000_000
         }
         if per != perConversation { perConversation = per }
+        AgentActivityMonitor.shared.refresh(isolated: AgentActivityMonitor.isIsolated())
     }
 
     // MARK: 查程序
@@ -97,6 +100,12 @@ final class MemoryMonitor: ObservableObject {
         var buf = [CChar](repeating: 0, count: 256)
         let n = proc_name(pid, &buf, UInt32(buf.count))
         return n > 0 ? String(cString: buf) : L("程序 \(pid)")
+    }
+
+    private static func executablePath(_ pid: pid_t) -> String? {
+        var buf = [CChar](repeating: 0, count: 4096)
+        let n = proc_pidpath(pid, &buf, UInt32(buf.count))
+        return n > 0 ? String(cString: buf) : nil
     }
 
     /// 系統記錄「由誰負責」的程序（WebKit 的網頁程序會記在開它的 App 身上）。查不到這個函式就回空的
@@ -165,16 +174,48 @@ struct MemoryBlock: View {
     }
 }
 
-/// 左下角「記憶體」點開的明細（popover）：總數＋每個程序一列
+/// 左下角活動摘要點開的明細（popover）：背景工作與記憶體程序列
 struct MemoryDetailList: View {
     @Environment(\.uiScale) private var s
     @ObservedObject var m = MemoryMonitor.shared
+    @ObservedObject var activity = AgentActivityMonitor.shared
+    var workingClaude = 0
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            Text(L("全機活動")).font(InterfaceFont.swiftUIFont(size: 12 * s, weight: .semibold))
+            Text(L("Claude 工作中 \(max(0, workingClaude))／開著 \(AgentActivityLogic.openedClaudeCount(workingClaude: workingClaude, snapshot: activity.snapshot))・背景 agy \(activity.snapshot.agyCount)・Codex exec \(activity.snapshot.codexExecCount)") + (activity.isStale ? "？" : ""))
+                .font(InterfaceFont.swiftUIFont(size: 10.5 * s)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if activity.isStale {
+                Text(L("程序資料過期；顯示上次成功掃描結果"))
+                    .font(InterfaceFont.swiftUIFont(size: 10 * s)).foregroundStyle(.tertiary)
+            }
+            ForEach(activity.snapshot.jobs) { job in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(L("\(job.kind.label)")).font(InterfaceFont.swiftUIFont(size: 11 * s)).lineLimit(1)
+                    Text(job.owner).font(InterfaceFont.swiftUIFont(size: 10.5 * s)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Text(L("\(AgentActivityLogic.durationLabel(job.elapsedSeconds))"))
+                        .font(InterfaceFont.swiftUIFont(size: 10.5 * s)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            Divider()
             HStack {
                 Text(L("記憶體")).font(InterfaceFont.swiftUIFont(size: 12 * s, weight: .semibold))
                 Spacer()
                 Text(MemoryMonitor.format(m.total)).font(InterfaceFont.swiftUIFont(size: 12 * s, weight: .semibold)).monospacedDigit()
+            }
+            HStack {
+                Text(L("codenv")).font(InterfaceFont.swiftUIFont(size: 11 * s))
+                Spacer()
+                Text(MemoryMonitor.format(m.rows.first?.bytes ?? m.total)).font(InterfaceFont.swiftUIFont(size: 11 * s)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            HStack {
+                Text(L("Claude \(m.claudeCount) 個")).font(InterfaceFont.swiftUIFont(size: 11 * s))
+                Spacer()
+                Text(MemoryMonitor.format(m.claudeBytes)).font(InterfaceFont.swiftUIFont(size: 11 * s)).monospacedDigit().foregroundStyle(.secondary)
             }
             Divider()
             ForEach(m.rows) { r in

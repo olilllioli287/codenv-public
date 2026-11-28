@@ -39,8 +39,8 @@ final class BrowserServerGateTests: XCTestCase {
         }
         XCTAssertEqual(
             BrowserServer.allowedCommandsWhenWebDisabled,
-            Set(existingAllowedCommands + handoffCommands),
-            "放行清單只應包含既有 18 個指令與 4 個 handoff 指令"
+            Set(existingAllowedCommands + handoffCommands + ["commander_new", "dispatch_ls", "dispatch_resume", "watch_notify", "watch_revoke", "watch_ls", "watch_cancel", "unattended", "inbox_wake"]),
+            "放行清單只應包含既有 18 個指令、4 個 handoff 指令、commander_new、dispatch_ls／dispatch_resume、自動監看 4 指令、unattended 與 inbox_wake"
         )
     }
 

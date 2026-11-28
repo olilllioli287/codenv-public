@@ -435,7 +435,7 @@ def g2_doing_reentry_preserves_review_base():
     resubmitted = call(collab, ["step", "s-doing-reentry", "完成"], extra_env={
         **fake_env, "CODENV_REVIEW_FAKE_RESULT": "REJECT"}, cwd=repo, timeout=25)
     status = wait_review_result(collab, "s-doing-reentry", extra_env=fake_env)
-    check("G2 重入後原差異仍送審", "已送阿公審查" in resubmitted.stdout and status.get("state") == "doing"
+    check("G2 重入後原差異仍送審", "已送 Carbon 審查" in resubmitted.stdout and status.get("state") == "doing"
           and status.get("rejectCount") == 1,
           f"stdout={resubmitted.stdout.strip()!r}; status={status}")
     return reentered, resubmitted, status
@@ -453,7 +453,7 @@ def g2_reject_preserves_review_base():
     ]}])
     rejected = call(collab, ["step", "s-review-base", "完成"], extra_env={
         "CODENV_REVIEW_FAKE_RESULT": "REJECT", "CODENV_REVIEW_FAKE_DELAY": "1.5"})
-    check("G2 首輪 diff 進入審查", rejected.returncode == 0 and "已送阿公審查" in rejected.stdout,
+    check("G2 首輪 diff 進入審查", rejected.returncode == 0 and "已送 Carbon 審查" in rejected.stdout,
           f"exit={rejected.returncode}; stdout={rejected.stdout.strip()!r}")
     subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True, capture_output=True, text=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.name=Codenv Exam", "-c", "user.email=exam@example.test",
@@ -488,7 +488,7 @@ def g2_reject_preserves_review_base():
             break
         time.sleep(0.2)
     check("G2 REJECT 後原提交 diff 仍會再送審",
-          "已送阿公審查" in resubmitted.stdout and status.get("state") == "doing" and status.get("rejectCount") == 2,
+          "已送 Carbon 審查" in resubmitted.stdout and status.get("state") == "doing" and status.get("rejectCount") == 2,
           f"stdout={resubmitted.stdout.strip()!r}; state={status.get('state')!r}")
     return rejected, resubmitted, status
 

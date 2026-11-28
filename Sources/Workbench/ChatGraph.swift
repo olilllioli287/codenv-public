@@ -91,6 +91,20 @@ extension GraphLayoutSettings {
 }
 
 extension RPData {
+    /// 目前總指揮關聯圖包含的所有對話節點 id（與 `graph(_:workspace:)` 相同過濾條件，不掃描磁碟紀錄檔）。
+    static func graphConversationNodeIDs(_ store: Store) -> Set<UUID> {
+        guard let s = store.currentSessionLayout, s.groups != nil else { return [] }
+        var ids = Set<UUID>()
+        if let chief = s.chief, store.conversation(chief) != nil {
+            ids.insert(chief)
+        }
+        for c in store.conversations(inCommander: s)
+            where Store.isChat(c) && !c.isBrowser && !c.isGadget && c.draft != true && !store.isArchived(c) {
+            ids.insert(c.id)
+        }
+        return ids
+    }
+
     static func graph(_ store: Store, workspace: Workspace) -> GraphSnapshot? {
         guard let s = store.currentSessionLayout, s.groups != nil else { return nil }
         let ctx = ContextMonitor.shared.tokens
@@ -397,8 +411,8 @@ final class GraphAssignmentTracker {
     private func resolveAssignment(for c: Conversation, state: RPState, session: SessionLayout, areaLead: Conversation?, chief: Conversation?, centerID: UUID, store: Store, goals: [CollabGoal], now: Date) -> GraphAssignment? {
         guard c.id != session.chief, !leadIsSelf(c: c, areaLead: areaLead) else { return nil }
         let seed = seeds[c.id]
-        // commanderDispatches 同時保存排隊中與已開始的工作；只有 started 才是這一輪目前正在處理的派工。
-        let dispatchRecord = c.commanderDispatches?.filter(\.started).max { $0.sequence < $1.sequence }
+        // commanderDispatches 同時保存排隊中、已開始與近期終結冪等紀錄；只有未終結且 started 才是這一輪目前正在處理的派工。
+        let dispatchRecord = c.commanderDispatches?.filter { $0.started && !$0.isTerminal }.max { $0.sequence < $1.sequence }
         let scan = scanTranscript(for: c, store: store, now: now)
         var matchedStep: CollabStep?
         var matchedGoal: CollabGoal?
@@ -540,7 +554,97 @@ final class ChatGraphView: NSView {
         var pinned = false
         var r: CGFloat
         var lw: CGFloat = 40          // 標籤寬度（畫面點數，約值；置中貼合時把標籤也算進去）
+        var targetAngle: Double = 0
+        var targetLinkLen: CGFloat = 0
+        var sectorCenter: Double = 0
+        var sectorHalfSpan: Double = .pi
+        var topAreaID: UUID? = nil
+        var depth: Int = 0
         var id: UUID { info.id }
+    }
+
+    struct SpreadLayoutResult {
+        var positions: [UUID: CGPoint]
+        var radii: [UUID: CGFloat]
+        var collisionRadii: [UUID: CGFloat]
+        var sectorCenters: [UUID: Double]
+        var sectorHalfSpans: [UUID: Double]
+        var topAreaIDs: [UUID: UUID]
+        var finalAlpha: CGFloat
+    }
+
+    struct ObstacleNode {
+        var id: UUID
+        var center: CGPoint
+        var radius: CGFloat
+    }
+
+    struct TreeEdgeSegment {
+        var fromID: UUID
+        var toID: UUID
+        var from: CGPoint
+        var to: CGPoint
+    }
+
+    struct DispatchCurve {
+        var from: CGPoint
+        var to: CGPoint
+        var control: CGPoint
+        var curved: Bool
+        var minNonEndpointClearance: CGFloat
+
+        func point(at t: CGFloat) -> CGPoint {
+            let u = 1 - t
+            return CGPoint(
+                x: u * u * from.x + 2 * u * t * control.x + t * t * to.x,
+                y: u * u * from.y + 2 * u * t * control.y + t * t * to.y
+            )
+        }
+
+        func tangent(at t: CGFloat) -> CGPoint {
+            if !curved {
+                return CGPoint(x: to.x - from.x, y: to.y - from.y)
+            }
+            let u = 1 - t
+            return CGPoint(
+                x: 2 * u * (control.x - from.x) + 2 * t * (to.x - control.x),
+                y: 2 * u * (control.y - from.y) + 2 * t * (to.y - control.y)
+            )
+        }
+
+        func distance(to p: CGPoint, tMin: CGFloat = 0, tMax: CGFloat = 1, samples: Int = 24) -> CGFloat {
+            if !curved {
+                let a = point(at: tMin), b = point(at: tMax)
+                return ChatGraphView.pointToSegmentDistance(p, a, b)
+            }
+            let steps = max(4, samples)
+            var best = CGFloat.infinity
+            var prev = point(at: tMin)
+            for k in 1...steps {
+                let t = tMin + (tMax - tMin) * (CGFloat(k) / CGFloat(steps))
+                let cur = point(at: t)
+                best = min(best, ChatGraphView.pointToSegmentDistance(p, prev, cur))
+                prev = cur
+            }
+            return best
+        }
+
+        func boundingBox(pad: CGFloat) -> CGRect {
+            let minX = min(from.x, min(control.x, to.x)) - pad
+            let maxX = max(from.x, max(control.x, to.x)) + pad
+            let minY = min(from.y, min(control.y, to.y)) - pad
+            let maxY = max(from.y, max(control.y, to.y)) + pad
+            return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        }
+    }
+
+    private struct LayoutGuide {
+        var targetAngle: Double
+        var targetLinkLen: CGFloat
+        var sectorCenter: Double
+        var sectorHalfSpan: Double
+        var topAreaID: UUID?
+        var depth: Int
     }
 
     // 外面接的
@@ -577,6 +681,9 @@ final class ChatGraphView: NSView {
     var velocityDecay: CGFloat = 0.6
     private var childCounts: [UUID: Int] = [:]
     private var subtreeCounts: [UUID: Int] = [:]
+    private var nodeLayoutGuides: [UUID: LayoutGuide] = [:]
+    private var topoOrder: [Int] = []
+    private var isHeadless = false
     private var offset = CGPoint.zero          // 世界原點在視圖中心偏移多少（畫面座標）
     private var scale: CGFloat = 1
     private var userMoved = false
@@ -699,6 +806,10 @@ final class ChatGraphView: NSView {
         nc.publisher(for: Self.overlayChanged).sink { [weak self] _ in self?.updateTimer() }.store(in: &bag)
         nc.publisher(for: NSWindow.didChangeOcclusionStateNotification).sink { [weak self] _ in self?.updateTimer() }.store(in: &bag)
     }
+    private init(headlessFrame frame: NSRect) {
+        self.isHeadless = true
+        super.init(frame: frame)
+    }
     required init?(coder: NSCoder) { fatalError() }
     deinit { timer?.invalidate() }
 
@@ -763,13 +874,15 @@ final class ChatGraphView: NSView {
             labelLayoutGeneration &+= 1
             invalidateFullDisplay(); updateTimer(); return
         }
-        let layoutChanged = graphLayout != snap.layout
-        if graphLayout != snap.layout { graphLayout = snap.layout; alpha = max(alpha, 0.25) }
+        let orderedNodes = Self.canonicalOrder(snap.nodes)
+        let nextLayout = snap.layout.sanitized()
+        let layoutChanged = graphLayout != snap.layout && graphLayout != nextLayout
+        if graphLayout != snap.layout { graphLayout = nextLayout }
         let sessionChanged = activeSessionID != snap.sessionID
-        if !layoutChanged && !sessionChanged && activeSessionID != nil && isVisuallyEqual(to: snap.nodes) {
+        if !layoutChanged && !sessionChanged && activeSessionID != nil && isVisuallyEqual(to: orderedNodes) {
             // 視覺欄位完全相同：原地同步每秒變動的 elapsed，不重跑佈局、不標記重畫。
             for i in nodes.indices {
-                if let nextAssign = snap.nodes[i].assignment, nodes[i].info.assignment != nil {
+                if let nextAssign = orderedNodes[i].assignment, nodes[i].info.assignment != nil {
                     nodes[i].info.assignment?.elapsedSeconds = nextAssign.elapsedSeconds
                     nodes[i].info.assignment?.elapsedText = nextAssign.elapsedText
                 }
@@ -801,37 +914,61 @@ final class ChatGraphView: NSView {
             savedViewport = nil
         }
         let first = nodes.isEmpty
+        let changed = snap.signature != signature
+        let shouldRelayout = first || changed || layoutChanged
         var old: [UUID: Node] = [:]
-        for n in nodes { old[n.id] = n }
         var oldAreas: [UUID: Node] = [:]
-        for n in nodes where n.info.kind == .area {
-            if let areaID = n.info.areaGroupID { oldAreas[areaID] = n }
+        if !shouldRelayout {
+            for n in nodes { old[n.id] = n }
+            for n in nodes where n.info.kind == .area {
+                if let areaID = n.info.areaGroupID { oldAreas[areaID] = n }
+            }
         }
-        let pos = spawnPositions(for: snap.nodes, existing: old)
+        let pos = spawnPositions(for: orderedNodes, existing: shouldRelayout ? [:] : old)
         var out: [Node] = []
-        for info in snap.nodes {
+        for info in orderedNodes {
             let r = Self.radius(info)
-            let lw = (info.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: info.kind == .center ? 12 : info.kind == .area ? 11 : 10, weight: info.kind == .chat ? .regular : .semibold)]).width
-            if var n = info.areaGroupID.flatMap({ oldAreas[$0] }) ?? old[info.id] {
+            let lw = Self.estimatedLabelWidth(info)
+            let guide = nodeLayoutGuides[info.id]
+            if !shouldRelayout, var n = info.areaGroupID.flatMap({ oldAreas[$0] }) ?? old[info.id] {
                 if n.info.parent != info.parent { n.vel = .zero }
                 n.info = info; n.r = r; n.lw = lw
+                if let guide {
+                    n.targetAngle = guide.targetAngle
+                    n.targetLinkLen = guide.targetLinkLen
+                    n.sectorCenter = guide.sectorCenter
+                    n.sectorHalfSpan = guide.sectorHalfSpan
+                    n.topAreaID = guide.topAreaID
+                    n.depth = guide.depth
+                }
                 out.append(n)
             } else {
                 let p = pos[info.id] ?? .zero
                 var n = Node(info: info, pos: p, r: r)
                 n.lw = lw
                 n.pinned = info.kind == .center
+                if let guide {
+                    n.targetAngle = guide.targetAngle
+                    n.targetLinkLen = guide.targetLinkLen
+                    n.sectorCenter = guide.sectorCenter
+                    n.sectorHalfSpan = guide.sectorHalfSpan
+                    n.topAreaID = guide.topAreaID
+                    n.depth = guide.depth
+                }
                 out.append(n)
             }
         }
         nodes = out
         index = Dictionary(uniqueKeysWithValues: out.enumerated().map { ($1.id, $0) })
+        topoOrder = out.indices.sorted { a, b in
+            if out[a].depth != out[b].depth { return out[a].depth < out[b].depth }
+            return a < b
+        }
         if let h = hover, index[h] == nil { hover = nil; hoverEdge = nil; hoverEdgeFrom = nil; lastHoverCardRect = nil }
         if let edgeFrom = hoverEdgeFrom, index[edgeFrom] == nil { hoverEdge = nil; hoverEdgeFrom = nil }
-        let changed = snap.signature != signature
         signature = snap.signature
         if first {
-            warmup(ticks: 12, initialAlpha: 1)
+            warmup(ticks: 240, initialAlpha: 1)
             if let savedViewport, savedViewport.userMoved {
                 userMoved = true
                 autoFitPending = false
@@ -841,12 +978,11 @@ final class ChatGraphView: NSView {
                 autoFitPending = true
             }
         } else if changed || layoutChanged {
-            let targetAlpha: CGFloat = changed ? 0.65 : 0.35
-            warmup(ticks: 8, initialAlpha: max(alpha, targetAlpha))
+            warmup(ticks: 240, initialAlpha: 1)
             autoFitPending = !userMoved
         }
         // 背景或隱藏視窗不會啟動動畫 timer；此時不能把首次 fit 留給 tick。
-        if !canAnimate, !userMoved, (fitAfterLayout || !viewportFits()) {
+        if !canAnimate, !userMoved, (fitAfterLayout || autoFitPending || !viewportFits()) {
             autoFitPending = false
             fit(animated: false)
         }
@@ -863,13 +999,344 @@ final class ChatGraphView: NSView {
         }
     }
 
+    // MARK: 決定性與純幾何計算（供單元測試直測）
+
+    static func kindRank(_ kind: GraphNodeInfo.Kind) -> Int {
+        switch kind {
+        case .center: return 0
+        case .area: return 1
+        case .chat: return 2
+        }
+    }
+
+    static func canonicalOrder(_ infos: [GraphNodeInfo]) -> [GraphNodeInfo] {
+        infos.sorted { a, b in
+            let ra = kindRank(a.kind), rb = kindRank(b.kind)
+            if ra != rb { return ra < rb }
+            return a.id.uuidString < b.id.uuidString
+        }
+    }
+
+    static func estimatedLabelWidth(_ info: GraphNodeInfo) -> CGFloat {
+        let fontSize: CGFloat = info.kind == .center ? 12 : info.kind == .area ? 11 : 10
+        let weight: NSFont.Weight = info.kind == .chat ? .regular : .semibold
+        return (info.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: weight)]).width
+    }
+
+    /// 跨行程穩定雜湊（FNV-1a 64-bit over UUID 16 bytes），避免 Swift Hasher 每次啟動隨機種子破壞決定性。
+    static func stableUUIDHash(_ id: UUID) -> UInt64 {
+        let u = id.uuid
+        let bytes: [UInt8] = [
+            u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7,
+            u.8, u.9, u.10, u.11, u.12, u.13, u.14, u.15
+        ]
+        var h: UInt64 = 14695981039346656037
+        for b in bytes {
+            h ^= UInt64(b)
+            h = h &* 1099511628211
+        }
+        return h
+    }
+
+    static func stableBreakSymmetryAngle(_ a: UUID, _ b: UUID) -> Double {
+        let lo = a.uuidString <= b.uuidString ? a : b
+        let hi = a.uuidString <= b.uuidString ? b : a
+        let mixed = stableUUIDHash(lo) ^ (stableUUIDHash(hi) &* 0x9E3779B97F4A7C15)
+        let frac = Double(mixed % 36000) / 36000.0
+        return frac * 2.0 * Double.pi
+    }
+
+    static func wrapAngle(_ a: Double) -> Double {
+        let twoPi = 2.0 * Double.pi
+        var r = a.truncatingRemainder(dividingBy: twoPi)
+        if r > Double.pi { r -= twoPi }
+        if r < -Double.pi { r += twoPi }
+        return r
+    }
+
+    static func pointToSegmentDistance(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let vx = b.x - a.x, vy = b.y - a.y
+        let lenSq = vx * vx + vy * vy
+        guard lenSq > 1e-6 else { return hypot(p.x - a.x, p.y - a.y) }
+        let t = max(0, min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / lenSq))
+        let px = a.x + t * vx, py = a.y + t * vy
+        return hypot(p.x - px, p.y - py)
+    }
+
+    static func collisionRadius(r: CGFloat, lw: CGFloat) -> CGFloat {
+        let labelHalf = min(r + 44, lw * 0.42)
+        return max(r + 14, labelHalf)
+    }
+
+    /// 決定性派工曲線避障計算：僅在直線被非端點節點遮擋（< nodeR + 18 pt）或與樹狀線重疊時自動改畫二次貝茲曲線。
+    static func resolveDispatchCurve(
+        fromID: UUID,
+        toID: UUID,
+        from a: CGPoint,
+        to b: CGPoint,
+        obstacles: [ObstacleNode],
+        treeEdges: [TreeEdgeSegment],
+        canvasBounds: CGRect? = nil
+    ) -> DispatchCurve {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let dist = hypot(dx, dy)
+        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        let filteredObstacles = obstacles.filter { $0.id != fromID && $0.id != toID }
+
+        func curveClearance(_ curve: DispatchCurve) -> CGFloat {
+            guard !filteredObstacles.isEmpty else { return .infinity }
+            var best = CGFloat.infinity
+            for o in filteredObstacles {
+                let d = curve.distance(to: o.center, tMin: 0.03, tMax: 0.97, samples: 24) - o.radius
+                if d < best { best = d }
+            }
+            return best
+        }
+
+        let straight = DispatchCurve(from: a, to: b, control: mid, curved: false, minNonEndpointClearance: .infinity)
+        let straightClearance = curveClearance(straight)
+        guard dist > 1 else {
+            return DispatchCurve(from: a, to: b, control: mid, curved: false, minNonEndpointClearance: straightClearance)
+        }
+
+        let obstacleBlocked = filteredObstacles.contains { o in
+            pointToSegmentDistance(o.center, a, b) < o.radius + 18.0
+        }
+
+        let ux = dx / dist, uy = dy / dist
+        let overlappingTreeEdges = treeEdges.filter { e in
+            let sameEndpoints = (e.fromID == fromID && e.toID == toID) || (e.fromID == toID && e.toID == fromID)
+            if sameEndpoints { return true }
+            let ex = e.to.x - e.from.x, ey = e.to.y - e.from.y
+            let eLen = hypot(ex, ey)
+            guard eLen > 1 else { return false }
+            let sharesFrom = (e.fromID == fromID || e.toID == fromID)
+            let sharesTo = (e.fromID == toID || e.toID == toID)
+            if sharesFrom || sharesTo {
+                let other = (e.fromID == fromID || e.fromID == toID) ? e.to : e.from
+                let anchor = (e.fromID == fromID || e.fromID == toID) ? e.from : e.to
+                let ox = other.x - anchor.x, oy = other.y - anchor.y
+                let oLen = hypot(ox, oy)
+                guard oLen > 1 else { return false }
+                let dirX = sharesFrom ? ux : -ux
+                let dirY = sharesFrom ? uy : -uy
+                let cosA = (ox * dirX + oy * dirY) / oLen
+                return cosA > 0.985 && oLen <= dist + 10
+            }
+            let eMid = CGPoint(x: (e.from.x + e.to.x) / 2, y: (e.from.y + e.to.y) / 2)
+            let midDist = pointToSegmentDistance(eMid, a, b)
+            let dotAlign = abs((ex * ux + ey * uy) / eLen)
+            return midDist < 8.0 && dotAlign > 0.96
+        }
+
+        if !obstacleBlocked && overlappingTreeEdges.isEmpty {
+            return DispatchCurve(from: a, to: b, control: mid, curved: false, minNonEndpointClearance: straightClearance)
+        }
+
+        let nx = -uy, ny = ux
+        let refCenter = canvasBounds.map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero
+        let outwardX = mid.x - refCenter.x
+        let outwardY = mid.y - refCenter.y
+        let maxH = max(72.0, min(dist * 1.25, 220.0))
+        let baseHeights: [CGFloat] = obstacleBlocked
+            ? [40, 56, 76, 100, 128, 160, 196]
+            : [32, 46, 64, 88]
+        var heights = baseHeights.filter { $0 <= maxH }
+        if heights.isEmpty || heights.last! < maxH - 4 { heights.append(maxH) }
+
+        struct Candidate {
+            var curve: DispatchCurve
+            var height: CGFloat
+            var side: CGFloat
+            var clearance: CGFloat
+            var treeSep: CGFloat
+            var insideBounds: Bool
+            var outwardScore: CGFloat
+        }
+
+        var candidates: [Candidate] = []
+        for h in heights {
+            for side in [CGFloat(1.0), CGFloat(-1.0)] {
+                let ctrl = CGPoint(x: mid.x + nx * side * h, y: mid.y + ny * side * h)
+                var c = DispatchCurve(from: a, to: b, control: ctrl, curved: true, minNonEndpointClearance: .infinity)
+                let clr = curveClearance(c)
+                c.minNonEndpointClearance = clr
+                let apex = c.point(at: 0.5)
+                let treeSep: CGFloat = overlappingTreeEdges.isEmpty ? .infinity : overlappingTreeEdges.reduce(CGFloat.infinity) { acc, e in
+                    min(acc, pointToSegmentDistance(apex, e.from, e.to))
+                }
+                let inside: Bool
+                if let bounds = canvasBounds {
+                    let inset = bounds.insetBy(dx: 4, dy: 4)
+                    inside = inset.contains(c.point(at: 0.25)) && inset.contains(apex) && inset.contains(c.point(at: 0.75))
+                } else {
+                    inside = true
+                }
+                let outScore = nx * side * outwardX + ny * side * outwardY
+                candidates.append(Candidate(curve: c, height: h, side: side, clearance: clr, treeSep: treeSep, insideBounds: inside, outwardScore: outScore))
+            }
+        }
+
+        let targetClearance: CGFloat = 18.0
+        let passing = candidates.filter { $0.clearance >= targetClearance && $0.treeSep >= 10.0 }
+        let chosen: Candidate
+        if !passing.isEmpty {
+            chosen = passing.sorted { lhs, rhs in
+                if lhs.insideBounds != rhs.insideBounds { return lhs.insideBounds }
+                if abs(lhs.height - rhs.height) > 0.5 { return lhs.height < rhs.height }
+                if abs(lhs.clearance - rhs.clearance) > 0.5 { return lhs.clearance > rhs.clearance }
+                if abs(lhs.outwardScore - rhs.outwardScore) > 0.5 { return lhs.outwardScore > rhs.outwardScore }
+                return lhs.side > rhs.side
+            }[0]
+        } else {
+            let bestClear = candidates.map(\.clearance).max() ?? straightClearance
+            chosen = candidates.sorted { lhs, rhs in
+                let lhsNearBest = lhs.clearance >= bestClear - 4.0
+                let rhsNearBest = rhs.clearance >= bestClear - 4.0
+                if lhsNearBest && rhsNearBest && lhs.insideBounds != rhs.insideBounds { return lhs.insideBounds }
+                if abs(lhs.clearance - rhs.clearance) > 0.5 { return lhs.clearance > rhs.clearance }
+                if abs(lhs.height - rhs.height) > 0.5 { return lhs.height < rhs.height }
+                if abs(lhs.outwardScore - rhs.outwardScore) > 0.5 { return lhs.outwardScore > rhs.outwardScore }
+                return lhs.side > rhs.side
+            }[0]
+        }
+        return chosen.curve
+    }
+
+    /// 紅框／派工短名膠囊候選點：僅限曲線 t ∈ [0.35, 0.65]、法線偏移 <= 28 pt，
+    /// 並過濾掉「中心距任一非端點節點 < 距所屬曲線距離 + 8 pt」的候選；無合法位置時回傳 nil（絕不貼近無關節點）。
+    static func chooseEdgePillOrigin(
+        curve: DispatchCurve,
+        size: CGSize,
+        placed: [CGRect],
+        obstacles: [ObstacleNode],
+        canvasBounds: CGRect? = nil
+    ) -> CGPoint? {
+        let ts: [CGFloat] = [0.50, 0.43, 0.57, 0.35, 0.65]
+        let offsets: [CGFloat] = [0, 10, 16, 22, 28]
+        let midChord = CGPoint(x: (curve.from.x + curve.to.x) / 2, y: (curve.from.y + curve.to.y) / 2)
+        let curveSideVec = CGPoint(x: curve.control.x - midChord.x, y: curve.control.y - midChord.y)
+        let refCenter = canvasBounds.map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero
+
+        for t in ts {
+            let basePt = curve.point(at: t)
+            let tan = curve.tangent(at: t)
+            let tLen = hypot(tan.x, tan.y)
+            let nx: CGFloat = tLen > 1e-4 ? -tan.y / tLen : 0
+            let ny: CGFloat = tLen > 1e-4 ? tan.x / tLen : -1
+            let prefVecX = curve.curved ? curveSideVec.x : (basePt.x - refCenter.x)
+            let prefVecY = curve.curved ? curveSideVec.y : (basePt.y - refCenter.y)
+            let firstSign: CGFloat = (nx * prefVecX + ny * prefVecY) >= 0 ? 1.0 : -1.0
+            let sides: [CGFloat] = [firstSign, -firstSign]
+
+            for off in offsets {
+                let candidateSides = off == 0 ? [CGFloat(0)] : sides
+                for s in candidateSides {
+                    let center = CGPoint(x: basePt.x + nx * s * off, y: basePt.y + ny * s * off)
+                    let origin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
+                    let pillRect = CGRect(origin: origin, size: size).insetBy(dx: -4, dy: -1.5)
+                    if let bounds = canvasBounds {
+                        let safeBounds = bounds.insetBy(dx: 2, dy: 2)
+                        if !safeBounds.contains(pillRect) { continue }
+                    }
+                    if placed.contains(where: { $0.intersects(pillRect) }) { continue }
+                    let distToCurve = curve.distance(to: center, tMin: 0.20, tMax: 0.80, samples: 20)
+                    let tooCloseToOtherNode = obstacles.contains { o in
+                        hypot(center.x - o.center.x, center.y - o.center.y) < distToCurve + 8.0
+                    }
+                    if tooCloseToOtherNode { continue }
+                    return origin
+                }
+            }
+        }
+        return nil
+    }
+
+    /// 純邏輯佈局入口（無需視窗或 Store，供單元測試直測）。
+    static func computeSpreadLayout(
+        infos: [GraphNodeInfo],
+        settings: GraphLayoutSettings = .defaults,
+        labelWidths: [UUID: CGFloat]? = nil
+    ) -> SpreadLayoutResult {
+        let view = ChatGraphView(headlessFrame: .zero)
+        let ordered = canonicalOrder(infos)
+        view.graphLayout = settings.sanitized()
+        let pos = view.spawnPositions(for: ordered, existing: [:])
+        var out: [Node] = []
+        for info in ordered {
+            let r = Self.radius(info)
+            let lw = labelWidths?[info.id] ?? Self.estimatedLabelWidth(info)
+            var n = Node(info: info, pos: pos[info.id] ?? .zero, r: r)
+            n.lw = lw
+            n.pinned = info.kind == .center
+            if let g = view.nodeLayoutGuides[info.id] {
+                n.targetAngle = g.targetAngle
+                n.targetLinkLen = g.targetLinkLen
+                n.sectorCenter = g.sectorCenter
+                n.sectorHalfSpan = g.sectorHalfSpan
+                n.topAreaID = g.topAreaID
+                n.depth = g.depth
+            }
+            out.append(n)
+        }
+        view.nodes = out
+        view.index = Dictionary(uniqueKeysWithValues: out.enumerated().map { ($1.id, $0) })
+        view.topoOrder = out.indices.sorted { a, b in
+            if out[a].depth != out[b].depth { return out[a].depth < out[b].depth }
+            return a < b
+        }
+        view.warmup(ticks: 240, initialAlpha: 1)
+        var positions: [UUID: CGPoint] = [:]
+        var radii: [UUID: CGFloat] = [:]
+        var collisionRadii: [UUID: CGFloat] = [:]
+        var sectorCenters: [UUID: Double] = [:]
+        var sectorHalfSpans: [UUID: Double] = [:]
+        var topAreaIDs: [UUID: UUID] = [:]
+        for n in view.nodes {
+            positions[n.id] = n.pos
+            radii[n.id] = n.r
+            collisionRadii[n.id] = view.collisionRadius(n)
+            sectorCenters[n.id] = n.sectorCenter
+            sectorHalfSpans[n.id] = n.sectorHalfSpan
+            if let top = n.topAreaID { topAreaIDs[n.id] = top }
+        }
+        return SpreadLayoutResult(
+            positions: positions,
+            radii: radii,
+            collisionRadii: collisionRadii,
+            sectorCenters: sectorCenters,
+            sectorHalfSpans: sectorHalfSpans,
+            topAreaIDs: topAreaIDs,
+            finalAlpha: view.alpha
+        )
+    }
+
+    /// 無視窗離線渲染 dump 入口（供單元測試驗證 draw / pillRect / labelFrame / hitEdge / minNonEndpointClearance）。
+    static func renderDumpForTest(
+        infos: [GraphNodeInfo],
+        bounds: NSRect,
+        big: Bool = false,
+        settings: GraphLayoutSettings = .defaults,
+        theme: String = "dark"
+    ) -> [String: Any] {
+        let view = ChatGraphView(headlessFrame: bounds)
+        view.big = big
+        view.themeOverride = theme
+        var h = Hasher()
+        for n in canonicalOrder(infos) { h.combine(n.id); h.combine(n.parent) }
+        let snap = GraphSnapshot(sessionID: UUID(), name: "test", nodes: infos, signature: h.finalize(), layout: settings)
+        view.apply(snap)
+        return view.dump()
+    }
+
     // MARK: 力導向
 
     /// 改寫自 obsidian-orrery（MIT License, Copyright (c) 2026 WestTee）：
     /// 區到聊天室的目標距離隨該父節點的子節點數 n 放大（base × max(1, √n / 2)）；
     /// 中心到區的目標距離也隨該區的子節點數放大，避免子節點多時總指揮節點貼近區節點，同時尊重使用者設定的層距離。
     private func spawnLinkLength(parentKind: GraphNodeInfo.Kind, childKind: GraphNodeInfo.Kind, siblingCount: Int, childID: UUID? = nil) -> CGFloat {
-        let base = CGFloat(GraphLayoutSettings.linkLength(parent: parentKind, child: childKind, settings: graphLayout))
+        let rawBase = CGFloat(GraphLayoutSettings.linkLength(parent: parentKind, child: childKind, settings: graphLayout))
+        let base = rawBase.isFinite ? max(24, min(400, rawBase)) : 85
         if childKind == .chat {
             let n = CGFloat(max(1, siblingCount))
             return base * max(1, sqrt(n) / 2)
@@ -884,17 +1351,54 @@ final class ChatGraphView: NSView {
     }
 
     /// 改寫自 obsidian-orrery（MIT License, Copyright (c) 2026 WestTee）：
-    /// 新節點出生在所屬父節點（區或總指揮）外圍、依現有子節點數排的空角度，距離取該層設定距離；
-    /// 父節點也尚無位置時，先遞迴安置父節點再放子節點，非中心節點絕不放在原點。
+    /// 依穩定鍵排序、按子樹權重分配外向扇區（非中心父節點子節點僅展開於朝外扇區 ≤ 150°，絕不回捲內側），
+    /// 單弧放不下時自動排成多層交錯同心弧；父節點尚無位置時遞迴安置並以 visiting 打破循環。
     private func spawnPositions(for infos: [GraphNodeInfo], existing: [UUID: Node]) -> [UUID: CGPoint] {
+        let sortedInfos = Self.canonicalOrder(infos)
         var infoByID: [UUID: GraphNodeInfo] = [:]
-        var childrenByParent: [UUID: [UUID]] = [:]
         var centerID: UUID?
-        for info in infos {
+        for info in sortedInfos {
             infoByID[info.id] = info
-            if info.kind == .center { centerID = info.id }
-            if let pid = info.parent {
-                childrenByParent[pid, default: []].append(info.id)
+            if info.kind == .center && centerID == nil { centerID = info.id }
+        }
+        // 清理孤兒 parent、自連與循環 parent（打斷回掛中心）
+        var effectiveParent: [UUID: UUID] = [:]
+        for info in sortedInfos {
+            if info.id == centerID { continue }
+            if let pid = info.parent, pid != info.id, infoByID[pid] != nil {
+                effectiveParent[info.id] = pid
+            } else if let centerID {
+                effectiveParent[info.id] = centerID
+            }
+        }
+        for info in sortedInfos where info.id != centerID {
+            var seen = Set<UUID>()
+            var cur: UUID? = info.id
+            while let c = cur {
+                if !seen.insert(c).inserted {
+                    if let centerID, c != centerID {
+                        effectiveParent[c] = centerID
+                    } else {
+                        effectiveParent.removeValue(forKey: c)
+                    }
+                    break
+                }
+                cur = effectiveParent[c]
+            }
+        }
+
+        var childrenByParent: [UUID: [UUID]] = [:]
+        let virtualRoot = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+        for info in sortedInfos where info.id != centerID {
+            let pid = effectiveParent[info.id] ?? centerID ?? virtualRoot
+            childrenByParent[pid, default: []].append(info.id)
+        }
+        for (pid, kids) in childrenByParent {
+            childrenByParent[pid] = kids.sorted { a, b in
+                guard let ia = infoByID[a], let ib = infoByID[b] else { return a.uuidString < b.uuidString }
+                let ra = Self.kindRank(ia.kind), rb = Self.kindRank(ib.kind)
+                if ra != rb { return ra < rb }
+                return a.uuidString < b.uuidString
             }
         }
         childCounts = childrenByParent.mapValues(\.count)
@@ -908,52 +1412,126 @@ final class ChatGraphView: NSView {
             memoSubtree[id] = total
             return total
         }
-        for info in infos {
+        for info in sortedInfos {
             var seen = Set<UUID>()
             _ = countDescendants(info.id, seen: &seen)
         }
         subtreeCounts = memoSubtree
+
         var pos: [UUID: CGPoint] = [:]
-        for info in infos {
+        var sectorCenterMap: [UUID: Double] = [:]
+        var sectorSpanMap: [UUID: Double] = [:]
+        var topAreaMap: [UUID: UUID] = [:]
+        var targetLinkLenMap: [UUID: CGFloat] = [:]
+        var targetAngleMap: [UUID: Double] = [:]
+        var depthMap: [UUID: Int] = [:]
+        var guides: [UUID: LayoutGuide] = [:]
+
+        for info in sortedInfos {
             if let oldNode = existing[info.id] {
                 pos[info.id] = oldNode.pos
-            } else if info.kind == .center {
+            } else if info.id == centerID || info.kind == .center {
                 pos[info.id] = .zero
+                sectorCenterMap[info.id] = -Double.pi / 2.0
+                sectorSpanMap[info.id] = 2.0 * Double.pi
+                targetAngleMap[info.id] = -Double.pi / 2.0
+                targetLinkLenMap[info.id] = 0
+                depthMap[info.id] = 0
+                guides[info.id] = LayoutGuide(targetAngle: -Double.pi / 2.0, targetLinkLen: 0, sectorCenter: -Double.pi / 2.0, sectorHalfSpan: .pi, topAreaID: nil, depth: 0)
             }
         }
         var placedParentGroups = Set<UUID>()
+        let maxOutwardSpan = 150.0 * Double.pi / 180.0
 
-        func normalizeAngle(_ a: Double) -> Double {
-            let twoPi = 2.0 * Double.pi
-            var r = a.truncatingRemainder(dividingBy: twoPi)
-            if r < 0 { r += twoPi }
-            return r
-        }
+        func placeLeafArcs(
+            leaves: [UUID],
+            parentPos: CGPoint,
+            parentKind: GraphNodeInfo.Kind,
+            baseAngle: Double,
+            availableSpan: Double,
+            parentSectorCenter: Double,
+            parentSectorHalfSpan: Double,
+            topArea: UUID?,
+            childDepth: Int
+        ) {
+            guard !leaves.isEmpty else { return }
+            let safeSpan = max(0.08, min(availableSpan, maxOutwardSpan))
+            let leafCRs: [CGFloat] = leaves.map { id in
+                guard let info = infoByID[id] else { return 24 }
+                return Self.collisionRadius(r: Self.radius(info), lw: Self.estimatedLabelWidth(info))
+            }
+            let avgCR = leafCRs.reduce(0, +) / CGFloat(max(1, leafCRs.count))
+            let minNodeSpacing = max(54.0, min(80.0, avgCR * 2.0 + 4.0))
+            let rawBase = CGFloat(GraphLayoutSettings.linkLength(parent: parentKind, child: .chat, settings: graphLayout))
+            let baseChatLen = rawBase.isFinite ? max(36.0, min(320.0, rawBase)) : 85.0
+            let singleDist = max(baseChatLen, spawnLinkLength(parentKind: parentKind, childKind: .chat, siblingCount: leaves.count))
 
-        func nextEmptyAngle(existingAngles: inout [Double], baseAngle: Double, slotIndex: Int, totalNew: Int) -> Double {
-            let twoPi = 2.0 * Double.pi
-            if existingAngles.isEmpty {
-                return normalizeAngle(baseAngle + Double(slotIndex) * (twoPi / Double(max(1, totalNew))))
+            func recordLeaf(_ sibID: UUID, angleFromParent: Double, radiusFromParent: CGFloat) {
+                let p = CGPoint(
+                    x: parentPos.x + CGFloat(cos(angleFromParent)) * radiusFromParent,
+                    y: parentPos.y + CGFloat(sin(angleFromParent)) * radiusFromParent
+                )
+                pos[sibID] = p
+                let originAngle = atan2(Double(p.y), Double(p.x))
+                targetLinkLenMap[sibID] = radiusFromParent
+                targetAngleMap[sibID] = originAngle
+                sectorCenterMap[sibID] = parentSectorCenter
+                sectorSpanMap[sibID] = parentSectorHalfSpan * 2.0
+                if let topArea { topAreaMap[sibID] = topArea }
+                depthMap[sibID] = childDepth
+                guides[sibID] = LayoutGuide(
+                    targetAngle: originAngle,
+                    targetLinkLen: radiusFromParent,
+                    sectorCenter: parentSectorCenter,
+                    sectorHalfSpan: parentSectorHalfSpan,
+                    topAreaID: topArea,
+                    depth: childDepth
+                )
             }
-            let sorted = existingAngles.map(normalizeAngle).sorted()
-            if sorted.count == 1 {
-                let a = normalizeAngle(sorted[0] + twoPi / 2.0)
-                existingAngles.append(a)
-                return a
+
+            if leaves.count == 1 {
+                recordLeaf(leaves[0], angleFromParent: baseAngle, radiusFromParent: singleDist)
+                return
             }
-            var bestGap = -1.0
-            var bestMid = baseAngle
-            for i in 0..<sorted.count {
-                let a1 = sorted[i]
-                let a2 = (i + 1 < sorted.count) ? sorted[i + 1] : (sorted[0] + twoPi)
-                let gap = a2 - a1
-                if gap > bestGap {
-                    bestGap = gap
-                    bestMid = normalizeAngle(a1 + gap * 0.5)
+
+            let singleArcLen = singleDist * CGFloat(safeSpan)
+            if singleArcLen / CGFloat(leaves.count) >= minNodeSpacing {
+                let desiredSpan = Double(CGFloat(leaves.count - 1) * (minNodeSpacing * 1.25) / singleDist)
+                let usedSpan = min(safeSpan * 0.88, max(min(safeSpan * 0.65, 0.75), desiredSpan))
+                for (k, sibID) in leaves.enumerated() {
+                    let frac = Double(k) / Double(max(1, leaves.count - 1)) - 0.5
+                    recordLeaf(sibID, angleFromParent: baseAngle + frac * usedSpan, radiusFromParent: singleDist)
+                }
+                return
+            }
+
+            // 單弧容納不下：改排內外多層交錯同心弧（絕不回捲內側）
+            let ringStep = max(58.0, minNodeSpacing)
+            var rings: [(radius: CGFloat, count: Int)] = []
+            var remaining = leaves.count
+            var r = baseChatLen
+            while remaining > 0 {
+                let arcLen = r * CGFloat(safeSpan)
+                let cap = max(1, Int(floor(arcLen / minNodeSpacing)))
+                let take = min(remaining, cap)
+                rings.append((radius: r, count: take))
+                remaining -= take
+                r += ringStep
+            }
+            var idx = 0
+            let ringSpan = safeSpan * 0.90
+            for (ri, ring) in rings.enumerated() {
+                for k in 0..<ring.count where idx < leaves.count {
+                    let sibID = leaves[idx]
+                    idx += 1
+                    var t = (Double(k) + 0.5) / Double(ring.count) - 0.5
+                    if ri % 2 == 1 && ring.count > 1 && ring.count % 2 == 1 {
+                        t = min(0.46, max(-0.46, t + 0.18 / Double(ring.count)))
+                    }
+                    let ang = baseAngle + t * ringSpan
+                    recordLeaf(sibID, angleFromParent: ang, radiusFromParent: ring.radius)
                 }
             }
-            existingAngles.append(bestMid)
-            return bestMid
         }
 
         func ensurePosition(_ id: UUID, visiting: inout Set<UUID>) -> CGPoint {
@@ -963,7 +1541,7 @@ final class ChatGraphView: NSView {
                 return .zero
             }
             visiting.insert(id)
-            let pid = info.parent ?? centerID
+            let pid = effectiveParent[id] ?? centerID
             let parentPos: CGPoint
             let parentKind: GraphNodeInfo.Kind
             if let pid, let pInfo = infoByID[pid] {
@@ -973,66 +1551,145 @@ final class ChatGraphView: NSView {
                 parentPos = .zero
                 parentKind = .center
             }
-            let groupKey = pid ?? UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+            let groupKey = pid ?? virtualRoot
             if !placedParentGroups.contains(groupKey) {
                 placedParentGroups.insert(groupKey)
-                let siblings = pid.flatMap { childrenByParent[$0] } ?? [id]
-                var existingAngs: [Double] = []
-                for sibID in siblings {
-                    if let sibPos = pos[sibID] {
-                        let dx = Double(sibPos.x - parentPos.x), dy = Double(sibPos.y - parentPos.y)
-                        if hypot(dx, dy) > 0.001 {
-                            existingAngs.append(normalizeAngle(atan2(dy, dx)))
-                        }
-                    }
-                }
+                let siblings = childrenByParent[groupKey] ?? [id]
                 let newSiblings = siblings.filter { pos[$0] == nil }
-                let baseAngle: Double
-                if abs(parentPos.x) > 0.1 || abs(parentPos.y) > 0.1 {
-                    baseAngle = normalizeAngle(atan2(Double(parentPos.y), Double(parentPos.x)))
-                } else {
-                    baseAngle = -Double.pi / 2.0
-                }
-                let hadExisting = !existingAngs.isEmpty
-                for (slotIdx, sibID) in newSiblings.enumerated() {
-                    guard let sibInfo = infoByID[sibID] else { continue }
-                    if hadExisting && existingAngs.count == 1 && slotIdx == 0 && newSiblings.count > 1 {
-                        let a0 = existingAngs[0]
-                        for (k, sID) in newSiblings.enumerated() {
-                            guard let sInfo = infoByID[sID] else { continue }
-                            let a = normalizeAngle(a0 + Double(k + 1) * (2.0 * Double.pi / Double(newSiblings.count + 1)))
-                            let d = max(12, spawnLinkLength(parentKind: parentKind, childKind: sInfo.kind, siblingCount: siblings.count, childID: sID))
-                            var p = CGPoint(x: parentPos.x + CGFloat(cos(a)) * d, y: parentPos.y + CGFloat(sin(a)) * d)
-                            if hypot(p.x, p.y) < 12 { p.x += 24 }
-                            pos[sID] = p
+
+                if parentKind == .center || pid == centerID || pid == nil {
+                    // 中心的第一層子節點：按子樹權重 max(1, subtreeCount + 1) 瓜分 2π，起角固定 -π/2
+                    let weights: [Double] = siblings.map { Double(max(1, (subtreeCounts[$0] ?? 0) + 1)) }
+                    let totalW = max(1.0, weights.reduce(0, +))
+                    var sectors = weights.map { 2.0 * Double.pi * ($0 / totalW) }
+                    if siblings.count > 1 && siblings.count <= 12 {
+                        let minSec = min(0.32, (2.0 * Double.pi / Double(siblings.count)) * 0.55)
+                        sectors = sectors.map { max(minSec, $0) }
+                        let sSum = sectors.reduce(0, +)
+                        sectors = sectors.map { $0 * (2.0 * Double.pi / sSum) }
+                    }
+                    var cursor = -Double.pi / 2.0 - (sectors.first ?? 0) / 2.0
+                    for (slotIdx, sibID) in siblings.enumerated() {
+                        guard let sibInfo = infoByID[sibID] else { continue }
+                        let sec = sectors[slotIdx]
+                        let angle = cursor + sec / 2.0
+                        cursor += sec
+                        let d = max(36, spawnLinkLength(parentKind: parentKind, childKind: sibInfo.kind, siblingCount: siblings.count, childID: sibID))
+                        if pos[sibID] == nil {
+                            pos[sibID] = CGPoint(x: parentPos.x + CGFloat(cos(angle)) * d, y: parentPos.y + CGFloat(sin(angle)) * d)
                         }
-                        break
+                        let halfSpan = min(sec, maxOutwardSpan) / 2.0
+                        sectorCenterMap[sibID] = angle
+                        sectorSpanMap[sibID] = sec
+                        topAreaMap[sibID] = sibID
+                        targetLinkLenMap[sibID] = d
+                        targetAngleMap[sibID] = angle
+                        depthMap[sibID] = 1
+                        guides[sibID] = LayoutGuide(
+                            targetAngle: angle,
+                            targetLinkLen: d,
+                            sectorCenter: angle,
+                            sectorHalfSpan: min(sec * 0.5, .pi),
+                            topAreaID: sibID,
+                            depth: 1
+                        )
+                        _ = halfSpan
                     }
-                    let angle: Double
-                    if !hadExisting {
-                        angle = normalizeAngle(baseAngle + Double(slotIdx) * (2.0 * Double.pi / Double(max(1, newSiblings.count))))
+                } else if !newSiblings.isEmpty {
+                    let parentAngle: Double
+                    if hypot(parentPos.x, parentPos.y) > 0.1 {
+                        parentAngle = atan2(Double(parentPos.y), Double(parentPos.x))
                     } else {
-                        angle = nextEmptyAngle(existingAngles: &existingAngs, baseAngle: baseAngle, slotIndex: slotIdx, totalNew: newSiblings.count)
+                        parentAngle = pid.flatMap { sectorCenterMap[$0] } ?? (-Double.pi / 2.0)
                     }
-                    let d = max(12, spawnLinkLength(parentKind: parentKind, childKind: sibInfo.kind, siblingCount: siblings.count, childID: sibID))
-                    var p = CGPoint(x: parentPos.x + CGFloat(cos(angle)) * d, y: parentPos.y + CGFloat(sin(angle)) * d)
-                    if hypot(p.x, p.y) < 12 { p.x += 24 }
-                    pos[sibID] = p
+                    let allocatedSector = pid.flatMap { sectorSpanMap[$0] } ?? (2.0 * Double.pi)
+                    let usableSpan = min(allocatedSector * 0.88, maxOutwardSpan)
+                    let subtreeHalfSpan = min(allocatedSector, maxOutwardSpan) / 2.0
+                    let parentDepth = pid.flatMap { depthMap[$0] } ?? 1
+                    let topArea = pid.flatMap { topAreaMap[$0] } ?? pid
+
+                    let branchSibs = newSiblings.filter { sid in
+                        infoByID[sid]?.kind == .area || (subtreeCounts[sid] ?? 0) > 0
+                    }
+                    let leafSibs = newSiblings.filter { sid in
+                        !(infoByID[sid]?.kind == .area || (subtreeCounts[sid] ?? 0) > 0)
+                    }
+
+                    if branchSibs.isEmpty {
+                        placeLeafArcs(
+                            leaves: leafSibs,
+                            parentPos: parentPos,
+                            parentKind: parentKind,
+                            baseAngle: parentAngle,
+                            availableSpan: usableSpan,
+                            parentSectorCenter: parentAngle,
+                            parentSectorHalfSpan: subtreeHalfSpan,
+                            topArea: topArea,
+                            childDepth: parentDepth + 1
+                        )
+                    } else {
+                        // 含子區：按子樹權重切分朝外扇區，確保各子區互不重疊；若有同層葉節點則分配獨立子扇區排同心弧
+                        var blockWeights: [Double] = branchSibs.map { Double(max(1, (subtreeCounts[$0] ?? 0) + 1)) }
+                        if !leafSibs.isEmpty { blockWeights.append(Double(max(1, leafSibs.count))) }
+                        let totalW = max(1.0, blockWeights.reduce(0, +))
+                        var cursor = parentAngle - usableSpan / 2.0
+                        for (bi, sibID) in branchSibs.enumerated() {
+                            guard let sibInfo = infoByID[sibID] else { continue }
+                            let subSec = usableSpan * (blockWeights[bi] / totalW)
+                            let ang = (branchSibs.count == 1 && leafSibs.isEmpty) ? parentAngle : (cursor + subSec / 2.0)
+                            cursor += subSec
+                            let d = max(36, spawnLinkLength(parentKind: parentKind, childKind: sibInfo.kind, siblingCount: siblings.count, childID: sibID))
+                            let p = CGPoint(x: parentPos.x + CGFloat(cos(ang)) * d, y: parentPos.y + CGFloat(sin(ang)) * d)
+                            pos[sibID] = p
+                            let originAng = atan2(Double(p.y), Double(p.x))
+                            sectorCenterMap[sibID] = originAng
+                            sectorSpanMap[sibID] = subSec
+                            if let topArea { topAreaMap[sibID] = topArea }
+                            targetLinkLenMap[sibID] = d
+                            targetAngleMap[sibID] = originAng
+                            depthMap[sibID] = parentDepth + 1
+                            guides[sibID] = LayoutGuide(
+                                targetAngle: originAng,
+                                targetLinkLen: d,
+                                sectorCenter: parentAngle,
+                                sectorHalfSpan: subtreeHalfSpan,
+                                topAreaID: topArea,
+                                depth: parentDepth + 1
+                            )
+                        }
+                        if !leafSibs.isEmpty {
+                            let leafSec = usableSpan * ((blockWeights.last ?? 1.0) / totalW)
+                            let leafBase = cursor + leafSec / 2.0
+                            placeLeafArcs(
+                                leaves: leafSibs,
+                                parentPos: parentPos,
+                                parentKind: parentKind,
+                                baseAngle: leafBase,
+                                availableSpan: leafSec,
+                                parentSectorCenter: leafBase,
+                                parentSectorHalfSpan: min(leafSec, maxOutwardSpan) / 2.0,
+                                topArea: topArea,
+                                childDepth: parentDepth + 1
+                            )
+                        }
+                    }
                 }
             }
             visiting.remove(id)
             return pos[id] ?? CGPoint(x: parentPos.x + 50, y: parentPos.y)
         }
 
-        for info in infos where pos[info.id] == nil {
+        for info in sortedInfos where pos[info.id] == nil {
             var visiting = Set<UUID>()
             _ = ensurePosition(info.id, visiting: &visiting)
         }
+        nodeLayoutGuides = guides
         return pos
     }
 
     private func restLength(_ n: Node, parent p: Node) -> CGFloat {
-        spawnLinkLength(parentKind: p.info.kind, childKind: n.info.kind, siblingCount: childCounts[p.id] ?? 1, childID: n.id)
+        if n.targetLinkLen > 0 { return n.targetLinkLen }
+        return spawnLinkLength(parentKind: p.info.kind, childKind: n.info.kind, siblingCount: childCounts[p.id] ?? 1, childID: n.id)
     }
 
     /// 改寫自 d3-force/src/simulation.js（ISC License, Copyright 2010-2026 Mike Bostock）：
@@ -1043,23 +1700,35 @@ final class ChatGraphView: NSView {
     }
 
     /// 改寫自 force-graph（MIT License, Copyright (c) 2018 Vasco Asturiano）：
-    /// 小量同步暖啟後，讓 RunLoop 的動畫 tick 接手收斂，避免主執行緒同步跑完整輪佈局。
-    private func warmup(ticks: Int = 12, initialAlpha: CGFloat = 1) {
+    /// 同步迭代至收斂（alpha <= 0.02，上限 240 tick）後歸零 alpha 與速度，使前景、背景與重開產生完全決定性座標。
+    private func warmup(ticks: Int = 240, initialAlpha: CGFloat = 1) {
         guard !nodes.isEmpty else { alpha = 0; return }
-        alpha = max(alpha, initialAlpha)
+        alpha = initialAlpha
         alphaTarget = 0
-        for _ in 0..<min(16, max(0, ticks)) {
+        let limit = min(240, max(0, ticks))
+        for _ in 0..<limit {
             advanceAlpha()
             step()
-            if alpha <= alphaMin { break }
+            if alpha <= 0.02 { break }
         }
+        alpha = 0
+        for i in nodes.indices { nodes[i].vel = .zero }
+        settleOverlaps()
     }
 
     /// 改寫自 d3-force/src/collide.js（ISC License, Copyright 2010-2026 Mike Bostock）：
     /// 含標籤寬度估算的碰撞半徑，每 tick 迭代 2 次幾何重疊分攤。
     private func collisionRadius(_ n: Node) -> CGFloat {
-        let labelHalf = min(n.r + 22, n.lw * 0.28)
-        return max(n.r + 6, labelHalf)
+        Self.collisionRadius(r: n.r, lw: n.lw)
+    }
+
+    private func requiredPairDistance(_ i: Int, _ j: Int, radii: [CGFloat]) -> CGFloat {
+        let base = max(radii[i] + radii[j], nodes[i].r + nodes[j].r + 22)
+        if nodes[i].info.kind == .area && nodes[j].info.kind == .area {
+            let areaFloor = min(84.0, CGFloat(min(graphLayout.commanderToArea, graphLayout.areaToSubarea)) * 0.85)
+            return max(base, areaFloor)
+        }
+        return base
     }
 
     private func collide(iterations: Int = 2) {
@@ -1073,10 +1742,10 @@ final class ChatGraphView: NSView {
                     var dy = nodes[j].pos.y - nodes[i].pos.y
                     var l2 = dx * dx + dy * dy
                     let ri = radii[i], rj = radii[j]
-                    let r = ri + rj
+                    let r = requiredPairDistance(i, j, radii: radii)
                     guard l2 < r * r else { continue }
                     if l2 < 0.0001 {
-                        let a = CGFloat(i * 7 + j * 13) * 0.61803398875 * 2 * .pi
+                        let a = CGFloat(Self.stableBreakSymmetryAngle(nodes[i].id, nodes[j].id))
                         dx = cos(a) * 0.5
                         dy = sin(a) * 0.5
                         l2 = dx * dx + dy * dy
@@ -1105,8 +1774,92 @@ final class ChatGraphView: NSView {
         }
     }
 
+    /// 強制外向徑向下限（子節點距中心 >= 父節點距中心 + 24 pt）與扇區角度隔離（不越界至相鄰頂層區）。
+    private func enforceLayoutConstraints() {
+        let order = topoOrder.count == nodes.count ? topoOrder : Array(nodes.indices)
+        for i in order {
+            guard !nodes[i].pinned, nodes[i].info.kind != .center else { continue }
+            var curR = hypot(nodes[i].pos.x, nodes[i].pos.y)
+            var curAng = curR > 0.001 ? atan2(Double(nodes[i].pos.y), Double(nodes[i].pos.x)) : nodes[i].targetAngle
+            if let p = nodes[i].info.parent, let pi = index[p] {
+                let parentR = hypot(nodes[pi].pos.x, nodes[pi].pos.y)
+                let minR = nodes[pi].info.kind == .center
+                    ? max(24.0, nodes[pi].r + nodes[i].r + 24.0)
+                    : (parentR + 24.0)
+                if curR < minR { curR = minR }
+            }
+            let halfSpan = nodes[i].sectorHalfSpan
+            if halfSpan < Double.pi - 0.001 {
+                let margin = min(0.03, halfSpan * 0.08)
+                let limit = max(0.0, halfSpan - margin)
+                let diff = Self.wrapAngle(curAng - nodes[i].sectorCenter)
+                if abs(diff) > limit {
+                    curAng = nodes[i].sectorCenter + (diff >= 0 ? limit : -limit)
+                }
+            }
+            nodes[i].pos = CGPoint(x: CGFloat(cos(curAng)) * curR, y: CGFloat(sin(curAng)) * curR)
+        }
+    }
+
+    /// 收斂後最終分離：確保不違反最小節點間距、徑向下限與扇區邊界。
+    private func settleOverlaps(maxPasses: Int = 36) {
+        let n = nodes.count
+        guard n > 1 else { return }
+        enforceLayoutConstraints()
+        let radii = nodes.map { collisionRadius($0) }
+        for _ in 0..<maxPasses {
+            var anyOverlap = false
+            for i in 0..<n {
+                for j in (i + 1)..<n {
+                    if nodes[i].pinned && nodes[j].pinned { continue }
+                    let req = requiredPairDistance(i, j, radii: radii)
+                    var dx = nodes[j].pos.x - nodes[i].pos.x
+                    var dy = nodes[j].pos.y - nodes[i].pos.y
+                    var dist = hypot(dx, dy)
+                    guard dist < req - 0.05 else { continue }
+                    anyOverlap = true
+                    if dist < 0.001 {
+                        let a = Self.stableBreakSymmetryAngle(nodes[i].id, nodes[j].id)
+                        dx = CGFloat(cos(a)); dy = CGFloat(sin(a)); dist = 1
+                    }
+                    let ux = dx / dist, uy = dy / dist
+                    let push = (req - dist) + 0.5
+                    if nodes[i].pinned {
+                        nodes[j].pos.x += ux * push; nodes[j].pos.y += uy * push
+                    } else if nodes[j].pinned {
+                        nodes[i].pos.x -= ux * push; nodes[i].pos.y -= uy * push
+                    } else {
+                        let ri = radii[i], rj = radii[j]
+                        let w = (rj * rj) / (ri * ri + rj * rj)
+                        nodes[i].pos.x -= ux * push * w
+                        nodes[i].pos.y -= uy * push * w
+                        nodes[j].pos.x += ux * push * (1 - w)
+                        nodes[j].pos.y += uy * push * (1 - w)
+                    }
+                    enforceLayoutConstraints()
+                    let newDist = hypot(nodes[j].pos.x - nodes[i].pos.x, nodes[j].pos.y - nodes[i].pos.y)
+                    if newDist < req - 0.05 {
+                        let riPos = hypot(nodes[i].pos.x, nodes[i].pos.y)
+                        let rjPos = hypot(nodes[j].pos.x, nodes[j].pos.y)
+                        let mover: Int
+                        if nodes[i].pinned { mover = j }
+                        else if nodes[j].pinned { mover = i }
+                        else if nodes[j].depth != nodes[i].depth { mover = nodes[j].depth > nodes[i].depth ? j : i }
+                        else { mover = rjPos >= riPos ? j : i }
+                        let curR = hypot(nodes[mover].pos.x, nodes[mover].pos.y)
+                        let ang = curR > 0.001 ? atan2(Double(nodes[mover].pos.y), Double(nodes[mover].pos.x)) : nodes[mover].targetAngle
+                        let nextR = curR + max(2.0, (req - newDist) + 1.0)
+                        nodes[mover].pos = CGPoint(x: CGFloat(cos(ang)) * nextR, y: CGFloat(sin(ang)) * nextR)
+                        enforceLayoutConstraints()
+                    }
+                }
+            }
+            if !anyOverlap { break }
+        }
+    }
+
     /// 改寫自 d3-force/src/manyBody.js 與 simulation.js（ISC License, Copyright 2010-2026 Mike Bostock）：
-    /// 拿掉 1/d² 在極近距離的爆量（加下限距離）、以平滑衰減取代 400pt 硬截斷，並執行 2 次幾何碰撞迭代。
+    /// 拿掉 1/d² 在極近距離的爆量（加下限距離）、以平滑衰減取代 400pt 硬截斷，並執行 2 次幾何碰撞迭代與外向扇區回正。
     private func step() {
         let n = nodes.count
         guard n > 0 else { return }
@@ -1115,7 +1868,10 @@ final class ChatGraphView: NSView {
             for j in (i + 1)..<n where j < n {
                 var dx = nodes[j].pos.x - nodes[i].pos.x, dy = nodes[j].pos.y - nodes[i].pos.y
                 var d2 = dx * dx + dy * dy
-                if d2 < 0.01 { dx = CGFloat(i - j) * 0.3 + 0.1; dy = 0.1; d2 = dx * dx + dy * dy }
+                if d2 < 0.01 {
+                    let a = CGFloat(Self.stableBreakSymmetryAngle(nodes[i].id, nodes[j].id))
+                    dx = cos(a) * 0.5; dy = sin(a) * 0.5; d2 = dx * dx + dy * dy
+                }
                 let d = sqrt(d2)
                 let minSep = max(24, nodes[i].r + nodes[j].r + 8)
                 let effD2 = max(d2, minSep * minSep)
@@ -1132,12 +1888,23 @@ final class ChatGraphView: NSView {
             let d = max(0.01, sqrt(dx * dx + dy * dy))
             let f = (d - restLength(nodes[i], parent: nodes[pi])) * 0.09
             let ux = dx / d, uy = dy / d
+            let parentShare: CGFloat = 1 / max(1, sqrt(CGFloat(childCounts[p] ?? 1)))
             fx[i] += ux * f; fy[i] += uy * f
-            fx[pi] -= ux * f; fy[pi] -= uy * f
+            fx[pi] -= ux * f * parentShare; fy[pi] -= uy * f * parentShare
         }
         let decay = max(0.05, min(0.95, velocityDecay))
         for i in 0..<n {
             fx[i] -= nodes[i].pos.x * 0.004; fy[i] -= nodes[i].pos.y * 0.004
+            if !nodes[i].pinned && nodes[i].info.kind != .center {
+                let r = hypot(nodes[i].pos.x, nodes[i].pos.y)
+                if r > 1 {
+                    let theta = atan2(Double(nodes[i].pos.y), Double(nodes[i].pos.x))
+                    let dTheta = Self.wrapAngle(nodes[i].targetAngle - theta)
+                    let angForce = CGFloat(dTheta) * min(r, 260) * 0.035
+                    fx[i] += CGFloat(-sin(theta)) * angForce
+                    fy[i] += CGFloat(cos(theta)) * angForce
+                }
+            }
             if nodes[i].pinned { nodes[i].vel = .zero; continue }
             var vx = (nodes[i].vel.x + fx[i] * alpha) * decay, vy = (nodes[i].vel.y + fy[i] * alpha) * decay
             let sp = sqrt(vx * vx + vy * vy)
@@ -1146,6 +1913,7 @@ final class ChatGraphView: NSView {
             nodes[i].pos.x += vx; nodes[i].pos.y += vy
         }
         collide(iterations: 2)
+        enforceLayoutConstraints()
     }
 
     // MARK: 計時器（只在需要時跑）
@@ -1220,14 +1988,9 @@ final class ChatGraphView: NSView {
                assign.stage == .working,
                let assignerID = assign.assignerID, assignerID != n.id,
                let pi = index[assignerID] {
-                let a = toScreen(nodes[pi].pos), b = toScreen(n.pos)
+                let curve = activeDispatchCurve(for: n, fromIndex: pi)
                 let pad = max(12.0, 10.0 * scale + 4.0)
-                let edgeRect = CGRect(
-                    x: min(a.x, b.x) - pad,
-                    y: min(a.y, b.y) - pad,
-                    width: abs(b.x - a.x) + pad * 2,
-                    height: abs(b.y - a.y) + pad * 2
-                ).integral.intersection(bounds)
+                let edgeRect = curve.boundingBox(pad: pad).integral.intersection(bounds)
                 if !edgeRect.isNull && !edgeRect.isEmpty { rects.append(edgeRect) }
                 if let pill = cachedEdgeLabels.first(where: { $0.id == n.id }) {
                     let pillRect = pill.pillRect.insetBy(dx: -3, dy: -3).integral.intersection(bounds)
@@ -1411,27 +2174,67 @@ final class ChatGraphView: NSView {
         return nil
     }
 
-    /// 滑鼠是否停在樹狀連線或派工箭頭上（回傳起點、終點 ID）。
+    private func visualCircleRadius(_ n: Node) -> CGFloat {
+        max(n.r * scale * nodeScale, n.info.kind == .chat ? 3 : 5) + (n.info.isAreaLead ? 5 : 0)
+    }
+
+    private func screenObstaclesAndTreeEdges() -> (obstacles: [ObstacleNode], treeEdges: [TreeEdgeSegment]) {
+        let obstacles: [ObstacleNode] = nodes.map { o in
+            ObstacleNode(id: o.id, center: toScreen(o.pos), radius: visualCircleRadius(o))
+        }
+        let treeEdges: [TreeEdgeSegment] = nodes.compactMap { n in
+            guard let p = n.info.parent, let pi = index[p] else { return nil }
+            return TreeEdgeSegment(fromID: p, toID: n.id, from: toScreen(nodes[pi].pos), to: toScreen(n.pos))
+        }
+        return (obstacles, treeEdges)
+    }
+
+    private func activeDispatchCurve(
+        for n: Node,
+        fromIndex pi: Int,
+        obstacles: [ObstacleNode]? = nil,
+        treeEdges: [TreeEdgeSegment]? = nil
+    ) -> DispatchCurve {
+        let context = (obstacles == nil || treeEdges == nil) ? screenObstaclesAndTreeEdges() : nil
+        let obs = obstacles ?? context!.obstacles
+        let trees = treeEdges ?? context!.treeEdges
+        let a = toScreen(nodes[pi].pos), b = toScreen(n.pos)
+        let canvas = (bounds.width > 10 && bounds.height > 10) ? bounds : nil
+        return Self.resolveDispatchCurve(fromID: nodes[pi].id, toID: n.id, from: a, to: b, obstacles: obs, treeEdges: trees, canvasBounds: canvas)
+    }
+
+    /// 滑鼠是否停在樹狀連線或派工箭頭上（回傳起點、終點 ID；派工曲線沿二次貝茲採樣命中）。
     private func hitEdge(_ p: CGPoint) -> (from: UUID, to: UUID)? {
         var best: (from: UUID, to: UUID)?
         var bestDist = CGFloat(6.5)
+        let context = screenObstaclesAndTreeEdges()
         for n in nodes {
-            var sources: [UUID] = []
+            var sources: [(id: UUID, isDispatch: Bool)] = []
             if let assignment = n.info.assignment, assignment.activeDispatch,
-               let assigner = assignment.assignerID { sources.append(assigner) }
-            if let parent = n.info.parent, !sources.contains(parent) { sources.append(parent) }
-            for sourceID in sources where sourceID != n.id {
-                guard let pi = index[sourceID] else { continue }
+               let assigner = assignment.assignerID {
+                sources.append((assigner, true))
+            }
+            if let parent = n.info.parent, !sources.contains(where: { $0.id == parent }) {
+                sources.append((parent, false))
+            }
+            for src in sources where src.id != n.id {
+                guard let pi = index[src.id] else { continue }
                 let a = toScreen(nodes[pi].pos), b = toScreen(n.pos)
                 let vx = b.x - a.x, vy = b.y - a.y
                 let lenSq = vx * vx + vy * vy
                 guard lenSq > 16 else { continue }
-                let t = max(0.12, min(0.88, ((p.x - a.x) * vx + (p.y - a.y) * vy) / lenSq))
-                let projX = a.x + t * vx, projY = a.y + t * vy
-                let d = hypot(p.x - projX, p.y - projY)
+                let d: CGFloat
+                if src.isDispatch {
+                    let curve = activeDispatchCurve(for: n, fromIndex: pi, obstacles: context.obstacles, treeEdges: context.treeEdges)
+                    d = curve.distance(to: p, tMin: 0.12, tMax: 0.88, samples: 20)
+                } else {
+                    let t = max(0.12, min(0.88, ((p.x - a.x) * vx + (p.y - a.y) * vy) / lenSq))
+                    let projX = a.x + t * vx, projY = a.y + t * vy
+                    d = hypot(p.x - projX, p.y - projY)
+                }
                 if d <= bestDist {
                     bestDist = d
-                    best = (sourceID, n.id)
+                    best = (src.id, n.id)
                 }
             }
         }
@@ -1527,6 +2330,11 @@ final class ChatGraphView: NSView {
         }
     }
 
+    /// 目前這張關聯圖上實際畫紫框的節點 id（現用聊天室或點選目標不在圖裡時為 nil）。
+    var selectedNodeID: UUID? {
+        isHeadless ? nil : GraphSelection.nodeID(forActive: RightPanelModel.shared.selectedChat, inNodes: nodes.map(\.info))
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         if Self.isTestInstance && !isDumping { drawCountForTest += 1 }
@@ -1555,7 +2363,7 @@ final class ChatGraphView: NSView {
             return
         }
         let phase = CACurrentMediaTime()
-        let sel = RightPanelModel.shared.selectedChat
+        let sel = selectedNodeID
         // 滑過去的節點：它自己、相連的亮，其他淡一點
         var near = Set<UUID>()
         if let h = hover, let hi = index[h] {
@@ -1590,15 +2398,19 @@ final class ChatGraphView: NSView {
             g.move(to: a); g.addLine(to: b); g.strokePath()
         }
         // 派工箭頭直接連 assignerID 與聊天室；不參與 parent、座標或佈局簽章。
+        // 遇非端點節點遮擋（< r + 18 pt）或與樹狀線重疊時自動改畫二次貝茲避障曲線，起點外緣加畫半徑 3 pt 出發點，終點沿切線指向目標。
+        let curveContext = screenObstaclesAndTreeEdges()
+        var drawnDispatchCurves: [UUID: DispatchCurve] = [:]
         for n in nodes {
             guard let assign = n.info.assignment,
                   assign.activeDispatch,
                   let assignerID = assign.assignerID, assignerID != n.id,
                   let pi = index[assignerID] else { continue }
-            let a = toScreen(nodes[pi].pos), b = toScreen(n.pos)
+            let curve = activeDispatchCurve(for: n, fromIndex: pi, obstacles: curveContext.obstacles, treeEdges: curveContext.treeEdges)
+            drawnDispatchCurves[n.id] = curve
+            let a = curve.from, b = curve.to
             let pad = max(12.0, 10.0 * scale + 4.0)
-            let edgeBounds = CGRect(x: min(a.x, b.x) - pad, y: min(a.y, b.y) - pad,
-                                    width: abs(b.x - a.x) + pad * 2, height: abs(b.y - a.y) + pad * 2)
+            let edgeBounds = curve.boundingBox(pad: pad)
             guard edgeBounds.intersects(dirtyRect) else { continue }
             let lit = !dim || (near.contains(n.id) && near.contains(assignerID) && (hover == n.id || hover == assignerID))
             let col = Self.stageColor(assign.stage, phase: phase, nodeID: n.id, isDark: isDark, lit: lit)
@@ -1606,28 +2418,67 @@ final class ChatGraphView: NSView {
             let lineW: CGFloat = assign.stage == .working
                 ? max(1.6, (1.8 + 0.6 * CGFloat(k)) * scale)
                 : max(1.6, 2.0 * scale)
+            let fromNode = nodes[pi]
+            let startR = max(fromNode.r * scale * ns, fromNode.info.kind == .chat ? 3 : 5) + (fromNode.info.isAreaLead ? 5 : 2)
+            let targetR = max(n.r * scale * ns, n.info.kind == .chat ? 3 : 5) + (n.info.isAreaLead ? 5 : 2)
+            let dist = hypot(b.x - a.x, b.y - a.y)
+
+            // 沿曲線決定終點箭頭尖端 tEnd（停在目標圓外緣 targetR + 1.5），並以 de Casteljau 截斷曲線避免穿透尖端
+            var tEnd: CGFloat = 1.0
+            if dist > targetR + 12 {
+                var lo: CGFloat = 0.0, hi: CGFloat = 1.0
+                for _ in 0..<12 {
+                    let midT = (lo + hi) * 0.5
+                    let pt = curve.point(at: midT)
+                    if hypot(pt.x - b.x, pt.y - b.y) > targetR + 1.5 { lo = midT } else { hi = midT }
+                }
+                tEnd = lo
+            }
+            let tip = curve.point(at: tEnd)
             g.setLineWidth(lineW)
             g.setStrokeColor(col.cgColor)
-            g.move(to: a); g.addLine(to: b); g.strokePath()
+            g.beginPath()
+            g.move(to: a)
+            if curve.curved {
+                let subCtrl = CGPoint(x: a.x + (curve.control.x - a.x) * tEnd, y: a.y + (curve.control.y - a.y) * tEnd)
+                g.addQuadCurve(to: tip, control: subCtrl)
+            } else {
+                g.addLine(to: tip)
+            }
+            g.strokePath()
 
-            let dx = b.x - a.x, dy = b.y - a.y
-            let dist = hypot(dx, dy)
-            let targetR = max(n.r * scale * ns, n.info.kind == .chat ? 3 : 5) + (n.info.isAreaLead ? 5 : 2)
-            if dist > targetR + 12 {
-                let ux = dx / dist, uy = dy / dist
-                let tip = CGPoint(x: b.x - ux * (targetR + 1.5), y: b.y - uy * (targetR + 1.5))
-                let arrowLen = max(6.5, min(10.0, 8.0 * scale))
-                let arrowHalfW = arrowLen * 0.56
-                let basePt = CGPoint(x: tip.x - ux * arrowLen, y: tip.y - uy * arrowLen)
-                let leftPt = CGPoint(x: basePt.x - uy * arrowHalfW, y: basePt.y + ux * arrowHalfW)
-                let rightPt = CGPoint(x: basePt.x + uy * arrowHalfW, y: basePt.y - ux * arrowHalfW)
+            // 起點外緣半徑 3 pt 同階段色出發點
+            if dist > startR + targetR + 10 {
+                var loS: CGFloat = 0.0, hiS: CGFloat = 0.5
+                for _ in 0..<10 {
+                    let midT = (loS + hiS) * 0.5
+                    let pt = curve.point(at: midT)
+                    if hypot(pt.x - a.x, pt.y - a.y) < startR + 3.0 { loS = midT } else { hiS = midT }
+                }
+                let startDot = curve.point(at: hiS)
+                let dotR: CGFloat = 3.0
                 g.setFillColor(col.cgColor)
-                g.beginPath()
-                g.move(to: tip)
-                g.addLine(to: leftPt)
-                g.addLine(to: rightPt)
-                g.closePath()
-                g.fillPath()
+                g.fillEllipse(in: CGRect(x: startDot.x - dotR, y: startDot.y - dotR, width: dotR * 2, height: dotR * 2))
+            }
+
+            if dist > targetR + 12 {
+                let tan = curve.tangent(at: tEnd)
+                let tLen = hypot(tan.x, tan.y)
+                if tLen > 0.001 {
+                    let ux = tan.x / tLen, uy = tan.y / tLen
+                    let arrowLen = max(6.5, min(10.0, 8.0 * scale))
+                    let arrowHalfW = arrowLen * 0.56
+                    let basePt = CGPoint(x: tip.x - ux * arrowLen, y: tip.y - uy * arrowLen)
+                    let leftPt = CGPoint(x: basePt.x - uy * arrowHalfW, y: basePt.y + ux * arrowHalfW)
+                    let rightPt = CGPoint(x: basePt.x + uy * arrowHalfW, y: basePt.y - ux * arrowHalfW)
+                    g.setFillColor(col.cgColor)
+                    g.beginPath()
+                    g.move(to: tip)
+                    g.addLine(to: leftPt)
+                    g.addLine(to: rightPt)
+                    g.closePath()
+                    g.fillPath()
+                }
             }
         }
         // 節點
@@ -1684,7 +2535,7 @@ final class ChatGraphView: NSView {
                 g.closePath()
                 g.fillPath()
             }
-            if n.id == sel || (n.info.kind == .center && sel == n.id) {
+            if n.id == sel {
                 g.setStrokeColor(Store.bundleAccent.cgColor); g.setLineWidth(2)
                 g.strokeEllipse(in: CGRect(x: c.x - r - 3, y: c.y - r - 3, width: (r + 3) * 2, height: (r + 3) * 2))
             } else if n.id == hover {
@@ -1748,28 +2599,35 @@ final class ChatGraphView: NSView {
                 }
                 let c = toScreen(n.pos)
                 let r = max(n.r * scale * ns, n.info.kind == .chat ? 3 : 5) + (n.info.isAreaLead ? 5 : 0)
-                let spots = [CGPoint(x: c.x - sz.width / 2, y: c.y + r + 2), CGPoint(x: c.x - sz.width / 2, y: c.y - r - 2 - sz.height),
-                             CGPoint(x: c.x + r + 3, y: c.y - sz.height / 2), CGPoint(x: c.x - r - 3 - sz.width, y: c.y - sz.height / 2)]
-                var chosen: CGPoint?
-                for p in spots {
-                    let rect = CGRect(origin: p, size: sz).insetBy(dx: -2, dy: -1)
-                    // 自己的節點圓不算（它的圓一定在 placed 裡，標籤本來就貼著它）
-                    if !placed.contains(where: { $0.intersects(rect) && !($0.width <= (r + 2) * 2 + 2 && abs($0.midX - c.x) < 0.5 && abs($0.midY - c.y) < 0.5) }) { chosen = p; break }
-                }
-                if chosen == nil && hot { chosen = spots[0] }
-                guard let chosen else { continue }
                 let inset: CGFloat = 4
                 let maxX = max(inset, bounds.maxX - inset - sz.width)
                 let maxY = max(inset, bounds.maxY - inset - sz.height)
-                let p = CGPoint(x: min(max(chosen.x, bounds.minX + inset), maxX),
-                                y: min(max(chosen.y, bounds.minY + inset), maxY))
+                let spots = [CGPoint(x: c.x - sz.width / 2, y: c.y + r + 2), CGPoint(x: c.x - sz.width / 2, y: c.y - r - 2 - sz.height),
+                             CGPoint(x: c.x + r + 3, y: c.y - sz.height / 2), CGPoint(x: c.x - r - 3 - sz.width, y: c.y - sz.height / 2)]
+                var chosen: CGPoint?
+                for rawP in spots {
+                    let clampedP = CGPoint(x: min(max(rawP.x, bounds.minX + inset), maxX),
+                                           y: min(max(rawP.y, bounds.minY + inset), maxY))
+                    let rect = CGRect(origin: clampedP, size: sz).insetBy(dx: -2, dy: -1)
+                    // 自己的節點圓不算（它的圓一定在 placed 裡，標籤本來就貼著它）
+                    if !placed.contains(where: { $0.intersects(rect) && !($0.width <= (r + 2) * 2 + 2 && abs($0.midX - c.x) < 0.5 && abs($0.midY - c.y) < 0.5) }) {
+                        chosen = clampedP; break
+                    }
+                }
+                if chosen == nil && hot {
+                    let fallback = CGPoint(x: min(max(spots[0].x, bounds.minX + inset), maxX),
+                                           y: min(max(spots[0].y, bounds.minY + inset), maxY))
+                    chosen = fallback
+                }
+                guard let p = chosen else { continue }
                 let frame = CGRect(origin: p, size: sz)
                 nextNodeLabels.append(CachedNodeLabel(id: n.id, displayTitle: displayTitle, fullTitle: n.info.title, origin: p, frame: frame, attrs: a))
                 lastDrawnNodeLabels[n.id] = DrawnNodeLabel(frame: frame, text: displayTitle, fullTitle: n.info.title)
                 placed.append(frame.insetBy(dx: -2, dy: -1))
             }
 
-            // 連線中點工作短名標籤（≤12 字，與節點標籤共用 placed 碰撞避讓，放不下就只在滑過時顯示）
+            // 連線中點工作短名膠囊（≤12 字，僅限曲線 t ∈ [0.35, 0.65]、法線偏移 ≤ 28 pt，
+            // 且禁止比所屬曲線更靠近無關非端點節點；放不下時省略，改由 hover 顯示完整工作卡）
             let edgeNodes = nodes.filter { $0.info.assignment?.activeDispatch == true }.sorted { a, b in
                 let ha = (a.id == hover || a.id == hoverEdge || a.id == sel) ? 0 : 1
                 let hb = (b.id == hover || b.id == hoverEdge || b.id == sel) ? 0 : 1
@@ -1779,9 +2637,8 @@ final class ChatGraphView: NSView {
                 guard let assign = n.info.assignment,
                       !assign.shortTitle.isEmpty,
                       let p = assign.assignerID, p != n.id, let pi = index[p] else { continue }
-                let a = toScreen(nodes[pi].pos), b = toScreen(n.pos)
-                let dx = b.x - a.x, dy = b.y - a.y
-                let dist = hypot(dx, dy)
+                let curve = drawnDispatchCurves[n.id] ?? activeDispatchCurve(for: n, fromIndex: pi, obstacles: curveContext.obstacles, treeEdges: curveContext.treeEdges)
+                let dist = hypot(curve.to.x - curve.from.x, curve.to.y - curve.from.y)
                 let hot = (hover == n.id || hoverEdge == n.id || sel == n.id)
                 guard dist >= 28 || hot else { continue }
                 let faded = dim && !near.contains(n.id)
@@ -1793,37 +2650,14 @@ final class ChatGraphView: NSView {
                 ]
                 let str = NSString(string: assign.shortTitle)
                 let sz = str.size(withAttributes: attrs)
-                let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-                let nx = dist > 1 ? -dy / dist : 0
-                let ny = dist > 1 ? dx / dist : -1
-                var candidateCenters = [mid]
-                // 區長併入區節點後，多條派工線會共用一個起點；較長的區標籤可能佔住線段中點，
-                // 因此往線段兩側多找幾層位置，避免某一階段標籤被整個省略。
-                for offset in [sz.height * 0.75 + 4, sz.height + 12, sz.height + 24, sz.height + 36,
-                               sz.height + 48, sz.height + 64, sz.height + 80, sz.height + 96] {
-                    candidateCenters.append(CGPoint(x: mid.x + nx * offset, y: mid.y + ny * offset))
-                    candidateCenters.append(CGPoint(x: mid.x - nx * offset, y: mid.y - ny * offset))
-                }
-                for t in [0.25, 0.75, 0.15, 0.85, 0.35, 0.65] {
-                    let point = CGPoint(x: a.x + dx * t, y: a.y + dy * t)
-                    for offset in [sz.height + 8, sz.height + 20, sz.height + 36, sz.height + 52, sz.height + 68] {
-                        candidateCenters.append(CGPoint(x: point.x + nx * offset, y: point.y + ny * offset))
-                        candidateCenters.append(CGPoint(x: point.x - nx * offset, y: point.y - ny * offset))
-                    }
-                }
-                var chosenOrigin: CGPoint?
-                for center in candidateCenters {
-                    let origin = CGPoint(x: center.x - sz.width / 2, y: center.y - sz.height / 2)
-                    let pillRect = CGRect(origin: origin, size: sz).insetBy(dx: -4, dy: -1.5)
-                    if !placed.contains(where: { $0.intersects(pillRect) }) {
-                        chosenOrigin = origin
-                        break
-                    }
-                }
-                if chosenOrigin == nil && hot {
-                    chosenOrigin = CGPoint(x: mid.x - sz.width / 2, y: mid.y - sz.height / 2)
-                }
-                guard let origin = chosenOrigin else { continue }
+                let nonEndpoints = curveContext.obstacles.filter { $0.id != p && $0.id != n.id }
+                guard let origin = Self.chooseEdgePillOrigin(
+                    curve: curve,
+                    size: sz,
+                    placed: placed,
+                    obstacles: nonEndpoints,
+                    canvasBounds: bounds.width > 10 && bounds.height > 10 ? bounds : nil
+                ) else { continue }
                 let pillRect = CGRect(origin: origin, size: sz).insetBy(dx: -4, dy: -1.5)
                 nextEdgeLabels.append(CachedEdgeLabel(id: n.id, shortTitle: assign.shortTitle, stage: assign.stage, faded: faded, origin: origin, pillRect: pillRect, attrs: attrs))
                 placed.append(pillRect)
@@ -1892,8 +2726,8 @@ final class ChatGraphView: NSView {
         let anchor: CGPoint
         if hoverEdge == node.id, node.info.assignment?.activeDispatch == true,
            let p = node.info.assignment?.assignerID, p != node.id, let pi = index[p] {
-            let a = toScreen(nodes[pi].pos), b = toScreen(node.pos)
-            anchor = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            let curve = activeDispatchCurve(for: node, fromIndex: pi)
+            anchor = curve.point(at: 0.5)
         } else {
             anchor = toScreen(node.pos)
         }
@@ -2111,7 +2945,7 @@ final class ChatGraphView: NSView {
         a.accessoryView = f
         a.addButton(withTitle: L("好")); a.addButton(withTitle: L("取消"))
         a.window.initialFirstResponder = f
-        if a.runModal() == .alertFirstButtonReturn { store.rename(id, to: f.stringValue, byUser: true) }
+        if AlertFieldFocus.runModal(a, field: f) == .alertFirstButtonReturn { store.rename(id, to: f.stringValue, byUser: true) }
     }
 
     // MARK: 測試用
@@ -2144,15 +2978,23 @@ final class ChatGraphView: NSView {
         updateHover(toScreen(n.pos))
     }
 
-    /// 測試：模擬滑過連線中點（透過真實 hitEdge(p) 線段命中）
+    /// 測試：模擬滑過連線中點（透過真實 hitEdge(p) 線段／曲線命中）
     func simulateEdgeHover(toTitle: String) {
-        guard let n = nodes.first(where: { $0.info.title == toTitle || $0.info.rawTitle == toTitle }),
-              let p = (n.info.assignment?.activeDispatch == true ? n.info.assignment?.assignerID : nil) ?? n.info.parent,
+        guard let n = nodes.first(where: { $0.info.title == toTitle || $0.info.rawTitle == toTitle }) else {
+            setHover(nil); return
+        }
+        let isDispatch = n.info.assignment?.activeDispatch == true && n.info.assignment?.assignerID != nil
+        guard let p = (isDispatch ? n.info.assignment?.assignerID : nil) ?? n.info.parent,
               p != n.id, let pi = index[p] else {
             setHover(nil); return
         }
-        let a = toScreen(nodes[pi].pos), b = toScreen(n.pos)
-        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        let mid: CGPoint
+        if isDispatch {
+            mid = activeDispatchCurve(for: n, fromIndex: pi).point(at: 0.5)
+        } else {
+            let a = toScreen(nodes[pi].pos), b = toScreen(n.pos)
+            mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        }
         updateHover(mid)
     }
 
@@ -2188,11 +3030,26 @@ final class ChatGraphView: NSView {
                     "hasArrow": false, "arrowDirection": "", "label": "",
                     "labelDrawn": false, "stage": "idle", "color": "default", "kind": "tree"]
         }
+        let dumpCurveContext = screenObstaclesAndTreeEdges()
         let assignmentEdges: [[String: Any]] = nodes.compactMap { n in
             guard let assign = n.info.assignment,
                   assign.activeDispatch,
                   let assignerID = assign.assignerID, assignerID != n.id,
-                  let fromNode = index[assignerID].map({ nodes[$0] }) else { return nil }
+                  let pi = index[assignerID] else { return nil }
+            let fromNode = nodes[pi]
+            let curve = activeDispatchCurve(for: n, fromIndex: pi, obstacles: dumpCurveContext.obstacles, treeEdges: dumpCurveContext.treeEdges)
+            let pillObj: Any
+            if let pill = cachedEdgeLabels.first(where: { $0.id == n.id }) {
+                pillObj = [
+                    "x": Double(pill.pillRect.minX),
+                    "y": Double(pill.pillRect.minY),
+                    "width": Double(pill.pillRect.width),
+                    "height": Double(pill.pillRect.height)
+                ]
+            } else {
+                pillObj = NSNull()
+            }
+            let minClearance: Double = curve.minNonEndpointClearance.isFinite ? Double(curve.minNonEndpointClearance) : 9999.0
             return [
                 "from": fromNode.info.rawTitle,
                 "to": n.info.rawTitle,
@@ -2212,7 +3069,11 @@ final class ChatGraphView: NSView {
                 "assigner": assign.assignerName,
                 "active": true,
                 "collected": false,
-                "kind": "assignment"
+                "kind": "assignment",
+                "curved": curve.curved,
+                "controlPoint": ["x": Double(curve.control.x), "y": Double(curve.control.y)],
+                "pillRect": pillObj,
+                "minNonEndpointClearance": minClearance
             ]
         }
         let assignmentDispatches: [[String: Any]] = nodes.compactMap { n in
@@ -2246,6 +3107,7 @@ final class ChatGraphView: NSView {
             ]
         }
         let out: [String: Any] = ["sessionID": activeSessionID?.uuidString ?? "",
+         "selectedNodeID": selectedNodeID?.uuidString.lowercased() ?? NSNull(),
          "isDark": isDark,
          "bounds": ["x": bounds.minX, "y": bounds.minY, "width": bounds.width, "height": bounds.height],
          "visualBounds": ["x": Double(vb.minX), "y": Double(vb.minY), "width": Double(vb.width), "height": Double(vb.height)],
@@ -2361,11 +3223,11 @@ struct GraphLayoutControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L("關聯圖版面")).font(.headline)
-            setting(L("總指揮 → 第一層區"), value: current.commanderToArea, range: 50...220) { set(\.commanderToArea, $0) }
-            setting(L("區 → 子區"), value: current.areaToSubarea, range: 40...180) { set(\.areaToSubarea, $0) }
-            setting(L("區 → 聊天室"), value: current.areaToChat, range: 30...150) { set(\.areaToChat, $0) }
-            setting(L("節點互相推開"), value: current.repulsion, range: 300...4200, step: 100) { set(\.repulsion, $0) }
-            Button(L("恢復預設")) { if let sessionID { store.setGraphLayout(.defaults, sessionID: sessionID) } }
+            setting(L("總指揮 → 第一層區"), value: current.commanderToArea, range: 60...280) { set(\.commanderToArea, $0) }
+            setting(L("區 → 子區"), value: current.areaToSubarea, range: 50...220) { set(\.areaToSubarea, $0) }
+            setting(L("區 → 聊天室"), value: current.areaToChat, range: 45...200) { set(\.areaToChat, $0) }
+            setting(L("節點互相推開"), value: current.repulsion, range: 500...6000, step: 100) { set(\.repulsion, $0) }
+            Button(L("恢復預設")) { if let sessionID { store.setGraphLayout(nil, sessionID: sessionID) } }
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(14)
@@ -2376,7 +3238,7 @@ struct GraphLayoutControls: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack { Text(title); Spacer(); Text("\(Int(value))").monospacedDigit().foregroundStyle(.secondary) }
                 .font(.system(size: 11))
-            Slider(value: Binding(get: { value }, set: onChange), in: range, step: step)
+            Slider(value: Binding(get: { min(range.upperBound, max(range.lowerBound, value)) }, set: onChange), in: range, step: step)
         }
     }
 }

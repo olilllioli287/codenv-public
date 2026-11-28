@@ -1,13 +1,47 @@
 import Foundation
+import AppKit
 import Darwin
 
 /// 右欄聊天室列表共用欄寬（以 1x UI 點數為準，由各 View 乘上 uiScale）。
 enum RightPanelLayout {
     static let memoryColumnWidth: CGFloat = 42
     static let contextColumnWidth: CGFloat = 36
+    static let columnSpacing: CGFloat = 5
     static let toggleButtonsWidth: CGFloat = 42 // 兩顆 20pt 按鈕、2pt 間距
     static let chatColumnTrailingInset: CGFloat = 10
+    static let headerHorizontalInset: CGFloat = 10
+    static let headerGroupGap: CGFloat = 8
+    static let columnHeaderBreathingRoom: CGFloat = 30
     static let dividerHitHeight: CGFloat = 8
+
+    /// 計算右欄「聊天室」區顯示「記憶體／上下文」欄標題所需的最小寬度。
+    /// 預設寬 330 在 uiScale 1.0／1.15 下顯示欄標題（維持原外觀）；
+    /// 在 uiScale 1.55＋Sarasa 或拖窄右欄時收起欄標題，由資料列 tooltip 補說明。
+    static func minimumWidthForColumnHeaders(
+        titleSample: String = L("聊天室 (\(99))"),
+        uiScale: CGFloat,
+        font: NSFont? = nil
+    ) -> CGFloat {
+        let scale = max(0.5, uiScale)
+        let titleFont = font
+            ?? InterfaceFont.font(size: 10.5 * scale)
+            ?? NSFont.systemFont(ofSize: 10.5 * scale, weight: .semibold)
+        let titleW = ceil(NSAttributedString(string: titleSample, attributes: [.font: titleFont]).size().width)
+        let columnsW = (memoryColumnWidth + columnSpacing + contextColumnWidth) * scale
+        let toggleW = toggleButtonsWidth * scale
+        let paddingAndGaps = headerHorizontalInset + chatColumnTrailingInset + (headerGroupGap * 2 + columnHeaderBreathingRoom) * scale
+        return ceil(titleW + toggleW + columnsW + paddingAndGaps)
+    }
+
+    static func showsColumnHeaders(
+        panelWidth: CGFloat,
+        uiScale: CGFloat,
+        titleSample: String = L("聊天室 (\(99))"),
+        font: NSFont? = nil
+    ) -> Bool {
+        guard panelWidth > 0 else { return false }
+        return panelWidth >= minimumWidthForColumnHeaders(titleSample: titleSample, uiScale: uiScale, font: font)
+    }
 }
 
 // 右欄（RightPanelView.swift）背後的資料來源：跑外部指令、監聽中的連接埠、檔案樹與搜尋、git 狀態、歷史全文搜尋。

@@ -47,6 +47,13 @@ final class ChatTextView: NSTextView {
     var placeholder = "" { didSet { needsDisplay = true } }
     var placeholderColor = NSColor.placeholderTextColor
     private(set) var inputBaselineOffset: CGFloat = 0
+    /// 上一次 drawInsertionPoint 實際繪製的游標矩形（用於擦除髒區聯集，避免單行置中偏移留下殘影）。
+    private(set) var lastDrawnCaretRect: NSRect?
+    /// 診斷用：最近一次 drawInsertionPoint(turnedOn: true) 畫出、尚未被失焦後 draw(_:) 完整蓋掉的游標矩形。
+    private(set) var lastCaretPaintRect: NSRect?
+    /// 診斷用：目前焦點週期內最近一次 drawInsertionPoint(turnedOn: true) 的系統 uptime；成功 resignFirstResponder 時清零。
+    private var lastCaretPaintUptime: TimeInterval?
+    private var paintedCaretInCurrentDraw = false
     private var afterCtrlX = false
     /// IME 組字期間不改整份 storage；組字提交或取消後再統一套用一次。
     private var baselineNormalizationPending = false
@@ -326,8 +333,107 @@ final class ChatTextView: NSTextView {
         return count
     }
 
+    struct CaretDiagnostics: Equatable {
+        let chatBlinking: Bool
+        let chatUncleaned: Bool
+        let indicatorVisible: Bool
+    }
+
+    static let caretBlinkWindowSeconds: TimeInterval = 1.2
+
+    /// 寬度 ≤ 6 的游標級局部髒區：聯集原 rect、以 bounds.midY 對齊後的偏移 rect 與上次實際畫過的 lastDrawnCaretRect，再擴展 2pt。
+    /// 絕不觸發任何排版計算，避免在 setNeedsDisplay(_:avoidAdditionalLayout:) 中重入 layoutManager。
+    static func expandedCaretDirtyRect(
+        _ rect: NSRect,
+        in bounds: NSRect,
+        lastDrawnCaretRect: NSRect?
+    ) -> NSRect {
+        guard !rect.isNull, rect.width > 0, rect.width <= 6, rect.height > 0 else { return rect }
+        let shifted = rect.offsetBy(dx: 0, dy: bounds.midY - rect.midY)
+        var unionRect = rect.union(shifted)
+        if let last = lastDrawnCaretRect, !last.isNull, !last.isEmpty {
+            unionRect = unionRect.union(last)
+        }
+        return unionRect.insetBy(dx: -2, dy: -2)
+    }
+
+    static func isCaretPaintCleared(paintRect: NSRect, by dirtyRect: NSRect, in bounds: NSRect) -> Bool {
+        let visiblePaint = paintRect.intersection(bounds)
+        if visiblePaint.isNull || visiblePaint.isEmpty { return true }
+        return dirtyRect.contains(visiblePaint)
+    }
+
+    static func isChatBlinking(
+        isFirstResponder: Bool,
+        lastPaintUptime: TimeInterval?,
+        now: TimeInterval
+    ) -> Bool {
+        guard !isFirstResponder, let t = lastPaintUptime else { return false }
+        let elapsed = now - t
+        return elapsed >= 0 && elapsed < caretBlinkWindowSeconds
+    }
+
+    static func hasVisibleInsertionIndicator(in subviews: [NSView]) -> Bool {
+        subviews.contains { view in
+            String(describing: type(of: view)).contains("InsertionIndicator")
+                && !view.isHidden
+                && view.alphaValue > 0
+        }
+    }
+
+    /// 唯讀游標診斷（不含任何文字內容）：供 CodeLabFocusDiag 與測試探針分辨殘影與失焦未停閃爍。
+    func caretDiagnostics(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> CaretDiagnostics {
+        let isFocused = window?.firstResponder === self
+        return CaretDiagnostics(
+            chatBlinking: Self.isChatBlinking(isFirstResponder: isFocused, lastPaintUptime: lastCaretPaintUptime, now: now),
+            chatUncleaned: !isFocused && lastCaretPaintRect != nil,
+            indicatorVisible: Self.hasVisibleInsertionIndicator(in: subviews)
+        )
+    }
+
     override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        super.drawInsertionPoint(in: centeredCaretRectForInput(rect), color: color, turnedOn: flag)
+        let target = centeredCaretRectForInput(rect)
+        if let old = lastDrawnCaretRect, (!flag || old != target) {
+            super.setNeedsDisplay(old.insetBy(dx: -2, dy: -2), avoidAdditionalLayout: true)
+        }
+        lastDrawnCaretRect = flag ? target : nil
+        if flag {
+            paintedCaretInCurrentDraw = true
+            lastCaretPaintRect = target
+            lastCaretPaintUptime = ProcessInfo.processInfo.systemUptime
+        }
+        super.drawInsertionPoint(in: target, color: color, turnedOn: flag)
+    }
+
+    override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
+        let target = Self.expandedCaretDirtyRect(rect, in: bounds, lastDrawnCaretRect: lastDrawnCaretRect)
+        super.setNeedsDisplay(target, avoidAdditionalLayout: flag)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok {
+            lastDrawnCaretRect = nil
+            lastCaretPaintUptime = nil
+            needsDisplay = true
+        }
+        return ok
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let oldHeight = bounds.height
+        super.setFrameSize(newSize)
+        if abs(bounds.height - oldHeight) > 0.5 {
+            lastDrawnCaretRect = nil
+            needsDisplay = true
+            if window?.firstResponder === self {
+                // 延後至下一個 main runloop 再重設游標計時器，避免在 NSLayoutManager 自動調高排版（如注音組字折行）期間重入。
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.window?.firstResponder === self else { return }
+                    self.updateInsertionPointStateAndRestartTimer(false)
+                }
+            }
+        }
     }
 
     // macOS 14 起 ⌃ Return 是系統的「顯示右鍵選單」，會在 keyDown 之前被接走：這裡先攔下來當插話
@@ -453,7 +559,7 @@ final class ChatTextView: NSTextView {
 
     // 貼上：剪貼簿裡是圖片（截圖、圖片檔）就變成附件；Finder 拷貝的檔案 → 變成檔案卡片；文字照原樣貼（路徑文字不變卡片）
     override func paste(_ sender: Any?) {
-        paste(from: NSPasteboard.general, sender: sender)
+        paste(from: AppPasteboard.readForPaste(), sender: sender)
     }
 
     /// 隔離考題以私有 pasteboard 走與 ⌘V 相同的解析與拒絕路徑，不碰使用者剪貼簿。
@@ -519,7 +625,13 @@ final class ChatTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        paintedCaretInCurrentDraw = false
         super.draw(dirtyRect)
+        if !paintedCaretInCurrentDraw, window?.firstResponder !== self, let paintRect = lastCaretPaintRect {
+            if Self.isCaretPaintCleared(paintRect: paintRect, by: dirtyRect, in: bounds) {
+                lastCaretPaintRect = nil
+            }
+        }
         if let drawing = placeholderDrawing() {
             drawing.attributedString.draw(with: drawing.rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
@@ -882,8 +994,8 @@ final class ContextStrip: NSView {
 }
 
 /// 輸入框下面「上下文」右邊的用量（11/10 使用者定版面）：兩行、一家一組，拿掉長條，只留數字。
-/// 上行小字標籤（week／5h；agy 再加 argon），下行剩餘百分比；數字照剩餘量上色（>50 綠、20～50 黃、<20 紅，沿用原本的門檻與顏色）。
-/// 組的順序：Claude、Codex、agy；每組都是「每週、5 小時」，agy 再多一個 Argon。引擎圖示放在每組最前面。
+/// 上行小字標籤（三家均為 week／5h），下行剩餘百分比；數字照剩餘量上色（>50 綠、20～50 黃、<20 紅，沿用原本的門檻與顏色）。
+/// 組的順序：Claude、Codex、agy；三家每組均為「每週、5 小時」。引擎圖示放在每組最前面。
 /// 放不下時先換小字（compact）；還放不下才從後面整組拿掉（agy → Codex → Claude），不換行、不截成「…」。
 /// 滑過一組看每個數字是什麼、多久後重置；點一下開完整用量頁。
 final class UsageGlanceStrip: NSView, NSViewToolTipOwner {
@@ -2006,7 +2118,12 @@ final class ChatInputBar: NSView {
             chips.frame = NSRect(x: 0, y: 0, width: max(chips.fittingSize.width, chipScroll.contentSize.width), height: AttachmentChip.height)
             chipDivider.frame = NSRect(x: 14, y: chipScroll.frame.minY - 7, width: max(0, box.bounds.width - 28), height: 1)
         }
-        let inner = box.bounds.insetBy(dx: 10, dy: 8)
+        let inner = NSRect(
+            x: min(10, box.bounds.width / 2),
+            y: min(8, box.bounds.height / 2),
+            width: max(0, box.bounds.width - 20),
+            height: max(0, box.bounds.height - 16)
+        )
         // 先定好 viewport 寬度與浮出式捲軸，再依實際 content width 設文字檢視一次。
         // 若先設 inner.width、稍後再設 contentSize.width，Legacy scroller 切換時會讓超長草稿整份重排兩次。
         if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
@@ -2083,7 +2200,7 @@ final class ChatInputBar: NSView {
         lockView.frame = box.bounds
         let bw = lockButton.isHidden ? 0 : lockButton.intrinsicContentSize.width + 8
         lockButton.frame = NSRect(x: box.bounds.maxX - bw - 10, y: (box.bounds.height - 28) / 2, width: bw, height: 28)
-        lockLabel.frame = NSRect(x: 14, y: 6, width: box.bounds.width - bw - 34, height: box.bounds.height - 12)
+        lockLabel.frame = NSRect(x: 14, y: 6, width: max(0, box.bounds.width - bw - 34), height: max(0, box.bounds.height - 12))
     }
 
     @objc private func toolsPressed() {

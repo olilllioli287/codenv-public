@@ -71,6 +71,9 @@ final class CommanderStuck: ObservableObject {
     private var toolExecutionEvents: [UUID: [StageEvent]] = [:]
     private weak var store: Store?
     private weak var main: MainWindowController?
+    private var testNoticeSink: ((UUID, String) -> Void)?
+    private var testAutoWatchCheck: ((UUID) -> Bool)?
+    private var testBaseMinutes: Int?
     private var timer: Timer?
     private let realClockOrigin = Date()
     private let virtualClockOrigin = Date()
@@ -82,6 +85,40 @@ final class CommanderStuck: ObservableObject {
            let v = Double(args[i + 1]), v.isFinite, (0.1...600).contains(v) {
             clockScale = v
         } else { clockScale = 1 }
+    }
+
+    private init(clockScale: Double, store: Store, baseMinutes: Int? = nil, autoWatchCheck: ((UUID) -> Bool)? = nil, noticeSink: @escaping (UUID, String) -> Void) {
+        self.clockScale = clockScale
+        self.store = store
+        self.testBaseMinutes = baseMinutes
+        self.testAutoWatchCheck = autoWatchCheck
+        self.testNoticeSink = noticeSink
+    }
+
+    /// 單元測試專用隔離實例：不碰 `CommanderStuck.shared`、`Prefs.shared`，也不寫入磁碟 `chat-notices.json`。
+    static func makeForTest(store: Store, baseMinutes: Int = 5, autoWatchCheck: ((UUID) -> Bool)? = nil, noticeSink: @escaping (UUID, String) -> Void) -> CommanderStuck {
+        CommanderStuck(clockScale: 1, store: store, baseMinutes: baseMinutes, autoWatchCheck: autoWatchCheck, noticeSink: noticeSink)
+    }
+
+    private func hasActiveAutoWatch(_ targetID: UUID) -> Bool {
+        if let testAutoWatchCheck { return testAutoWatchCheck(targetID) }
+        let pidsDir = store?.directory.appendingPathComponent("watch-pids", isDirectory: true)
+        return BrowserServer.shared.watchTokens.hasActiveWatch(targetID: targetID, watchPidsDir: pidsDir)
+    }
+
+    /// 只有尚未終結且非 --wait 的已開始派工會由 `commanderDispatchEvent` 負責完成／出錯通知並納入卡住監督。
+    /// 終結冪等紀錄（`completed`／`cancelled`／`superseded`）與 `send --wait`（`waitMode == true`）一律排除，
+    /// 避免吞掉 `send --wait` 失敗通知或把終結紀錄誤當進行中派工。
+    static func activeSupervisedDispatches(in conversation: Conversation) -> [CommanderDispatch] {
+        (conversation.commanderDispatches ?? []).filter { $0.started && !$0.isTerminal && $0.waitMode != true }
+    }
+
+    private func queueSupervisionNotice(conv: UUID, text: String) {
+        if let sink = testNoticeSink {
+            sink(conv, text)
+        } else {
+            CollabBoardModel.queueNotice(conv: conv, text: text)
+        }
     }
 
     func start(store: Store, main: MainWindowController) {
@@ -135,21 +172,22 @@ final class CommanderStuck: ObservableObject {
                 .components(separatedBy: .newlines).joined(separator: " ")
             let manualStop = detail.localizedCaseInsensitiveContains("[Request interrupted by user]")
             let stopped = TerminalTurnTracker.isStopped(event)
-            // 有派工紀錄時由 commanderDispatchEvent 統一消耗結果；通知偏好不應讓錯誤走備援通知。
-            let hasTrackedDispatch = store?.conversation(id)?.commanderDispatches?.contains(where: \.started) ?? false
+            // 只有非 --wait 的進行中派工會由 commanderDispatchEvent 統一消耗結果；通知偏好不應讓錯誤走備援通知。
+            // waitMode == true（send --wait）與終結冪等紀錄不得抑制失敗／停止監督通知。
+            let hasTrackedDispatch = store?.conversation(id).map { !Self.activeSupervisedDispatches(in: $0).isEmpty } ?? false
             if !isAutomaticStopResult {
                 if !hasTrackedDispatch,
                    let store, let session = store.commander(of: id), session.chief != id,
                    let chief = session.chief, let conversation = store.conversation(id) {
                     if stopped {
                         if hadGuard, let notice = TerminalTurnTracker.supervisionNotice(conversation: conversation.title, event: event) {
-                            CollabBoardModel.queueNotice(conv: chief, text: notice)
+                            queueSupervisionNotice(conv: chief, text: notice)
                         }
                     } else if event["is_error"] as? Bool == true, !manualStop {
                         let redacted = Self.redactFailureNotice(detail)
                         let short = redacted.count > 500 ? String(redacted.prefix(500)) + "…" : redacted
                         if let notice = TerminalTurnTracker.supervisionNotice(conversation: conversation.title, event: event, detail: short) {
-                            CollabBoardModel.queueNotice(conv: chief, text: notice)
+                            queueSupervisionNotice(conv: chief, text: notice)
                         }
                     }
                 }
@@ -207,7 +245,7 @@ final class CommanderStuck: ObservableObject {
         candidates.formUnion(legacyProbeIDs)
         candidates.formUnion(lastOutput.keys)
         guard !candidates.isEmpty else { return }
-        let base = TimeInterval(max(1, Prefs.shared.commanderStuckMinutes) * 60)
+        let base = TimeInterval(max(1, testBaseMinutes ?? Prefs.shared.commanderStuckMinutes) * 60)
         for id in candidates {
             guard let c = store.conversation(id) else {
                 clear(id); continue
@@ -334,18 +372,23 @@ final class CommanderStuck: ObservableObject {
                 watch.stage = .nudged
                 watch.stageStartedAt = now
             case .nudged where elapsed >= base * 2:
-                watch.stage = .stopping
-                watch.stageStartedAt = now
-                watch.retryDeadline = now.addingTimeInterval(15)
-                watch.retryText = dispatchTexts[c.id]?[dispatch.messageID] ?? watch.retryText
-                if let pane = main?.workspace.pane(for: c) as? ChatPane {
-                    autoStopResults.insert(c.id)
-                    autoStopResultDeadlines[c.id] = now.addingTimeInterval(15)
-                    pane.notice("〔卡住處理 2/3〕已要求停止，最多等 15 秒後重送最後一則派工。")
-                    main?.commanderInterrupt(pane)
+                // 待決項目 1（③ 折衷）：有掛活躍自動監看的派工跳過第 2 階段自動中斷／重送，直接通知派工者；未掛監看維持既有自動搶救。
+                if hasActiveAutoWatch(c.id) {
+                    notifyAssigner(c, session: session, watch: &watch, now: now, autoWatchActive: true)
+                } else {
+                    watch.stage = .stopping
+                    watch.stageStartedAt = now
+                    watch.retryDeadline = now.addingTimeInterval(15)
+                    watch.retryText = dispatchTexts[c.id]?[dispatch.messageID] ?? watch.retryText
+                    if let pane = main?.workspace.pane(for: c) as? ChatPane {
+                        autoStopResults.insert(c.id)
+                        autoStopResultDeadlines[c.id] = now.addingTimeInterval(15)
+                        pane.notice("〔卡住處理 2/3〕已要求停止，最多等 15 秒後重送最後一則派工。")
+                        main?.commanderInterrupt(pane)
+                    }
+                    logStage(c, text: "卡住處理第 2 階段：已要求停止，等待最多 15 秒後重送。")
+                    record("interrupt", recipient: c.title, text: "停止目前回合並等待最多 15 秒。", id: c.id, at: now, started: watch.incidentStartedAt)
                 }
-                logStage(c, text: "卡住處理第 2 階段：已要求停止，等待最多 15 秒後重送。")
-                record("interrupt", recipient: c.title, text: "停止目前回合並等待最多 15 秒。", id: c.id, at: now, started: watch.incidentStartedAt)
             case .retried where elapsed >= base:
                 notifyAssigner(c, session: session, watch: &watch, now: now)
             default: break
@@ -355,7 +398,7 @@ final class CommanderStuck: ObservableObject {
     }
 
     private func startedDispatch(_ c: Conversation) -> CommanderDispatch? {
-        c.commanderDispatches?.filter(\.started).max { $0.sequence < $1.sequence }
+        Self.activeSupervisedDispatches(in: c).max { $0.sequence < $1.sequence }
     }
 
     private func hasStartedDispatch(_ c: Conversation) -> Bool { startedDispatch(c) != nil }
@@ -423,7 +466,7 @@ final class CommanderStuck: ObservableObject {
                 current.stageStartedAt = current.lastOutput
                 current.retryText = text
                 if let messageID = response["messageID"] as? String { current.dispatchMessageID = messageID }
-                if let record = self.store?.conversation(c.id)?.commanderDispatches?.filter(\.started).max(by: { $0.sequence < $1.sequence }) {
+                if let conv = self.store?.conversation(c.id), let record = self.startedDispatch(conv) {
                     current.dispatchMessageID = record.messageID
                     current.dispatchSequence = record.sequence
                 }
@@ -447,7 +490,7 @@ final class CommanderStuck: ObservableObject {
         _ = session
     }
 
-    private func notifyAssigner(_ c: Conversation, session: SessionLayout, watch: inout Watch, now: Date) {
+    private func notifyAssigner(_ c: Conversation, session: SessionLayout, watch: inout Watch, now: Date, autoWatchActive: Bool = false) {
         guard let store else { return }
         let activeLead = store.activeAreaLead(for: c, in: session)
         let requestedAssigner = store.conversation(watch.assignerID)
@@ -467,14 +510,16 @@ final class CommanderStuck: ObservableObject {
             recovery = "工具子程序已執行約 \(mins) 分鐘，為保護執行中的指令未自動中斷"
         } else if watch.stage == .retried {
             recovery = "最後一則派工重送後又過了 \(mins) 分鐘仍沒有輸出"
+        } else if autoWatchActive {
+            recovery = "已連續約 \(mins) 分鐘沒有輸出（已掛自動監看，未自動中斷或重送）"
         } else {
             recovery = "已連續約 \(mins) 分鐘沒有輸出，停止與重送未能確認恢復"
         }
         let msg = "〔總指揮監督〕「\(c.title)」\(recovery)。最後動作：\(lastAction[c.id] ?? "尚無輸出事件")。請用 codenv-todo last 檢查並接手。"
         let delivered = main?.sendCommanderSupervisionNotice(to: recipient.id, text: msg) ?? false
-        if !delivered { CollabBoardModel.queueNotice(conv: recipient.id, text: msg) }
+        if !delivered { queueSupervisionNotice(conv: recipient.id, text: msg) }
         if let pane = main?.workspace.pane(for: c) as? ChatPane { pane.notice("〔卡住處理 3/3〕已通知「\(recipient.title)」接手。") }
-        logStage(c, text: "卡住處理第 3 階段：已通知派工者「\(recipient.title)」。")
+        logStage(c, text: autoWatchActive ? "卡住處理第 2 階段（已掛自動監看）：跳過自動中斷與重送，已直接通知派工者「\(recipient.title)」。" : "卡住處理第 3 階段：已通知派工者「\(recipient.title)」。")
         record("notify", recipient: recipient.id == session.chief ? "總指揮" : "區長", text: msg,
                id: c.id, at: now, started: watch.incidentStartedAt)
         if isToolRunning {
@@ -682,7 +727,7 @@ final class CommanderStuck: ObservableObject {
     }
 
     /// 監督通知可能包含截斷的憑證或 Bearer token；通知採保守遮罩，避免短測試憑證與未完整格式外洩。
-    private static func redactFailureNotice(_ text: String) -> String {
+    static func redactFailureNotice(_ text: String) -> String {
         var safe = KeyScan.redact(text, strongOnly: true)
         let patterns = [
             #"(?i)(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{6,}|nvapi-[A-Za-z0-9_-]{6,})"#,

@@ -32,7 +32,6 @@ CODEX_ULTRA = {
 CODEX_LOW_DEFAULT = {"gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-5.6-sol"}
 CODEX_LEVELS = ["low", "medium", "high", "xhigh", "max"]
 AGY_NEW = {
-    "gemini-pro-orchestrator-g1-pro": "Orchestrator (Argon)",
     "gpt-oss-120b-medium": "GPT-OSS 120B",
 }
 
@@ -86,14 +85,23 @@ def verify_c348(data: dict[str, Any], checks: Checks) -> None:
         checks.expect(f"{model_id} 預設強度", item.get("defaultLevel") == default, item.get("defaultLevel"))
 
     agy = data.get("agyMenu")
-    checks.expect("agy 選單共有七項且 id 不重複", isinstance(agy, list) and len(agy) == 7 and len(rows_by_id(agy)) == 7, agy)
+    checks.expect("agy 選單共有六項且 id 不重複", isinstance(agy, list) and len(agy) == 6 and len(rows_by_id(agy)) == 6, agy)
     agy_rows = rows_by_id(agy)
     for model_id, display_name in AGY_NEW.items():
         item = agy_rows.get(model_id, {})
-        checks.expect(f"agy 新模型 {model_id} 顯示名正確", item.get("displayName") == display_name, item)
-        checks.expect(f"agy 新模型 {model_id} 無 levels 且隱藏拉桿", item.get("levels") == [] and item.get("sliderVisible") is False, item)
+        checks.expect(f"agy 固定模型 {model_id} 顯示名正確", item.get("displayName") == display_name, item)
+        checks.expect(f"agy 固定模型 {model_id} 無 levels 且隱藏拉桿", item.get("levels") == [] and item.get("sliderVisible") is False, item)
+    carbon = agy_rows.get("gemini-4-carbon-high", {})
+    checks.expect("agy 選單含 Gemini 4 Carbon 且強度為 low/medium/high",
+                  carbon.get("displayName") == "Gemini 4 Carbon"
+                  and carbon.get("levels") == ["low", "medium", "high"]
+                  and carbon.get("sliderVisible") is True,
+                  carbon)
+    checks.expect("agy 選單不再包含任何 Argon 模型",
+                  not any("argon" in k.lower() or "argon" in str(v.get("displayName", "")).lower() for k, v in agy_rows.items()),
+                  agy_rows)
     legacy_count = sum(1 for row in agy_rows if row not in AGY_NEW)
-    checks.expect("五個既有 agy 選項仍存在", legacy_count == 5, legacy_count)
+    checks.expect("五個非固定 agy 選項仍存在", legacy_count == 5, legacy_count)
 
     claude = data.get("claudeSliders")
     checks.expect("有輸出 Claude 模型拉桿資料", isinstance(claude, list) and len(claude) > 0, claude)
@@ -141,15 +149,14 @@ def verify_c349(data: dict[str, Any], checks: Checks) -> None:
 
     agy = data.get("agyLaunches")
     agy_rows = [row for row in agy if isinstance(row, dict)] if isinstance(agy, list) else []
-    checks.expect("agy 啟動記錄只含兩個新模型與 Hydrogen 相容情境", len(agy_rows) == 3, len(agy_rows))
+    checks.expect("agy 啟動記錄只含固定模型與 Hydrogen 相容情境", len(agy_rows) == 2, len(agy_rows))
     for model_id in AGY_NEW:
         matches = [row for row in agy_rows if row.get("selectedModelId") == model_id]
-        checks.expect(f"agy 新模型 {model_id} 有一筆啟動記錄", len(matches) == 1, len(matches))
+        checks.expect(f"agy 固定模型 {model_id} 有一筆啟動記錄", len(matches) == 1, len(matches))
         if len(matches) == 1:
             checks.expect(f"agy --model 完全等於所選 id：{model_id}", matches[0].get("modelArg") == model_id, matches[0])
     forbidden_variants = {
         "gpt-oss-120b-high", "gpt-oss-120b-low",
-        "gemini-pro-orchestrator-g1-pro-high", "gemini-pro-orchestrator-g1-pro-low",
     }
     generated = [row.get("modelArg") for row in agy_rows if row.get("modelArg") in forbidden_variants]
     checks.expect("agy 未生成新模型的 high／low 變體 id", not generated, generated)
@@ -169,8 +176,6 @@ def verify_c350(data: dict[str, Any], checks: Checks) -> None:
     rows = [row for row in attempts if isinstance(row, dict)] if isinstance(attempts, list) else []
     expected = {
         ("codex", "gpt-6-luna", "ultra"),
-        ("agy", "gemini-pro-orchestrator-g1-pro", "high"),
-        ("agy", "gemini-pro-orchestrator-g1-pro", "low"),
         ("agy", "gpt-oss-120b-medium", "high"),
         ("agy", "gpt-oss-120b-medium", "low"),
     }

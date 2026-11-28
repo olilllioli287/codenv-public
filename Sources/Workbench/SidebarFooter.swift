@@ -1,15 +1,18 @@
 import SwiftUI
 import AppKit
 
-// 左欄最下面固定一塊（首頁、程式碼學習專區、tree／commander 都顯示），總高 ≤ 85 點
-// 用量剩餘一家一行（Claude／Codex「5 小時 · 週」、agy「5 小時 · 週 · 阿公 週」，UsageMonitor.glance）＋記憶體兩行；重置倒數在滑過說明裡。資料不受目前 Window 過濾。
+// 左欄左下角摘要全機 Claude／agy／Codex exec 活動；滑過看派工來源、執行時間與記憶體，點開看完整明細。
 
 struct SidebarFooter: View {
     @Environment(\.uiScale) private var s
-    @ObservedObject private var usage = UsageMonitor.shared
     @ObservedObject private var mem = MemoryMonitor.shared
-    @ObservedObject private var colab = ColabMonitor.shared
+    @ObservedObject private var activity = AgentActivityMonitor.shared
+    @ObservedObject private var store: Store
     @State private var memOpen = false
+
+    init(store: Store) {
+        _store = ObservedObject(wrappedValue: store)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -17,97 +20,77 @@ struct SidebarFooter: View {
             VStack(alignment: .leading, spacing: 2 * s) {
                 // 用量（Claude／Codex／agy）只放在輸入框下面那條（UsageGlanceStrip），左下角不再列
 
-                if colab.balance != nil || !colab.machines.isEmpty {
-                    Button(action: { (NSApp.windows.compactMap { $0.windowController as? MainWindowController }.first)?.showRightPanel(tab: .windows) }) {
-                        Text(colabSummary).font(InterfaceFont.swiftUIFont(size: 11 * s)).minimumScaleFactor(0.75)
-                            .foregroundStyle(colab.machines.isEmpty ? Color.secondary : Color.orange)
-                            .lineLimit(1).truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(L("Colab 運算單元；點一下到右欄看開著的機器"))
-                }
-
                 Button(action: { memOpen.toggle() }) {
-                    // 兩行，每行放不下就換短的寫法（不截成「…」、不縮字）
-                    VStack(alignment: .leading, spacing: 1 * s) {
-                        memLine(memoryCodenv)
-                        if let c = memoryClaude { memLine(c) }
+                    ViewThatFits(in: .horizontal) {
+                        Text(activityHeadline).lineLimit(1)
+                        Text(compactActivityHeadline).lineLimit(1)
+                        Text(shortActivityHeadline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .truncationMode(.tail)
                     }
-                    .font(InterfaceFont.swiftUIFont(size: 11 * s)).foregroundStyle(.secondary)
+                    .font(InterfaceFont.swiftUIFont(size: 11 * s))
+                    .foregroundStyle(activity.isStale ? .tertiary : .secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L("codenv 和它開的程序加起來用的記憶體；點一下看各聊天室"))
-                .popover(isPresented: $memOpen, arrowEdge: .trailing) { MemoryDetailList() }
+                .help(activityDetail)
+                .popover(isPresented: $memOpen, arrowEdge: .trailing) { MemoryDetailList(workingClaude: workingClaudeCount) }
             }
             .padding(.horizontal, 8).padding(.vertical, 4 * s)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var colabSummary: String {
-        var t = "Colab"
-        if let b = colab.balance { t += " " + L("\(String(format: "%.1f", b)) 單位") }
-        if let r = colab.ratePerHour { t += " · " + String(format: "%.2f", r) + "/hr" }
-        if !colab.machines.isEmpty { t += " · " + L("\(colab.machines.count) 台開著") }
-        return t
-    }
-
-    /// 每行給「長 → 短」兩種寫法
-    private var memoryCodenv: [String] {
-        let m = MemoryMonitor.format(mem.rows.first?.bytes ?? mem.total)
-        return [L("記憶體") + " codenv " + m, "codenv " + m]
-    }
-    private var memoryClaude: [String]? {
-        guard mem.claudeCount > 0 else { return nil }
-        let m = MemoryMonitor.format(mem.claudeBytes)
-        return [L("Claude \(mem.claudeCount) 個") + " " + m, "Claude ×\(mem.claudeCount) " + m]
-    }
-    private func memLine(_ options: [String]) -> some View {
-        ViewThatFits(in: .horizontal) {
-            ForEach(options, id: \.self) { Text($0).lineLimit(1).fixedSize() }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func numbers(_ g: UsageGlanceGroup, tight: Bool) -> Text {
-        g.parts(compact: true, tight: tight).reduce(Text("")) { t, p in t + Text(p.text).foregroundColor(p.low ? UsageRowView.color(0) : .secondary) }
-            .font(InterfaceFont.swiftUIFont(size: 10.5 * s)).monospacedDigit()
+    private var workingClaudeCount: Int {
+        AgentActivityLogic.workingClaudeCount(in: store.conversations.map {
+            AgentChatState(
+                engineCategory: $0.modelCategory,
+                isChat: Store.isChat($0),
+                isWorking: store.status[$0.id] == .working
+            )
+        })
     }
 
-    /// 不縮小字級：左欄再窄，依序換比較短的寫法——
-    /// 名稱＋「66%·39%」→ 名稱＋「66·39%」（只留最後一個 %）→ 小圖示＋「66·39%」；每一段都完整顯示。
-    private func usageLine(_ g: UsageGlanceGroup) -> some View {
-        ViewThatFits(in: .horizontal) {
-            row(Text(g.name).font(InterfaceFont.swiftUIFont(size: 11 * s)), numbers(g, tight: false))
-            row(Text(g.name).font(InterfaceFont.swiftUIFont(size: 11 * s)), numbers(g, tight: true))
-            row(Text(Image(systemName: g.symbol)).font(.system(size: 10 * s)), numbers(g, tight: true))
-            // 最窄的左欄：名稱一行、數字一行（總共最多 6 行），不縮字、不截斷
-            VStack(alignment: .leading, spacing: 0) {
-                Text(g.name).font(InterfaceFont.swiftUIFont(size: 11 * s)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                numbers(g, tight: true).lineLimit(1).fixedSize()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(minHeight: 13 * s)
-        .help(g.tip)
+    private var activityHeadline: String {
+        L("Claude 工作中 \(max(0, workingClaudeCount))／開著 \(AgentActivityLogic.openedClaudeCount(workingClaude: workingClaudeCount, snapshot: activity.snapshot))・背景 agy \(activity.snapshot.agyCount)・Codex exec \(activity.snapshot.codexExecCount)") + staleMark
     }
 
-    private func row(_ left: Text, _ right: Text) -> some View {
-        HStack(spacing: 3 * s) {
-            left.foregroundStyle(.secondary).lineLimit(1).fixedSize()
-            Spacer(minLength: 0)
-            right.lineLimit(1).fixedSize()
+    private var compactActivityHeadline: String {
+        L("Claude \(workingClaudeCount)／\(AgentActivityLogic.openedClaudeCount(workingClaude: workingClaudeCount, snapshot: activity.snapshot))・agy \(activity.snapshot.agyCount)・Codex \(activity.snapshot.codexExecCount)") + staleMark
+    }
+
+    private var shortActivityHeadline: String {
+        L("C\(workingClaudeCount)/\(AgentActivityLogic.openedClaudeCount(workingClaude: workingClaudeCount, snapshot: activity.snapshot))・agy\(activity.snapshot.agyCount)・Codex\(activity.snapshot.codexExecCount)") + staleMark
+    }
+
+    private var staleMark: String {
+        activity.isStale ? "？" : ""
+    }
+
+    private var activityDetail: String {
+        var lines = [activityHeadline]
+        if activity.isStale { lines.append(L("程序資料過期；顯示上次成功掃描結果")) }
+        if activity.snapshot.jobs.isEmpty {
+            lines.append(L("目前沒有找到 Claude、agy 或 Codex exec 程序"))
+        } else {
+            lines.append(contentsOf: activity.snapshot.jobs.map { job in
+                L("\(job.kind.label)・\(job.owner)・\(AgentActivityLogic.durationLabel(job.elapsedSeconds))")
+            })
         }
+        lines.append("")
+        lines.append(L("記憶體"))
+        lines.append(L("codenv \(MemoryMonitor.format(mem.rows.first?.bytes ?? mem.total))"))
+        lines.append(L("Claude \(mem.claudeCount) 個・\(MemoryMonitor.format(mem.claudeBytes))"))
+        return lines.joined(separator: "\n")
     }
 
     /// 「66% · 2h13m」；重置時間字串（今天 22:00／明天 01:00／10/30 01:00）轉成倒數，轉不出來就只留百分比
     static func trailing(_ b: UsageBucket) -> String {
         var t = "\(b.remaining)%"
-        if let c = countdown(b.resets) { t += " · " + c }
+        let resets = UsageMonitor.displayResetText(for: b)
+        if let c = countdown(resets) { t += " · " + c }
         return t
     }
 

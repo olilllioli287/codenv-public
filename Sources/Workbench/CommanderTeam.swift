@@ -16,10 +16,10 @@ extension Store {
         \(kindNote(session))
         開新聊天室或派工時，順手替它寫一句說明（它負責什麼，約 20～60 字；使用者在 codenv 右欄看得到，聊天室自己的 Claude 也會在系統提示看到「你負責：…」）：`codenv-todo new "<名字>" --topic "<說明>"`，已存在的用 `codenv-todo topic "<名字或 id>" "<說明>"`（使用者自己寫的說明會被拒絕）。平行改碼時，新聊天室可在 `new` 加 `--worktree <分支>`；既有非 Claude 聊天室可在 `send` 加這個參數切換工作目錄，既有 Claude 聊天室會被拒絕以保護對話紀錄。
         派工或接手新分支時，用 `codenv-todo rename "<原名字或 id>" "<新名字>"` 把底下聊天室改成看得出在做什麼的短名（約 4～10 字，例如「浮動終端機」）；不要改使用者自己取的名字（會被拒絕），也不要改總指揮自己的名字。已經做完、不再需要的聊天室可用 `codenv-todo archive "<名字或 id>"` 封存（工作中的會被拒絕）。
-        開分支預設用 Sonnet（`codenv-todo new` 沒給 --model 就是 Sonnet）；難題才加 `--model opus`，簡單的跑腿用 `--model haiku`。已存在的聊天室要換模型：`codenv-todo model "<名字或 id>" <sonnet|opus|haiku> [--effort low|medium|high]`（工作中的會被拒絕，等它閒下來再換）。不能用 Fable。
+        開分支預設用 Sonnet（`codenv-todo new` 沒給 --model 就是 Sonnet）；難題才加 `--model opus`，簡單的跑腿用 `--model haiku`。已存在的聊天室要換模型：`codenv-todo model "<名字或 id>" <sonnet|opus|haiku> [--effort low|medium|high|xhigh|max]`（工作中的會被拒絕，等它閒下來再換）。不能用 Fable。
         聊天室載入哪些 MCP（外部工具）：`codenv-todo mcp "<名字或 id|self>" lite|none|full`（lite 只留 deja、none 全不載，下次啟動才生效，工作中的也可以改）。需要瀏覽器工具（chrome-devtools、claude-in-chrome）時用 `codenv-todo mcp self full`，再請使用者或總指揮重啟你。
         聊天室多了就分區：`codenv-todo area add "<區名>" [--parent "<上層區>"]` 建區（可以一層一層套，例如 研究區 › Hermes研究），`codenv-todo area move "<聊天室名字或 id>" "<區名>"` 搬進去（區名寫 root 放回總指揮本身），`codenv-todo area ls` 看目前的區。開分支時用 `codenv-todo new "<名字>" --area "<區名>"` 直接放進對的區；使用者在 codenv 右欄看得到區的分組與關聯圖。
-        讀程式／審查／量大批次優先開 codex 或 copilot 聊天室（不花 Claude 額度）：`codenv-todo new "<名字>" --engine codex`（copilot 同；agy 預設 Hydrogen，Argon 很耗額度留給難題）。非 Claude 聊天室用 `codenv-todo send "<名字>" "<訊息>" --wait` 派工並讀回答；SendMessage 只通 Claude 聊天室。它們不能用 codenv-todo 指令，結果靠 `send --wait` 或 `last` 讀。
+        讀程式／審查／量大批次優先開 codex 或 copilot 聊天室（不花 Claude 額度）：`codenv-todo new "<名字>" --engine codex`（copilot 同；agy 預設 Hydrogen，Carbon 留給難題）。非 Claude 聊天室用 `codenv-todo send "<名字>" "<訊息>" --wait` 派工並讀回答；SendMessage 只通 Claude 聊天室。它們不能用 codenv-todo 指令，結果靠 `send --wait` 或 `last` 讀。
         派給 Claude 聊天室時先 `codenv-todo wake "<名字>"` 再用 SendMessage；派給非 Claude 聊天室直接用 `codenv-todo send`。名單、狀態用 `codenv-todo team` 查。
         需要停止底下正在工作的聊天室時用 `codenv-todo stop "<名字或 id>"`；下一則派工要先停再送時用 `codenv-todo send "<名字或 id>" "<訊息>" --interrupt`（最多等 15 秒確認停止）。收到卡住通知先看 `codenv-todo last "<名字或 id>"`，再決定 stop 或重派。
         交接閒置 Claude 聊天室用 `codenv-todo handoff "<名字或 id>" [--model sonnet]`；新聊天室核對紀錄並用 SendMessage 回報、等你確認後，再用 `codenv-todo handoff-finish "<新聊天室名字>"` 封存舊的並改回原名。孤兒只可用 `codenv-todo archive --orphan "<完整 id>"` 封存，team 成員會被拒絕。
@@ -261,8 +261,35 @@ extension Store {
                 "commander": session.name]
     }
 
+    /// 測試隔離用權限覆寫（正式呼叫皆為 nil，直接讀 Prefs.shared）。
+    struct CommanderPermissionOverrides {
+        var engineDefaults: [PermissionMode.Engine: String?] = [:]
+        var generalDefault: String? = "auto"
+
+        func engineDefault(for engine: PermissionMode.Engine) -> String? {
+            engineDefaults[engine] ?? nil
+        }
+    }
+
+    /// 共用內部建立設定：讓 Claude（commanderCreate）與非 Claude（commanderCreateEngine）
+    /// 走單一建立函式、單點呼叫 resolveNewChatPermission、單次寫入與單次 EventLog（規格 §10.3）。
+    struct CommanderCreateEngineConfig {
+        let engine: PermissionMode.Engine
+        let storedModel: String
+        let replyModel: String
+        let effort: String?
+        let mcp: McpMode
+        let includeEngineInReply: Bool
+    }
+
     /// 在原 projectID、對話分組和 MCP/topic 中建立 Sonnet 接手格，不強迫多子專案型指定新子專案。
-    func commanderHandoffCreate(caller: String?, target: String, name rawName: String, model rawModel: String) -> (reply: [String: Any], conversation: Conversation?) {
+    func commanderHandoffCreate(
+        caller: String?,
+        target: String,
+        name rawName: String,
+        model rawModel: String,
+        permissionOverrides: CommanderPermissionOverrides? = nil
+    ) -> (reply: [String: Any], conversation: Conversation?) {
         let found = handoffTarget(caller: caller, target: target)
         guard let old = found.target, let session = found.session else { return (["ok": false, "error": found.error ?? "找不到聊天室"], nil) }
         let name = cleanName(rawName)
@@ -270,6 +297,16 @@ extension Store {
         let normalized = Store.normalizeModel(rawModel)
         guard let model = normalized.value else { return (["ok": false, "error": normalized.error ?? "模型不正確"], nil) }
         guard !nameTaken(name, in: session, except: nil) else { return (["ok": false, "error": "名稱已被使用：\(name)"], nil) }
+        // handoff 直接以舊格 old 作為 predecessor（不走同名已封存搜尋；規格 §10.4）
+        let engineDefault = permissionOverrides.map { $0.engineDefault(for: .claude) } ?? Prefs.shared.commanderChatPermission(for: .claude)
+        let generalDefault = permissionOverrides.map(\.generalDefault) ?? Prefs.shared.permissionMode
+        let resolved = resolveNewChatPermission(
+            engine: .claude,
+            predecessor: PermissionPredecessor(old),
+            engineDefault: engineDefault,
+            generalDefault: generalDefault
+        )
+        let permission = resolved.mode
         var created = createConversation(in: old.projectID)
         guard let index = conversations.firstIndex(where: { $0.id == created.id }) else { return (["ok": false, "error": "建立聊天室失敗"], nil) }
         conversations[index].title = name
@@ -281,17 +318,18 @@ extension Store {
         conversations[index].mcp = old.mcp
         conversations[index].model = model
         conversations[index].effort = nil
-        let permission = Prefs.shared.commanderChatPermission
         conversations[index].permissionMode = permission
         created = conversations[index]
         guard belongsToCommander(created, session: session) else {
             conversations.removeAll { $0.id == created.id }
             return (["ok": false, "error": "新聊天室未落在原總指揮下，已取消"], nil)
         }
-        EventLog.log("總指揮", "總指揮 \(session.name) 開了 \(created.title)，權限 \(permission ?? "default")（設定）")
+        EventLog.log("總指揮", "總指揮 \(session.name) 開了 \(created.title)，權限 \(permission)（\(resolved.source)）")
         return (["ok": true, "id": created.id.uuidString.lowercased(), "name": created.title,
                  "projectID": created.projectID.uuidString.lowercased(), "model": model,
-                 "mcp": McpMode.from(created.mcp).rawValue, "permissionMode": permission ?? "default"], created)
+                 "mcp": McpMode.from(created.mcp).rawValue,
+                 "permissionMode": permission,
+                 "permissionSource": resolved.source], created)
     }
 
     /// 確認後一次完成：舊聊天室封存釋名，新聊天室改回舊名。
@@ -461,7 +499,7 @@ extension Store {
 
     static func normalizeEffort(_ raw: String) -> (value: String?, error: String?) {
         let e = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["low", "medium", "high"].contains(e) ? (e, nil) : (nil, "--effort 只接受 low、medium、high")
+        return ["low", "medium", "high", "xhigh", "max"].contains(e) ? (e, nil) : (nil, "--effort 只接受 low、medium、high、xhigh、max")
     }
 
     /// codenv-todo model：改已存在聊天室的模型。權限同 rename（總指揮改底下的、任何聊天室改自己）；工作中的拒絕。
@@ -537,15 +575,21 @@ extension Store {
         liveModel[id] = nil
     }
 
-    /// 建一個聊天室放進呼叫者（要是總指揮聊天室）的總指揮底下，名字算總指揮取的；不擺進版面。回傳 ok 時帶 conversation
-    func commanderCreate(caller: String?, name raw: String, dir: String?, project: String? = nil, model rawModel: String? = nil, effort rawEffort: String? = nil, mcp rawMcp: String? = nil, topic rawTopic: String? = nil, area rawArea: String? = nil, worktree rawWorktree: String? = nil) -> (reply: [String: Any], conversation: Conversation?) {
+    /// 建一個聊天室放進呼叫者（要是總指揮聊天室或區長）的總指揮底下，名字算總指揮取的；不擺進版面。回傳 ok 時帶 conversation
+    func commanderCreate(
+        caller: String?,
+        name raw: String,
+        dir: String?,
+        project: String? = nil,
+        model rawModel: String? = nil,
+        effort rawEffort: String? = nil,
+        mcp rawMcp: String? = nil,
+        topic rawTopic: String? = nil,
+        area rawArea: String? = nil,
+        worktree rawWorktree: String? = nil,
+        permissionOverrides: CommanderPermissionOverrides? = nil
+    ) -> (reply: [String: Any], conversation: Conversation?) {
         func fail(_ m: String) -> ([String: Any], Conversation?) { (["ok": false, "error": m], nil) }
-        guard let me = callerInfo(caller) else { return fail("找不到你屬於哪個總指揮（要在 codenv 的聊天室裡跑）") }
-        let lead = areaLeadContext(caller: caller)
-        guard me.chief || lead != nil else { return fail("只有總指揮或區長能開新聊天室") }
-        if (rawTopic?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0) > Store.topicLimit { return fail("說明太長（上限 \(Store.topicLimit) 字）") }
-        let name = cleanName(raw)
-        guard !name.isEmpty else { return fail("要給新聊天室取名字") }
         // 總指揮開的分支預設 Sonnet（不跟 Prefs.defaultModel）；Fable 一律拒絕
         let nm = Store.normalizeModel((rawModel?.isEmpty == false) ? rawModel! : "sonnet")
         guard let newModel = nm.value else { return fail(nm.error ?? "模型不對") }
@@ -559,6 +603,46 @@ extension Store {
             guard let e = ne.value else { return fail(ne.error ?? "強度不對") }
             newEffort = e
         }
+        let config = CommanderCreateEngineConfig(
+            engine: .claude,
+            storedModel: newModel,
+            replyModel: newModel,
+            effort: newEffort,
+            mcp: newMcp,
+            includeEngineInReply: false
+        )
+        return commanderCreateInternal(
+            caller: caller,
+            name: raw,
+            dir: dir,
+            project: project,
+            topic: rawTopic,
+            area: rawArea,
+            worktree: rawWorktree,
+            engineConfig: config,
+            permissionOverrides: permissionOverrides
+        )
+    }
+
+    /// 共用內部建格流程（Claude 與非 Claude 引擎統一走這裡，單點 resolveNewChatPermission、單次寫入、單次 EventLog）。
+    func commanderCreateInternal(
+        caller: String?,
+        name raw: String,
+        dir: String?,
+        project: String? = nil,
+        topic rawTopic: String? = nil,
+        area rawArea: String? = nil,
+        worktree rawWorktree: String? = nil,
+        engineConfig: CommanderCreateEngineConfig,
+        permissionOverrides: CommanderPermissionOverrides? = nil
+    ) -> (reply: [String: Any], conversation: Conversation?) {
+        func fail(_ m: String) -> ([String: Any], Conversation?) { (["ok": false, "error": m], nil) }
+        guard let me = callerInfo(caller) else { return fail("找不到你屬於哪個總指揮（要在 codenv 的聊天室裡跑）") }
+        let lead = areaLeadContext(caller: caller)
+        guard me.chief || lead != nil else { return fail("只有總指揮或區長能開新聊天室") }
+        if (rawTopic?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0) > Store.topicLimit { return fail("說明太長（上限 \(Store.topicLimit) 字）") }
+        let name = cleanName(raw)
+        guard !name.isEmpty else { return fail("要給新聊天室取名字") }
         if nameTaken(name, in: me.session, except: nil) { return fail("這個總指揮底下已經有叫「\(name)」的聊天室，換一個名字") }
         guard var g = groupOf(me.caller) else { return fail("找不到總指揮聊天室所在的組") }
         // 這次呼叫新建的資料夾與子群組：後面任何一步失敗都要全部回復，不留孤兒
@@ -622,6 +706,25 @@ extension Store {
             if let ex = projects.first(where: { $0.path == sf }) { pid = ex.id }
             else { let np = addProject(path: sf); pid = np.id; if madeProject == nil { madeProject = np.id } }
         } else { pid = me.caller.projectID }
+
+        // 先找同名已封存舊格（規格 §10.4：同總指揮；區長限本區；multi 限同 projectID），再單點決策權限。
+        let predecessor = findArchivedPredecessor(
+            named: name,
+            in: me.session,
+            areaLead: lead,
+            projectID: commanderIsMulti(me.session) ? pid : nil
+        )
+        let engineDefault = permissionOverrides.map { $0.engineDefault(for: engineConfig.engine) }
+            ?? Prefs.shared.commanderChatPermission(for: engineConfig.engine)
+        let generalDefault = permissionOverrides.map(\.generalDefault) ?? Prefs.shared.permissionMode
+        let resolved = resolveNewChatPermission(
+            engine: engineConfig.engine,
+            predecessor: predecessor.map(PermissionPredecessor.init),
+            engineDefault: engineDefault,
+            generalDefault: generalDefault
+        )
+        let permission = resolved.mode
+
         let keepSelected = selectedProject
         var c = createConversation(in: pid)
         selectedProject = keepSelected               // 新建不要順手改掉使用者目前選的資料夾
@@ -631,10 +734,9 @@ extension Store {
         conversations[i].renamed = true
         conversations[i].namedByCommander = true
         if let t = Store.cleanTopic(rawTopic ?? "") { conversations[i].topic = t; conversations[i].topicByCommander = true }
-        conversations[i].model = newModel
-        conversations[i].mcp = newMcp == .full ? nil : newMcp.rawValue
-        conversations[i].effort = newEffort          // 不沿用 Prefs.defaultEffort（Sonnet 不一定支援）
-        let permission = Prefs.shared.commanderChatPermission
+        conversations[i].model = engineConfig.storedModel
+        conversations[i].mcp = engineConfig.mcp == .full ? nil : engineConfig.mcp.rawValue
+        conversations[i].effort = engineConfig.effort          // 不沿用 Prefs.defaultEffort（Sonnet 不一定支援）
         conversations[i].permissionMode = permission
         c = conversations[i]
         guard belongsToCommander(c, session: me.session) else {
@@ -649,7 +751,7 @@ extension Store {
                 conversations.removeAll { $0.id == c.id }; selectedProject = keepSelected; rollback()
                 return fail("找不到聊天室所屬專案，無法建立 worktree")
             }
-            do { worktreeAssignment = try CommanderWorktree.assign(repoDirectory: repoDirectory, branch: branch, engine: "claude", isNewChat: true) }
+            do { worktreeAssignment = try CommanderWorktree.assign(repoDirectory: repoDirectory, branch: branch, engine: engineConfig.engine.rawValue, isNewChat: true) }
             catch {
                 conversations.removeAll { $0.id == c.id }; selectedProject = keepSelected; rollback()
                 return fail(error.localizedDescription)
@@ -660,8 +762,20 @@ extension Store {
                 c = conversations[wi]
             }
         }
-        EventLog.log("總指揮", "總指揮 \(me.session.name) 開了 \(name)，權限 \(permission ?? "default")（設定）")
-        var reply: [String: Any] = ["ok": true, "name": name, "id": String(c.id.uuidString.prefix(8)).lowercased(), "model": newModel, "mcp": newMcp.rawValue, "permissionMode": permission ?? "default"]
+        EventLog.log("總指揮", "總指揮 \(me.session.name) 開了 \(name)，權限 \(permission)（\(resolved.source)）")
+        var reply: [String: Any] = [
+            "ok": true,
+            "name": name,
+            "id": String(c.id.uuidString.prefix(8)).lowercased(),
+            "model": engineConfig.replyModel,
+            "permissionMode": permission,
+            "permissionSource": resolved.source
+        ]
+        if engineConfig.includeEngineInReply {
+            reply["engine"] = engineConfig.engine.rawValue
+        } else {
+            reply["mcp"] = engineConfig.mcp.rawValue
+        }
         if let worktreeAssignment { reply["worktreePath"] = worktreeAssignment.path; reply["worktreeBranch"] = worktreeAssignment.branch }
         return (reply, c)
     }

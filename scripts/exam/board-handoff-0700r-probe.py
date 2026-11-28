@@ -130,7 +130,7 @@ class C218(Board):
         collab = self.write_collab("clean", [self.step("s1", reviewDir=str(repo), reviewBase=base)])
         r = self.call(collab, ["step", "s1", "完成"], fake="ERROR", enabled="1")
         self.check("沒有 diff：exit code", r.returncode, 0)
-        self.check("沒有 diff：沒有送阿公審查", "已送阿公審查" in r.stdout + r.stderr, False)
+        self.check("沒有 diff：沒有送 Carbon 審查", "已送 Carbon 審查" in r.stdout + r.stderr, False)
         self.true("沒有 diff：明確提示（stdout 或 stderr 非空）", (r.stdout + r.stderr).strip())
         st = self.status(collab, "s1")
         self.check("沒有 diff：步驟直接完成（沿用 07-3，不卡住）", st.get("state"), "done")
@@ -141,7 +141,7 @@ class C218(Board):
         plain.mkdir()
         collab = self.write_collab("plain", [self.step("s2", reviewDir=str(plain))])
         r = self.call(collab, ["step", "s2", "完成"], fake="ERROR", enabled="1")
-        self.check("非 git 資料夾：沒有送阿公審查", "已送阿公審查" in r.stdout + r.stderr, False)
+        self.check("非 git 資料夾：沒有送 Carbon 審查", "已送 Carbon 審查" in r.stdout + r.stderr, False)
         self.true("非 git 資料夾：明確提示", (r.stdout + r.stderr).strip())
         self.check("非 git 資料夾：步驟完成", self.status(collab, "s2").get("state"), "done")
         self.true("非 git 資料夾：備註記下「未送審」", "未送審" in str(self.raw_step(collab, "s2").get("note", "")))
@@ -153,13 +153,13 @@ class C218(Board):
         self.git(repo, "commit", "-q", "-am", "分支變更")
         collab = self.write_collab("branch", [self.step("s3", reviewDir=str(repo))])
         r = self.call(collab, ["step", "s3", "完成"], fake="PASS", enabled="1")
-        self.true("分支已 commit、沒存基準：仍送審（推論：施工方結果檔描述改用跟 main 的分岔點）", "已送阿公審查" in r.stdout)
+        self.true("分支已 commit、沒存基準：仍送審（推論：施工方結果檔描述改用跟 main 的分岔點）", "已送 Carbon 審查" in r.stdout)
         self.check("分支已 commit：假 PASS 後完成", self.settle(collab, "s3").get("state"), "done")
 
         repo, _ = self.make_repo("onmain")
         collab = self.write_collab("onmain", [self.step("s4", reviewDir=str(repo))])
         r = self.call(collab, ["step", "s4", "完成"], fake="PASS", enabled="1")
-        self.check("在 main 上沒變更、沒存基準：不送審", "已送阿公審查" in r.stdout, False)
+        self.check("在 main 上沒變更、沒存基準：不送審", "已送 Carbon 審查" in r.stdout, False)
         self.check("在 main 上沒變更：步驟完成", self.status(collab, "s4").get("state"), "done")
         return self.finish()
 
@@ -209,7 +209,7 @@ class C219(Board):
         with open(repo / "tracked.txt", "a", encoding="utf-8") as f:
             f.write("收回後再改一行\n")
         r = self.call(collab, ["step", "u-old", "完成"], fake="PASS", enabled="1")
-        self.true("收回後可重新送審", "已送阿公審查" in r.stdout)
+        self.true("收回後可重新送審", "已送 Carbon 審查" in r.stdout)
         self.check("重新送審後完成", self.settle(collab, "u-old").get("state"), "done")
         return self.finish()
 

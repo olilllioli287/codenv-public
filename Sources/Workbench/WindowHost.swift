@@ -588,6 +588,19 @@ final class TabBar: NSView {
     /// 重建會把手上正在拖的那顆換掉（放開時找不到它：換順序失效、拉進畫面的藍色遮罩收不掉），新按鈕拖曳中也不排版（整排看起來消失）
     fileprivate var held = false
     private var deferredUpdate: (() -> Void)?
+    private var clickSequence = TabClickSequenceState()
+    private var lastUpdateSession: String?
+    private var lastUpdateTabCount: Int?
+
+    fileprivate func recordTabFirstDown(index: Int, wasActive: Bool) {
+        clickSequence.recordFirstDown(tabIndex: index, wasActive: wasActive)
+    }
+    fileprivate func clearTabFirstDown() {
+        clickSequence.reset()
+    }
+    fileprivate func shouldRenameTab(index: Int, clickCount: Int) -> Bool {
+        clickSequence.shouldRename(tabIndex: index, clickCount: clickCount)
+    }
     fileprivate func flushDeferred() {
         guard !held, dragging == nil, let f = deferredUpdate else { return }
         deferredUpdate = nil
@@ -600,6 +613,14 @@ final class TabBar: NSView {
             return
         }
         deferredUpdate = nil     // 這次是最新的：之前壓著的舊參數不要再套（不然換完順序又被舊的蓋回去）
+        // 換 Session、分頁數變動、或原本點在現用分頁卻被外部切走時清空連點記錄；
+        // 單純因第一下點非現用分頁而切過去時保留（wasActiveAtFirstDown == false），讓緊接而來的 clickCount == 2 不誤觸改名。
+        if lastUpdateSession != session || lastUpdateTabCount != tabs.count
+            || (clickSequence.wasActiveAtFirstDown && clickSequence.firstDownTabIndex != current) {
+            clickSequence.reset()
+        }
+        lastUpdateSession = session
+        lastUpdateTabCount = tabs.count
         currentTab = current
         // 聊天進行中 store 一直變、這裡一直重建：分頁還是同一排就讓計時繼續跑，不然永遠等不到 1.5 秒
         if let i = springTab, tabs.count != buttons.count || i == current {
@@ -735,6 +756,7 @@ final class TabBar: NSView {
     func cancelDrag() {
         dragTarget = nil
         dragging = nil
+        clickSequence.reset()
         for b in buttons { b.alphaValue = 1; b.layer?.shadowOpacity = 0 }
         DispatchQueue.main.async { [weak self] in self?.flushDeferred() }
         showTear(nil, accent: tearGhost.accent)
@@ -845,6 +867,21 @@ final class TabBar: NSView {
     }
     @objc private func newTab() { onNew?() }
     @objc private func toggleSidebar() { onToggleSidebar?() }
+    /// 計算分頁文字標籤在按鈕內的 frame：依實際字型與 fittingSize 決定高度並保留下緣緩衝，
+    /// 避免 uiScale ≥ 1.15 或中文筆畫／拉丁字母下緣被固定 16pt 裁切。
+    static func tabLabelFrame(in bounds: NSRect, fittingHeight: CGFloat, font: NSFont?) -> NSRect {
+        let lx: CGFloat = 10
+        let fontHeight = font.map { $0.ascender - $0.descender + $0.leading } ?? 0
+        let needed = ceil(max(fittingHeight, fontHeight)) + 2
+        let lh = min(bounds.height, max(16, needed))
+        return NSRect(
+            x: lx,
+            y: floor((bounds.height - lh) / 2),
+            width: max(0, bounds.width - lx - 22),
+            height: lh
+        )
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // 側欄收起／打開（分隔線移動）時重排，按鈕才會讓開紅黃綠
@@ -913,6 +950,7 @@ private final class TabButton: NSView {
     var onClose: (() -> Void)?
     private let label: NSTextField = { let l = NoDragLabel(); l.isEditable = false; l.isSelectable = false; l.isBordered = false; l.drawsBackground = false; return l }()
     private let x = NSButton()
+    private let tabIndex: Int
     private let selected: Bool
     private var hover = false { didSet { x.isHidden = chief || !(hover || selected); needsDisplay = true } }
     /// 總指揮方塊：整塊填滿主題色、沒有名字、沒有 ×
@@ -923,12 +961,15 @@ private final class TabButton: NSView {
     var flashing = false { didSet { needsDisplay = true } }
     private let accent: NSColor
     init(index: Int, title: String, selected: Bool, accent: NSColor, chief: Bool = false) {
-        self.selected = selected; self.accent = accent; self.chief = chief
+        self.tabIndex = index; self.selected = selected; self.accent = accent; self.chief = chief
         super.init(frame: .zero)
         label.stringValue = title
         label.font = .systemFont(ofSize: 12 * UIScale.shared.f, weight: selected ? .semibold : .regular)
         label.textColor = selected ? .labelColor : Theme.secondaryTextColor
         label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        label.cell?.usesSingleLineMode = true
+        label.cell?.truncatesLastVisibleLine = true
         addSubview(label)
         x.isBordered = false
         x.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: L("關掉這個 Window"))?.withSymbolConfiguration(.init(pointSize: 9, weight: .medium))
@@ -944,8 +985,7 @@ private final class TabButton: NSView {
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
         super.layout()
-        let lx: CGFloat = 10
-        label.frame = NSRect(x: lx, y: (bounds.height - 16) / 2, width: bounds.width - lx - 22, height: 16)
+        label.frame = TabBar.tabLabelFrame(in: bounds, fittingHeight: label.fittingSize.height, font: label.font)
         x.frame = NSRect(x: bounds.width - 20, y: (bounds.height - 14) / 2, width: 14, height: 14)
     }
     override func draw(_ dirtyRect: NSRect) {
@@ -980,7 +1020,15 @@ private final class TabButton: NSView {
         return v === x ? v : (v == nil ? nil : self)
     }
     override func mouseDown(with e: NSEvent) {
-        if e.clickCount == 2 && !chief { onDoubleClick?(); return }
+        if e.clickCount == 1, let bar = superview as? TabBar {
+            bar.recordTabFirstDown(index: tabIndex, wasActive: selected)
+        }
+        if e.clickCount == 2 && !chief {
+            let shouldRename = (superview as? TabBar)?.shouldRenameTab(index: tabIndex, clickCount: e.clickCount)
+                ?? TabDoubleClickPolicy.shouldRename(wasActiveAtFirstDown: selected, clickCount: e.clickCount)
+            if shouldRename { onDoubleClick?() }
+            return
+        }
         guard let bar = superview as? TabBar, let w = window, !(chief && bar.index(of: self) == nil) else { onClick?(); return }
         // 放開前沒拖超過 4 點：就是點一下（切到這個 Window）
         // 左右拖＝換順序；往下拖出分頁列＝把這個 Window（只有一格的）拉進目前畫面的左／右／上／下半
@@ -994,6 +1042,7 @@ private final class TabButton: NSView {
             if ev.type == .leftMouseUp { break }
             let dx = last.x - start.x
             if !dragging && abs(dx) < 4 && abs(last.y - start.y) < 4 { continue }
+            if !dragging { bar.clearTabFirstDown() }
             dragging = true
             if let i = bar.index(of: self) { bar.onOutside?(i, w.convertPoint(toScreen: last), bar.isOutsideWindow(last, w)) }
             let below = bar.convert(last, from: nil).y < -6
@@ -1052,7 +1101,14 @@ final class WindowHost: NSViewController {
     private func retirePetColumn() { if petColumn.superview != nil { petColumn.isHidden = true } }
     /// 中間聊天欄在螢幕上的範圍
     var chatScreenRect: NSRect? { body.window.map { $0.convertToScreen(body.convert(body.bounds, to: nil)) } }
-    private lazy var timersHost = PetTimersHost(rootView: PetTimersView())
+    private lazy var timersHost: PetTimersHost = {
+        let host = PetTimersHost(rootView: PetTimersView())
+        host.onHeightChange = { [weak self] in
+            guard let self, self.commanderRight, !RightPanelModel.shared.petSlotOn else { return }   // 只有桌寵空位關著才要讓位（有空位時進度列在空位裡，不能重排，不然會互相改高度）
+            self.layoutPetSlot()
+        }
+        return host
+    }()
     /// 右側欄位：上面放用量（token），最下面是桌寵格子；所有 Pane 都在它左邊
     private let petColumn = PetColumnView()
     private var petColumnProgress: CGFloat?
@@ -1090,6 +1146,10 @@ final class WindowHost: NSViewController {
     /// 桌寵空位的高度：總指揮模式可以關掉（右欄分頁列右邊的小腳印）
     private func petSlotHeight(_ size: NSSize, _ h: CGFloat) -> CGFloat {
         commanderRight && !RightPanelModel.shared.petSlotOn ? 0 : min(size.height, h)
+    }
+    /// 桌寵空位關掉時，進度列（計時器）自己撐出來的高度要從右欄上半扣掉，不然會蓋住最下面的 Ports 列；有桌寵空位時進度列在空位裡，不扣
+    private func timersReserve(slotH: CGFloat, columnHeight h: CGFloat) -> CGFloat {
+        slotH == 0 ? PetTimersHost.neededHeight(parentHeight: h) : 0
     }
     /// 右欄寬度：樹模式＝桌寵格的寬；總指揮模式至少是右欄自己記的寬度（可拖左緣調整）
     private func columnRoom(_ size: NSSize) -> CGFloat {
@@ -1274,7 +1334,10 @@ final class WindowHost: NSViewController {
     }
 
     /// 桌寵位置：視窗最右邊一條固定欄位（寬＝桌寵格子的寬），最下面是格子、上面是用量；Pane 都排在它左邊，不會被蓋到
+    /// 測試用：layoutPetSlot 被呼叫幾次（C580 用來確認進度列高度變動不會無限互相重排）
+    static var debugLayoutPetSlotCalls = 0
     func layoutPetSlot() {
+        Self.debugLayoutPetSlotCalls &+= 1
         guard isViewLoaded else { return }
         if petColumnTogglePending { return }
         if let animation = petColumnAnimation, let progress = petColumnProgress {
@@ -1310,9 +1373,10 @@ final class WindowHost: NSViewController {
             if timersHost.superview !== petColumn { petColumn.addSubview(timersHost) }
             PetTimers.shared.start()
             let timerBase = max(0, slotH - 6 - (slotH >= PetSlotView.termSize * 2 + 6 + 14 ? PetSlotView.termSize * 2 + 16 : slotH >= PetSlotView.termSize + 14 ? PetSlotView.termSize + 10 : 0))
-            timersHost.frame = NSRect(x: 0, y: 0, width: floor(colW / 2), height: timerBase)
+            let reserve = timersReserve(slotH: slotH, columnHeight: h)
+            timersHost.frame = NSRect(x: 0, y: 0, width: floor(colW / 2), height: PetTimersHost.layoutHeight(taskCount: PetTimers.shared.model.tasks.count, timerBase: timerBase, slotH: slotH, parentHeight: h))   // 桌寵空位關著時高度維持進度列撐出的高度，且要跟 resizeForTasks 想要的一樣，不然兩邊互相改高度無限遞迴
             timersHost.setMinimumHeight(timerBase)
-            topColumnView.frame = NSRect(x: 0, y: slotH, width: colW, height: max(0, h - slotH))
+            topColumnView.frame = NSRect(x: 0, y: slotH + reserve, width: colW, height: max(0, h - slotH - reserve))
             petView.needsDisplay = true
             petColumn.needsDisplay = true
         } else {
@@ -1409,9 +1473,10 @@ final class WindowHost: NSViewController {
         petView.frame = NSRect(x: 0, y: 0, width: width, height: slotH)
         if timersHost.superview !== petColumn { petColumn.addSubview(timersHost) }
         let timerBase = max(0, slotH - 6 - (slotH >= PetSlotView.termSize * 2 + 6 + 14 ? PetSlotView.termSize * 2 + 16 : slotH >= PetSlotView.termSize + 14 ? PetSlotView.termSize + 10 : 0))
-        timersHost.frame = NSRect(x: 0, y: 0, width: floor(width / 2), height: timerBase)
+        let reserve = timersReserve(slotH: slotH, columnHeight: h)
+        timersHost.frame = NSRect(x: 0, y: 0, width: floor(width / 2), height: PetTimersHost.layoutHeight(taskCount: PetTimers.shared.model.tasks.count, timerBase: timerBase, slotH: slotH, parentHeight: h))
         timersHost.setMinimumHeight(timerBase)
-        topColumnView.frame = NSRect(x: 0, y: slotH, width: width, height: max(0, h - slotH))
+        topColumnView.frame = NSRect(x: 0, y: slotH + reserve, width: width, height: max(0, h - slotH - reserve))
         petView.needsDisplay = true
         petColumn.needsDisplay = true
     }

@@ -98,8 +98,19 @@ enum WindowDiag {
     private static var alphaScanDebounceByTrigger: [String: DispatchWorkItem] = [:]
     private static var alphaScanSequence = 0
 
-    // 第 2 輪 C：點 Dock 救援第一階段（只在異常時跑 3 步，含 60s 冷卻、進行中防重入、每次啟動 5 次上限）
+    // 第 2 輪 C：點 Dock 救援第一階段（只在異常時跑 3 步，含 2s 冷卻、進行中防重入、不設每次啟動上限）
     private static var rescueCoordinator = WindowRescueCoordinator()
+
+    // Space 診斷（純唯讀）：activeSpaceDidChange 節流與救援步驟 1 還原後 +0.3s/+3s 一次性快照
+    private static var spaceDiagRateLimiter = WindowDiagRateLimiter(
+        minIntervalPerKey: 0.5,
+        windowDuration: 60.0,
+        maxPerKeyInWindow: 20,
+        maxTotalInWindow: 20
+    )
+    private static var activeSpaceSuppressedCount = 0
+    private static var activeSpaceSuppressedFlushWork: DispatchWorkItem?
+    private static var postRescueSpaceDiagWorks: [UUID: DispatchWorkItem] = [:]
 
     /// 在視窗建好後呼叫（主執行緒）：記一筆 baseline 並註冊該視窗的觀察器；對同一視窗重裝才清舊狀態，不影響其他視窗
     static func install(on window: NSWindow) {
@@ -678,6 +689,7 @@ enum WindowDiag {
             queue: .main
         ) { _ in
             MainActor.assumeIsolated {
+                recordActiveSpaceDidChange()
                 evaluateStuckMonitorNow()
             }
         }
@@ -699,6 +711,7 @@ enum WindowDiag {
             workspaceObserverToken = nil
         }
         cancelPendingStuckCheck()
+        resetSpaceDiagState()
         stopFocusSourceObservers()
         stopAlphaScanObservers()
         rescueCoordinator.cancelAndReset(resetHistory: false)
@@ -1402,6 +1415,119 @@ enum WindowDiag {
         )
     }
 
+    // MARK: - Space 診斷（純唯讀：activeSpaceDidChange 事件日誌＋救援步驟 1 還原後 +0.3s/+3s 追蹤）
+
+    private static func recordActiveSpaceDidChange() {
+        guard let mainWindow = monitoredMainWindow else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if spaceDiagRateLimiter.allow(key: "activeSpaceDidChange", at: now) {
+            let suppressed = activeSpaceSuppressedCount
+            activeSpaceSuppressedCount = 0
+            activeSpaceSuppressedFlushWork?.cancel()
+            activeSpaceSuppressedFlushWork = nil
+            let line = buildSpaceDiagLine(
+                window: mainWindow,
+                trigger: "activeSpaceDidChange",
+                suppressedCount: suppressed
+            )
+            EventLog.log(WindowSnapshotFormatter.diagnosticCategory, line)
+        } else {
+            activeSpaceSuppressedCount += 1
+            scheduleActiveSpaceSuppressedFlush()
+        }
+    }
+
+    private static func scheduleActiveSpaceSuppressedFlush() {
+        guard activeSpaceSuppressedFlushWork == nil else { return }
+        let work = DispatchWorkItem {
+            MainActor.assumeIsolated {
+                activeSpaceSuppressedFlushWork = nil
+                let count = activeSpaceSuppressedCount
+                activeSpaceSuppressedCount = 0
+                guard count > 0, monitoredMainWindow != nil else { return }
+                let line = WindowDiagFieldsFormatter.formatSpaceDiagSuppressedLine(
+                    trigger: "activeSpaceDidChange",
+                    suppressedCount: count
+                )
+                EventLog.log(WindowSnapshotFormatter.diagnosticCategory, line)
+            }
+        }
+        activeSpaceSuppressedFlushWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+    }
+
+    private static func resetSpaceDiagState() {
+        spaceDiagRateLimiter.reset()
+        activeSpaceSuppressedCount = 0
+        activeSpaceSuppressedFlushWork?.cancel()
+        activeSpaceSuppressedFlushWork = nil
+        for work in postRescueSpaceDiagWorks.values {
+            work.cancel()
+        }
+        postRescueSpaceDiagWorks.removeAll()
+    }
+
+    private static func buildSpaceDiagLine(
+        window: NSWindow,
+        trigger: String,
+        suppressedCount: Int = 0
+    ) -> String {
+        let mainOnActiveSpace = window.isOnActiveSpace
+        let mainOccVisible = window.occlusionState.contains(.visible)
+        let mainWsOnscreen = queryWindowServerOnscreen(from: queryWindowServerInfo(for: window))
+        let sheetInfo: WindowDiagSpaceSheetInfo? = window.attachedSheet.map { sheet in
+            WindowDiagSpaceSheetInfo(
+                windowNumber: sheet.windowNumber,
+                className: String(describing: type(of: sheet)),
+                isOnActiveSpace: sheet.isOnActiveSpace,
+                occVisible: sheet.occlusionState.contains(.visible),
+                wsOnscreen: queryWindowServerOnscreen(from: queryWindowServerInfo(for: sheet))
+            )
+        }
+        let childrenInfo: [WindowDiagSpaceChildInfo] = (window.childWindows ?? []).enumerated().map { idx, child in
+            let childWsOnscreen: Bool? = idx < WindowDiagFieldsFormatter.maxSpaceDiagChildren
+                ? queryWindowServerOnscreen(from: queryWindowServerInfo(for: child))
+                : nil
+            return WindowDiagSpaceChildInfo(
+                windowNumber: child.windowNumber,
+                isOnActiveSpace: child.isOnActiveSpace,
+                occVisible: child.occlusionState.contains(.visible),
+                wsOnscreen: childWsOnscreen
+            )
+        }
+        return WindowDiagFieldsFormatter.formatSpaceDiagLine(
+            trigger: trigger,
+            mainOnActiveSpace: mainOnActiveSpace,
+            mainOccVisible: mainOccVisible,
+            mainWsOnscreen: mainWsOnscreen,
+            sheet: sheetInfo,
+            children: childrenInfo,
+            screenCount: NSScreen.screens.count,
+            suppressedCount: suppressedCount
+        )
+    }
+
+    private static func schedulePostRescueStep1SpaceDiag(window: NSWindow, attempt: Int) {
+        let checkpoints: [(delay: TimeInterval, trigger: String)] = [
+            (0.3, "救援#\(attempt)步驟1還原+0.3s"),
+            (3.0, "救援#\(attempt)步驟1還原+3s"),
+        ]
+        for checkpoint in checkpoints {
+            let workID = UUID()
+            let trigger = checkpoint.trigger
+            let work = DispatchWorkItem { [weak window] in
+                MainActor.assumeIsolated {
+                    postRescueSpaceDiagWorks.removeValue(forKey: workID)
+                    guard let window else { return }
+                    let line = buildSpaceDiagLine(window: window, trigger: trigger)
+                    EventLog.log(WindowSnapshotFormatter.diagnosticCategory, line)
+                }
+            }
+            postRescueSpaceDiagWorks[workID] = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + checkpoint.delay, execute: work)
+        }
+    }
+
     // MARK: - 第 2 輪 C：點 Dock 救援第一階段
 
     /// 由 AppDelegate.applicationShouldHandleReopen 呼叫：正常狀態完全不動視窗、不記「視窗救援」；
@@ -1520,6 +1646,11 @@ enum WindowDiag {
                 )
             }
             return WindowDiag.measureRescueState(for: window, applyOverride: applyOverride)
+        }
+
+        func didRestoreStep1CollectionBehavior(attempt: Int, source: String) {
+            guard let window else { return }
+            WindowDiag.schedulePostRescueStep1SpaceDiag(window: window, attempt: attempt)
         }
     }
 }

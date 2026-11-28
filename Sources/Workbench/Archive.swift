@@ -37,6 +37,36 @@ extension Store {
         return Date().timeIntervalSince(lastTouched(c)) > Store.archiveAfter
     }
 
+    /// 找同名已封存舊格（規格 §10.4）：
+    /// - 僅在同一個總指揮（belongsToCommander）的真實聊天室（Store.isChat、排除總指揮本人）內搜尋
+    /// - 區長呼叫時只找自己管轄區內（groupOf == areaLead.area.id）
+    /// - 多子專案型呼叫時只找同 projectID
+    /// - 條件：title 相同且 isArchived 為真；多格取 lastTouched 最新者，平手取 id 字典序（確定性）
+    func findArchivedPredecessor(
+        named name: String,
+        in session: SessionLayout,
+        areaLead: AreaLeadContext? = nil,
+        projectID: UUID? = nil,
+        excluding excludedID: UUID? = nil
+    ) -> Conversation? {
+        let candidates = conversations(inCommander: session).filter { c in
+            guard Store.isChat(c),
+                  c.id != session.chief,
+                  c.id != excludedID,
+                  c.title == name,
+                  isArchived(c) else { return false }
+            if let areaLead, groupOf(c) != areaLead.area.id { return false }
+            if let projectID, c.projectID != projectID { return false }
+            return true
+        }
+        return candidates.max { lhs, rhs in
+            let lDate = lastTouched(lhs)
+            let rDate = lastTouched(rhs)
+            if lDate != rDate { return lDate < rDate }
+            return lhs.id.uuidString.lowercased() > rhs.id.uuidString.lowercased()
+        }
+    }
+
     /// 右鍵「封存」／「取消封存」
     func setArchived(_ id: UUID, _ on: Bool) {
         guard let i = conversations.firstIndex(where: { $0.id == id }) else { return }
@@ -44,7 +74,9 @@ extension Store {
         // 取消封存：當作剛碰過，不然一個禮拜沒碰的規則又會馬上把它收回去
         if !on { conversations[i].lastOpened = Date() }
         if on {
+            // 封存絕不刪除未送達／不確定派工 outbox 原文；只清除進行中旗標並通知派工者已保留（僅 --discard 才刪）。
             clearInterrupted(id)
+            preserveDispatchesOnArchive(conversationID: id)
             pruneBundles()
             archiveReadmeIfNeeded(id)
         }

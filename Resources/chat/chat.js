@@ -481,6 +481,7 @@
       this.turn = null;
       this.msgs = new Map();   // message.id → {blocks:[], byIndex: Map}
       this.curMsg = null;
+      this.replyTime = null;
       this.onStep = null;      // 子代理：有新工具時通知 Task 卡片
     }
     getTurn() {
@@ -508,7 +509,7 @@
       this.group = null;
       g.end(forced);
     }
-    endTurn() { this.closeGroup(false); if (this.main && this.turn) addTurnCopy(this.turn); this.turn = null; this.quoteID = null; }
+    endTurn() { this.closeGroup(false); if (this.main && this.turn) addTurnCopy(this.turn, this.replyTime); this.turn = null; this.quoteID = null; this.replyTime = null; }
     msg(id) {
       id = id || this.curMsg || '_';
       let m = this.msgs.get(id);
@@ -1707,6 +1708,32 @@
     S.ctxMain.endTurn();
     return n;
   }
+  function retryTemplate(text) {
+    return String(text || '').replace(/\d+(?:\.\d+)?/g, '#');
+  }
+  function retryNotice(text) {
+    text = String(text || '');
+    const tpl = retryTemplate(text);
+    const last = log.lastElementChild;
+    if (last && last.classList.contains('retry-notice') && !last.dataset.retryClosed && last.dataset.retryTpl === tpl) {
+      if (last.dataset.retryRaw === text) {
+        const count = (Number(last.dataset.retryCount) || 1) + 1;
+        last.dataset.retryCount = String(count);
+        last.textContent = `${text}（×${count}）`;
+      } else {
+        last.dataset.retryRaw = text;
+        last.dataset.retryCount = '1';
+        last.textContent = text;
+      }
+      S.ctxMain.endTurn();
+      return last;
+    }
+    const n = notice(text, 'warn retry-notice');
+    n.dataset.retryTpl = tpl;
+    n.dataset.retryRaw = text;
+    n.dataset.retryCount = '1';
+    return n;
+  }
   // 看板佇列提示是模型輸入的一部分，但畫面上獨立顯示，不切斷目前正在串流的回合。
   function queuedNotice(text, parent = log) {
     const n = el('div', 'notice queued-notice');
@@ -1869,6 +1896,31 @@
     }
     log.appendChild(t);
   }
+  function formatReplyTime(ts, nowDate = new Date()) {
+    if (typeof ts !== 'string' || !ts.trim()) return null;
+    const d = new Date(ts);
+    if (!Number.isFinite(d.getTime())) return null;
+    const hour = d.getHours();
+    const minute = String(d.getMinutes()).padStart(2, '0');
+    const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+    const clock = `${hour12}:${minute}`;
+    let timePart;
+    if (hour <= 4) timePart = L`凌晨 ${clock}`;
+    else if (hour <= 11) timePart = L`早上 ${clock}`;
+    else if (hour === 12) timePart = L`中午 ${clock}`;
+    else if (hour <= 17) timePart = L`下午 ${clock}`;
+    else timePart = L`晚上 ${clock}`;
+    const y = d.getFullYear(), m = d.getMonth() + 1, day = d.getDate();
+    if (y === nowDate.getFullYear() && m === nowDate.getMonth() + 1 && day === nowDate.getDate()) return timePart;
+    if (y !== nowDate.getFullYear()) return `${y}/${m}/${day} ${timePart}`;
+    return `${m}/${day} ${timePart}`;
+  }
+  function resolveReplyTime(o) {
+    if (!o || typeof o !== 'object') return null;
+    if (typeof o.replyTimeLabel === 'string' && o.replyTimeLabel) return o.replyTimeLabel;
+    if (o.timestamp) return formatReplyTime(o.timestamp);
+    return null;
+  }
   function turnFooter(o) {
     const turn = S.ctxMain.turn;
     const stopped = S.interrupted;
@@ -1876,13 +1928,16 @@
     const parts = [];
     if (!stopped && !isErr) parts.push(L('完成'));
     if (o.duration_ms) parts.push(fmtDur(o.duration_ms));
+    const timeLabel = resolveReplyTime(o);
+    if (timeLabel) parts.push(timeLabel);
     // 不顯示 total_cost_usd：訂閱登入時那只是「換算成 API 價格」的估計，不會真的收費，顯示出來容易誤會
     if (isErr) {
       const msg = o.result || (Array.isArray(o.errors) && o.errors.join('；')) || ({ error_max_turns: L('達到回合上限'), error_during_execution: L('執行中發生錯誤'), error_max_budget_usd: L('達到花費上限') }[o.subtype]) || L('發生錯誤');
       const n = (turn || log).appendChild(el('div', 'turn-foot err'));
-      n.textContent = msg + (parts.length ? ' · ' + parts.join(' · ') : '');
+      n.appendChild(el('span', 'turn-foot-meta', msg + (parts.length ? ' · ' + parts.join(' · ') : '')));
     } else if (turn) {
-      turn.appendChild(el('div', 'turn-foot', parts.join(' · ')));
+      const foot = turn.appendChild(el('div', 'turn-foot'));
+      if (parts.length) foot.appendChild(el('span', 'turn-foot-meta', parts.join(' · ')));
     }
   }
   const selectedQuotes = new Map();
@@ -1891,7 +1946,7 @@
   function orderedQuotes() {
     return Q.ordered(selectedQuotes.values(), [...document.querySelectorAll('.turn[data-qid]')].map((t) => t.dataset.qid));
   }
-  function renderQuotes(notify = true) {
+  function renderQuotes(notify = true, source = 'sync') {
     if (!quoteTray) {
       quoteTray = document.body.appendChild(el('div', 'quote-tray'));
       quoteTray.setAttribute('aria-label', L('已引用的訊息'));
@@ -1904,7 +1959,7 @@
       const chip = quoteTray.appendChild(el('button', 'quote-chip', quoteLabel(q) + ' ×'));
       chip.type = 'button';
       chip.setAttribute('aria-label', L('移除引用') + ' ' + quoteLabel(q));
-      chip.addEventListener('click', () => { selectedQuotes.delete(q.qid); renderQuotes(); });
+      chip.addEventListener('click', () => { selectedQuotes.delete(q.qid); renderQuotes(true, 'chip-remove'); });
     }
     for (const t of document.querySelectorAll('.turn[data-qid]')) {
       const on = selectedQuotes.has(t.dataset.qid);
@@ -1912,7 +1967,7 @@
       const b = t.querySelector('.quote-toggle');
       if (b) b.setAttribute('aria-pressed', String(on));
     }
-    if (notify) post({ type: 'quotes', items: items.map(({ qid, role, text }) => ({ qid, role, text })) });
+    if (notify) post({ type: 'quotes', source, items: items.map(({ qid, role, text }) => ({ qid, role, text })) });
   }
   function addQuoteButton(turn, foot) {
     if (foot.querySelector('.quote-toggle')) return;
@@ -1935,7 +1990,7 @@
         const text = user ? (turn.querySelector('.bubble-t')?.textContent || '') : turnTexts(turn).join('\n\n');
         selectedQuotes.set(qid, { qid, role: user ? 'user' : 'assistant', text });
       }
-      renderQuotes();
+      renderQuotes(true, 'user-click');
     });
   }
   function jumpQuote(qid) {
@@ -1965,7 +2020,7 @@
   function turnTexts(turn) {
     return [...turn.querySelectorAll(':scope > .md')].map((m) => (m._tb ? m._tb.raw : m.textContent).trim()).filter(Boolean);
   }
-  function addTurnCopy(turn) {
+  function addTurnCopy(turn, replyTime = null) {
     if (turn.querySelector(':scope > .turn-foot .turn-copy') || !turnTexts(turn).length) return;
     let foot = [...turn.querySelectorAll(':scope > .turn-foot')].pop();
     if (!foot) foot = turn.appendChild(el('div', 'turn-foot'));
@@ -1976,6 +2031,9 @@
     b.title = L('複製這段回覆的全部文字');
     foot.insertBefore(b, foot.firstChild);
     addQuoteButton(turn, foot);
+    if (replyTime && !foot.querySelector('.turn-foot-meta')) {
+      foot.appendChild(el('span', 'turn-foot-meta', replyTime));
+    }
   }
   const fmtDur = (ms) => {
     const s = ms / 1000;
@@ -2015,6 +2073,10 @@
     if (ctx.main && !ctx.quoteID) {
       ctx.quoteID = msg.id || o.uuid || Q.fallbackID('assistant', JSON.stringify(msg));
       if (ctx.turn) ctx.turn.dataset.qid = ctx.quoteID;
+    }
+    if (!live && ctx.main) {
+      const rt = resolveReplyTime(o);
+      if (rt) ctx.replyTime = rt;
     }
     const m = ctx.msg(msg.id);
     if (!live && msg.stop_reason) m.completedFromHistory = true;
@@ -2239,7 +2301,7 @@
       case 'background_tasks_changed':
         wb.setBackgroundCount((Array.isArray(o.tasks) ? o.tasks : []).filter((t) => t && t.ambient !== true).length);
         break;
-      case 'api_retry': notice(o.message || L`伺服器忙，稍後重試（${o.attempt || '?'} 次）…`, 'warn'); break;
+      case 'api_retry': retryNotice(o.message || L`伺服器忙，稍後重試（${o.attempt || '?'} 次）…`); break;
       case 'task_notification': {
         const card = S.tools.get(o.tool_use_id);
         if (card && card.kind === 'task' && !card.result && o.summary) {
@@ -2284,6 +2346,8 @@
     S.ctxMain.closeGroup(true);   // 這一輪結束：最後一組也收起
     turnFooter(o);
     S.ctxMain.endTurn();
+    const last = log.lastElementChild;
+    if (last && last.classList.contains('retry-notice')) last.dataset.retryClosed = '1';
     S.interrupted = false;
     // 還在排隊的：這一輪結束後 Claude 接著就讀，照順序移進對話。
     // 上一輪移進來的到這裡已經跑完一輪＝確定讀到了；這輪移進來的先記著，程序在讀之前就結束的話標「沒送到」

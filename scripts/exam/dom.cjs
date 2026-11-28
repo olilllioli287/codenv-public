@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-module.exports = (base) => {
+module.exports = (base, chatSource) => {
 const Q = require(path.join(base, 'quote.js'));
 const frames = [];
 class Element {
@@ -79,7 +79,7 @@ const context = { addEventListener() {}, queueMicrotask(fn) { fn(); }, requestAn
   MutationObserver: class { constructor(cb) {} observe() {} disconnect() {} takeRecords() { return []; } },
   IntersectionObserver: class { observe() {} unobserve() {} }, ResizeObserver: class { observe() {} }, NodeFilter: { SHOW_TEXT: 4, FILTER_REJECT: 2, FILTER_ACCEPT: 1 },
   marked: require(path.join(base, 'vendor/marked.umd.js')), performance: { now: () => 0 }, navigator: {} };
-vm.runInNewContext(fs.readFileSync(path.join(base, 'chat.js'), 'utf8'), context);
+vm.runInNewContext(chatSource ?? fs.readFileSync(path.join(base, 'chat.js'), 'utf8'), context);
 
 return { wb: window.wb, document, messages, Q, flushFrames() { let count = 0; while (frames.length && count++ < 100) frames.shift()(); if (frames.length) throw Error('動畫影格未收斂'); } };
 };

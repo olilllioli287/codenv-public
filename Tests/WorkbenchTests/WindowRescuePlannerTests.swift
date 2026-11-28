@@ -13,6 +13,7 @@ final class WindowRescuePlannerTests: XCTestCase {
         var frame: WindowSnapshotRect
         var state: WindowRescueState
         var actions: [String] = []
+        var step1RestoreCallbacks: [(attempt: Int, source: String)] = []
         var onMakeKeyAndOrderFront: ((FakeRescueWindow) -> Void)?
         var onSetFrame: ((FakeRescueWindow, WindowSnapshotRect) -> Void)?
         var onOrderOut: ((FakeRescueWindow) -> Void)?
@@ -66,6 +67,10 @@ final class WindowRescuePlannerTests: XCTestCase {
 
         func measureState() -> WindowRescueState {
             state
+        }
+
+        func didRestoreStep1CollectionBehavior(attempt: Int, source: String) {
+            step1RestoreCallbacks.append((attempt: attempt, source: source))
         }
     }
 
@@ -368,6 +373,48 @@ final class WindowRescuePlannerTests: XCTestCase {
         XCTAssertEqual(coordinator.planner.attemptCount, 5)
     }
 
+    // MARK: - 6b. 預設值：救回後又被打回 hidden，使用者再點 Dock 必須能再救（11/24 視窗消失 bug）
+
+    func testDefaultPlannerRescuesAgainAfterRecoveredWindowHiddenAgain() {
+        let scheduler = ManualScheduler()
+        var logs: [(String, String)] = []
+        let coordinator = WindowRescueCoordinator(
+            planner: WindowRescuePlanner(),
+            scheduleNextRunLoop: scheduler.scheduleNextRunLoop,
+            scheduleAfterDelay: scheduler.scheduleAfterDelay,
+            sink: { logs.append(($0, $1)) }
+        )
+        let fake = FakeRescueWindow(state: makeAnomalousState(isOnActiveSpace: true, frameInUnion: true))
+
+        // 00:31:58 第一次點 Dock 救回
+        XCTAssertTrue(coordinator.trigger(target: fake, at: 0.0))
+        _ = scheduler.runNextDelayedTask()
+        // 實測：00:31:58 救回、00:32:01 又 hidden（3 秒後）、00:32:07 起使用者連點（間隔約 0.15s）
+        XCTAssertTrue(coordinator.trigger(target: fake, at: 3.0), "預設冷卻不能擋使用者在救回後 3 秒內再點 Dock")
+        XCTAssertFalse(coordinator.trigger(target: fake, at: 3.15), "進行中的連點仍略過")
+        _ = scheduler.runNextDelayedTask()
+        XCTAssertFalse(coordinator.trigger(target: fake, at: 4.0), "2 秒冷卻內（距上次 1 秒）略過，防連點迴圈")
+        XCTAssertTrue(coordinator.trigger(target: fake, at: 9.0))
+        _ = scheduler.runNextDelayedTask()
+    }
+
+    func testDefaultPlannerHasNoLaunchLimitAfter31Attempts() {
+        let scheduler = ManualScheduler()
+        let coordinator = WindowRescueCoordinator(
+            planner: WindowRescuePlanner(),
+            scheduleNextRunLoop: scheduler.scheduleNextRunLoop,
+            scheduleAfterDelay: scheduler.scheduleAfterDelay,
+            sink: { _, _ in }
+        )
+        let fake = FakeRescueWindow(state: makeAnomalousState(isOnActiveSpace: true, frameInUnion: true))
+        // 連續救 31 次（每 3 秒一次），第 32 次仍要救
+        for idx in 0..<32 {
+            XCTAssertTrue(coordinator.trigger(target: fake, at: Double(idx) * 3), "attempt \(idx + 1)")
+            _ = scheduler.runNextDelayedTask()
+        }
+        XCTAssertEqual(coordinator.planner.attemptCount, 32)
+    }
+
     // MARK: - 7. 模擬救援目標（供 --window-diag-inject rescue-ok=<1|2|3|none> 用）
 
     func testSimulatedTargetHonorsRescueOk2AndStops() {
@@ -428,5 +475,88 @@ final class WindowRescuePlannerTests: XCTestCase {
         XCTAssertTrue(msgs.contains { $0.contains("救援#1 步驟2 執行") })
         XCTAssertTrue(msgs.contains { $0.contains("救援#1 步驟3 執行") })
         XCTAssertTrue(msgs.contains { $0.contains("救援#1 結束 | 結論=未救回") })
+    }
+
+    // MARK: - 8. 步驟 1 還原診斷回呼（正常還原呼叫 1 次，willClose 與 cancel 路徑呼叫 0 次）
+
+    func testStep1RestoreNotifiesDiagCallbackOnNormalRestoreAndSkipsWillCloseAndCancel() {
+        // 路徑 A：正常步驟 1 還原（nextRunLoop）→ 恰好呼叫 1 次且 attempt／source 正確
+        do {
+            let scheduler = ManualScheduler()
+            var logs: [(String, String)] = []
+            let coordinator = WindowRescueCoordinator(
+                scheduleNextRunLoop: scheduler.scheduleNextRunLoop,
+                scheduleAfterDelay: scheduler.scheduleAfterDelay,
+                sink: { logs.append(($0, $1)) }
+            )
+            let originalBehavior = NSWindow.CollectionBehavior.fullScreenPrimary.rawValue
+            let fake = FakeRescueWindow(state: makeAnomalousState(isOnActiveSpace: false), initialBehaviorRaw: originalBehavior)
+            fake.onMakeKeyAndOrderFront = { w in
+                w.state.isOnActiveSpace = true
+                w.state.wsOnscreen = true
+                w.state.occVisible = true
+            }
+
+            XCTAssertTrue(coordinator.trigger(target: fake, at: 100.0))
+            // 尚未跑下個 run loop 前，不應提前呼叫回呼
+            XCTAssertEqual(fake.step1RestoreCallbacks.count, 0)
+
+            scheduler.runNextRunLoopTasks()
+            XCTAssertEqual(fake.collectionBehaviorRaw, originalBehavior)
+            XCTAssertEqual(fake.step1RestoreCallbacks.count, 1)
+            XCTAssertEqual(fake.step1RestoreCallbacks.first?.attempt, 1)
+            XCTAssertEqual(fake.step1RestoreCallbacks.first?.source, "nextRunLoop")
+
+            // 後續完成 0.3s 量測不會重複呼叫
+            XCTAssertEqual(scheduler.runNextDelayedTask(), 0.3)
+            XCTAssertEqual(fake.step1RestoreCallbacks.count, 1)
+            XCTAssertTrue(logs.contains { $0.1.contains("救援#1 步驟1 還原 | behavior=0x80 來源=nextRunLoop") })
+        }
+
+        // 路徑 B：視窗提前關閉還原（willClose）→ 呼叫 0 次
+        do {
+            let scheduler = ManualScheduler()
+            var logs: [(String, String)] = []
+            let coordinator = WindowRescueCoordinator(
+                scheduleNextRunLoop: scheduler.scheduleNextRunLoop,
+                scheduleAfterDelay: scheduler.scheduleAfterDelay,
+                sink: { logs.append(($0, $1)) }
+            )
+            let originalBehavior = NSWindow.CollectionBehavior.managed.rawValue
+            let fake = FakeRescueWindow(state: makeAnomalousState(isOnActiveSpace: false), initialBehaviorRaw: originalBehavior)
+
+            XCTAssertTrue(coordinator.trigger(target: fake, at: 10.0))
+            fake.fireWillClose()
+            XCTAssertEqual(fake.collectionBehaviorRaw, originalBehavior)
+            XCTAssertEqual(fake.step1RestoreCallbacks.count, 0)
+
+            // 後續 run loop 排程即使執行也不會重複還原或觸發回呼
+            scheduler.runNextRunLoopTasks()
+            XCTAssertEqual(fake.step1RestoreCallbacks.count, 0)
+            XCTAssertTrue(logs.contains { $0.1.contains("救援#1 步驟1 還原") && $0.1.contains("來源=willClose") })
+        }
+
+        // 路徑 C：協調器取消重置還原（cancel）→ 呼叫 0 次
+        do {
+            let scheduler = ManualScheduler()
+            var logs: [(String, String)] = []
+            let coordinator = WindowRescueCoordinator(
+                scheduleNextRunLoop: scheduler.scheduleNextRunLoop,
+                scheduleAfterDelay: scheduler.scheduleAfterDelay,
+                sink: { logs.append(($0, $1)) }
+            )
+            let originalBehavior = NSWindow.CollectionBehavior.fullScreenPrimary.rawValue
+            let fake = FakeRescueWindow(state: makeAnomalousState(isOnActiveSpace: false), initialBehaviorRaw: originalBehavior)
+
+            XCTAssertTrue(coordinator.trigger(target: fake, at: 20.0))
+            coordinator.cancelAndReset()
+            XCTAssertEqual(fake.collectionBehaviorRaw, originalBehavior)
+            XCTAssertEqual(fake.step1RestoreCallbacks.count, 0)
+
+            // 後續 run loop 排程即使執行也不會重複還原或觸發回呼
+            scheduler.runNextRunLoopTasks()
+            XCTAssertEqual(fake.step1RestoreCallbacks.count, 0)
+            XCTAssertTrue(logs.contains { $0.1.contains("救援#1 步驟1 還原") && $0.1.contains("來源=cancel") })
+        }
     }
 }

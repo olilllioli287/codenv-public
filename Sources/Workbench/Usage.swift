@@ -80,6 +80,37 @@ struct CodexUsageSnapshot {
     let usedMagpie: Bool
 }
 
+struct DeepSeekBalanceEntry: Equatable {
+    let currency: String
+    let total: Double
+    let toppedUp: Double
+    let granted: Double
+}
+
+struct ExtraKeyPoolMetrics: Equatable {
+    var callsToday: Int? = nil
+    var last429At: Date? = nil
+    var last429Metric: String? = nil
+    var lastFailureAt: Date? = nil
+    var deepSeekBalances: [DeepSeekBalanceEntry] = []
+    var qwenSpentUSD: Double? = nil
+    var qwenCapUSD: Double? = nil
+    var qwenCallCount: Int? = nil
+    var freeDailyRemaining: Int? = nil
+    var freeDailyLimit: Int? = nil
+    var paidUsageUSD: Double? = nil
+    var paidLimitUSD: Double? = nil
+    var dailyUsageUSD: Double? = nil
+    var dailyLimitUSD: Double? = nil
+    var weeklyUsageUSD: Double? = nil
+    var monthlyUsageUSD: Double? = nil
+    var remainingRequests: Int? = nil
+    var limitRequests: Int? = nil
+    var remainingTokens: Int? = nil
+    var limitTokens: Int? = nil
+    var errorCode: String? = nil
+}
+
 struct ExtraKeyPool: Identifiable {
     let name: String
     let source: String
@@ -89,6 +120,8 @@ struct ExtraKeyPool: Identifiable {
     var actionTitle: String? = nil
     var actionURL: String? = nil
     var kaggleQuotas: [KaggleQuotaLine] = []
+    var readAt: Date? = nil
+    var snapshotMetrics: ExtraKeyPoolMetrics? = nil
     var id: String { name }
 }
 
@@ -97,12 +130,6 @@ struct ClaudeLoginExpiry: Equatable {
         case normal, warning, expired
     }
     let expiresAt: Date
-}
-
-enum Agy2QuotaStatus: Equatable {
-    case down
-    case unreadable
-    case available([UsageBucket])
 }
 
 /// 執行唯讀外部查詢指令：以獨立行程群組啟動，結束或逾時後一律清理整個行程群組（SIGTERM，1 秒後仍未結束再 SIGKILL）。
@@ -385,7 +412,7 @@ enum UsageLog {
 
     static func percentages(_ buckets: [UsageBucket], source: String) -> [Observation] {
         buckets.map {
-            Observation(pool: "\(source) · \($0.label)", kind: "percent", remaining: $0.remaining, total: 100, resetAt: $0.resetAt)
+            Observation(pool: "\(source) · \($0.label)", kind: "percent", remaining: $0.remaining, total: 100, resetAt: UsageMonitor.validResetDate($0.resetAt))
         }
     }
 
@@ -413,7 +440,7 @@ enum UsageLog {
                         "remaining": item.remaining
                     ]
                     if let total = item.total { row["total"] = total }
-                    row["resetAt"] = item.resetAt.map(iso.string(from:)) ?? NSNull()
+                    row["resetAt"] = UsageMonitor.validResetDate(item.resetAt).map(iso.string(from:)) ?? NSNull()
                     var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
                     data.append(10)
                     lines.append(data)
@@ -580,19 +607,22 @@ enum UsageLog {
     }
 }
 
-/// `--usage-panel-move` 的單筆移動指令（`<來源key>:<目標key>`）。
+/// `--usage-panel-move` 的單筆移動指令（`<來源key>:<目標key>`、`<來源key>:before|after:<目標key>`、`<來源key>:col:<欄索引>`、`<來源key>:end`）。
 struct UsagePanelMoveSpec: Equatable {
     let sourceKey: String
     let targetKey: String
     let after: Bool
+    let columnIndex: Int?
 
-    init(sourceKey: String, targetKey: String, after: Bool = false) {
+    init(sourceKey: String, targetKey: String, after: Bool = false, columnIndex: Int? = nil) {
         self.sourceKey = sourceKey
         self.targetKey = targetKey
         self.after = after
+        self.columnIndex = columnIndex
     }
 
     var dropTarget: UsageCardOrder.DropTarget {
+        if let columnIndex { return .columnEnd(columnIndex) }
         if targetKey.isEmpty { return .end }
         return after ? .after(targetKey) : .before(targetKey)
     }
@@ -609,18 +639,45 @@ struct UsagePanelScreenSpec: Equatable {
     }
 }
 
-/// `--usage-panel-open`、`--usage-panel-dump <檔>` 與 r2 面板測試旗標的隔離設定（只在 `--state-dir` 測試實例生效）。
+/// `--usage-panel-open`、`--usage-panel-dump <檔>`、`--usage-panel-shot <檔案.png>` 與 r2 面板測試旗標的隔離設定（只在 `--state-dir` 測試實例生效）。
 struct UsagePanelDumpConfig: Equatable {
     let isTestInstance: Bool
     let openOnLaunch: Bool
     let dumpURL: URL?
+    let shotURL: URL?
     let parentSize: CGSize?
     let screenSpec: UsagePanelScreenSpec?
     let uiScaleOverride: CGFloat?
     let moves: [UsagePanelMoveSpec]
 
+    init(
+        isTestInstance: Bool,
+        openOnLaunch: Bool,
+        dumpURL: URL?,
+        shotURL: URL? = nil,
+        parentSize: CGSize?,
+        screenSpec: UsagePanelScreenSpec?,
+        uiScaleOverride: CGFloat?,
+        moves: [UsagePanelMoveSpec]
+    ) {
+        self.isTestInstance = isTestInstance
+        self.openOnLaunch = openOnLaunch
+        self.dumpURL = dumpURL
+        self.shotURL = shotURL
+        self.parentSize = parentSize
+        self.screenSpec = screenSpec
+        self.uiScaleOverride = uiScaleOverride
+        self.moves = moves
+    }
+
     var hasAnyPanelHook: Bool {
-        openOnLaunch || dumpURL != nil || parentSize != nil || screenSpec != nil || uiScaleOverride != nil || !moves.isEmpty
+        openOnLaunch || dumpURL != nil || shotURL != nil || parentSize != nil || screenSpec != nil || uiScaleOverride != nil || !moves.isEmpty
+    }
+
+    /// `--usage-panel-shot` 只允許寫在 `/private/tmp/codenv-test/` 或 `/tmp/codenv-test/` 底下（`/tmp` 經 realpath 解析為 `/private/tmp`）。
+    static func isAllowedShotOutput(_ url: URL) -> Bool {
+        let allowedRoot = URL(fileURLWithPath: "/private/tmp/codenv-test", isDirectory: true)
+        return isTestProbeOutput(url, inside: allowedRoot)
     }
 
     static func current() -> UsagePanelDumpConfig {
@@ -691,6 +748,16 @@ struct UsagePanelDumpConfig: Equatable {
                 }
                 if parsed != nil { break }
             }
+            if parsed == nil, let colRange = token.range(of: ":col:", options: .backwards) {
+                let sourceKey = String(token[..<colRange.lowerBound])
+                let rawCol = String(token[colRange.upperBound...])
+                if isValidCardKey(sourceKey),
+                   let colIdx = Int(rawCol),
+                   String(colIdx) == rawCol,
+                   (0..<UsageCardOrder.validColumnCountRange.upperBound).contains(colIdx) {
+                    parsed = UsagePanelMoveSpec(sourceKey: sourceKey, targetKey: "", after: true, columnIndex: colIdx)
+                }
+            }
             if parsed == nil, token.hasSuffix(":end") {
                 let sourceKey = String(token.dropLast(4))
                 if isValidCardKey(sourceKey) {
@@ -721,7 +788,11 @@ struct UsagePanelDumpConfig: Equatable {
         return specs
     }
 
-    static func from(arguments: [String]) -> UsagePanelDumpConfig {
+    static func from(
+        arguments: [String],
+        warnOnRejectedShot: Bool = false,
+        onRejectedShot: ((String) -> Void)? = nil
+    ) -> UsagePanelDumpConfig {
         func flagValue(_ flag: String) -> String? {
             guard let i = arguments.firstIndex(of: flag), i + 1 < arguments.count else { return nil }
             let val = arguments[i + 1]
@@ -732,6 +803,7 @@ struct UsagePanelDumpConfig: Equatable {
                 isTestInstance: false,
                 openOnLaunch: false,
                 dumpURL: nil,
+                shotURL: nil,
                 parentSize: nil,
                 screenSpec: nil,
                 uiScaleOverride: nil,
@@ -746,10 +818,25 @@ struct UsagePanelDumpConfig: Equatable {
                 resolvedDump = candidate
             }
         }
+        var resolvedShot: URL?
+        if let rawShot = flagValue("--usage-panel-shot") {
+            let candidate = URL(fileURLWithPath: rawShot).standardizedFileURL
+            if rawShot.hasPrefix("/"), isAllowedShotOutput(candidate) {
+                resolvedShot = candidate
+            } else {
+                let message = "codenv：--usage-panel-shot 路徑必須位於 /private/tmp/codenv-test/ 或 /tmp/codenv-test/ 底下，已忽略：\(rawShot)\n"
+                if let onRejectedShot {
+                    onRejectedShot(message)
+                } else if warnOnRejectedShot {
+                    FileHandle.standardError.write(Data(message.utf8))
+                }
+            }
+        }
         return UsagePanelDumpConfig(
             isTestInstance: true,
             openOnLaunch: arguments.contains("--usage-panel-open"),
             dumpURL: resolvedDump,
+            shotURL: resolvedShot,
             parentSize: flagValue("--usage-panel-parent-size").flatMap(parseSize),
             screenSpec: flagValue("--usage-panel-screen").flatMap(parseScreenSpec),
             uiScaleOverride: flagValue("--usage-panel-ui-scale").flatMap(parseUIScale),
@@ -762,6 +849,95 @@ struct UsagePanelCardSnapshot: Equatable {
     let key: String
     let title: String
     let lines: [String]
+    var highlightMachinesOrange: Bool? = nil
+}
+
+/// `accounts_error=true`（不可信）帳號名單縮減的跨輪去彈跳器：
+/// - 只有「同一份縮減後的帳號名單」（嚴格子集，含 4→3、2→1、2→0）在連續 ≥ `adoptThreshold`（預設 2）個**不同輪次**
+///   （`.skipRound` 或 `.swap` 的 `postStatus`，不含同一輪重複觀察）都被觀察到，才判定可採納並縮表。
+/// - 中間遇到任何正常成功 status（`!accountsError`）、完整／非縮減名單、不同縮減名單、缺 `accounts` 欄位或 status 失敗，
+///   一律重置或重新起算，單次抖動絕不縮表、不退出 swap 模式、不改動 `lastSuccessfulSwapStatus`。
+final class AgySwapAccountsErrorDebouncer {
+    static let adoptThreshold = 2
+
+    private let lock = NSLock()
+    private var candidateAccountNames: Set<String>? = nil
+    private var consecutiveRounds = 0
+    private var lastRoundID: UInt64? = nil
+
+    func reset() {
+        lock.lock()
+        candidateAccountNames = nil
+        consecutiveRounds = 0
+        lastRoundID = nil
+        lock.unlock()
+    }
+
+    func snapshotForTest() -> (candidate: Set<String>?, consecutiveRounds: Int, lastRoundID: UInt64?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (candidateAccountNames, consecutiveRounds, lastRoundID)
+    }
+
+    func observeAccountsError(
+        status: AgySwapStatus,
+        baseline: AgySwapStatus?,
+        roundID: UInt64
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard status.accountsError,
+              status.accountsFieldPresent,
+              let baseline,
+              !baseline.accounts.isEmpty else {
+            candidateAccountNames = nil
+            consecutiveRounds = 0
+            lastRoundID = nil
+            return false
+        }
+
+        let baselineNames = Set(baseline.accounts.map(\.name))
+        let observedNames = Set(status.accounts.map(\.name))
+
+        // 若名單含重複帳號名（即使未經 parse(data:) 直接建構），視為不可信並重置去彈跳器。
+        guard observedNames.count == status.accounts.count else {
+            candidateAccountNames = nil
+            consecutiveRounds = 0
+            lastRoundID = nil
+            return false
+        }
+
+        // 必須是基線名單的嚴格子集（縮減後的名單，包含縮為 1 或 0 個帳號）。
+        // 完整名單、多出未知帳號或非嚴格子集一律重置計數、不採納。
+        guard observedNames.isStrictSubset(of: baselineNames) else {
+            candidateAccountNames = nil
+            consecutiveRounds = 0
+            lastRoundID = nil
+            return false
+        }
+
+        if candidateAccountNames == observedNames {
+            // 同一輪重複觀察不重複計數。
+            if lastRoundID == roundID {
+                return false
+            }
+            consecutiveRounds += 1
+            lastRoundID = roundID
+        } else {
+            candidateAccountNames = observedNames
+            consecutiveRounds = 1
+            lastRoundID = roundID
+        }
+
+        if consecutiveRounds >= Self.adoptThreshold {
+            candidateAccountNames = nil
+            consecutiveRounds = 0
+            lastRoundID = nil
+            return true
+        }
+        return false
+    }
 }
 
 final class UsageMonitor: ObservableObject {
@@ -777,6 +953,7 @@ final class UsageMonitor: ObservableObject {
     @Published var agySwapMode = false
     @Published var agySwapAccounts: [AgySwapAccountDisplay] = []
     @Published var agyActiveAccount: String? = nil
+    @Published var syrtisReadResult: SyrtisReadResult = .disabled
     @Published var lastAgyOutcome: AgyLastOutcome = .none
     @Published var agyLoading = false
     @Published var magpieQuotaTips: [String: String] = [:]
@@ -793,13 +970,22 @@ final class UsageMonitor: ObservableObject {
     @Published var copilotRemaining: Int? = nil
     @Published var copilotTotal: Int? = nil
     @Published var claudeLoginExpiry: ClaudeLoginExpiry? = nil
-    @Published var agy2Status: Agy2QuotaStatus? = nil
     @Published private(set) var extraKeyPools: [ExtraKeyPool] = []
     @Published private(set) var localExtraPools: [ExtraKeyPool] = []
     @Published private(set) var extraLoadedAt: Date? = nil
     @Published var updated: Date?
     @Published var loading = false
     @Published var error: String?
+    private(set) var claudeReadAt: Date? = nil
+    private(set) var codexReadAt: Date? = nil
+    private(set) var codexSource: String? = nil
+    private(set) var copilotReadAt: Date? = nil
+    private(set) var agyReadAt: Date? = nil
+    private(set) var claudeError: String? = nil
+    private(set) var codexError: String? = nil
+    private(set) var copilotError: String? = nil
+    private var snapshotWriter: UsageSnapshotWriter? = nil
+    private var colabSnapshotObserver: NSObjectProtocol? = nil
     private var timer: Timer?
     private var extraRemoteInFlight = false
     private var extraLocalInFlight = false
@@ -810,24 +996,31 @@ final class UsageMonitor: ObservableObject {
     var allExtraKeyPools: [ExtraKeyPool] { extraKeyPools + localExtraPools }
     var isExtraRefreshInFlight: Bool { extraRemoteInFlight || extraLocalInFlight }
     private let claudeLoginProbe = SingleFlightTTLProbe<ClaudeLoginExpiry?>(ttl: 30 * 60, initial: nil)
-    private let agy2Probe = SingleFlightTTLProbe<Agy2QuotaStatus?>(ttl: 10 * 60, initial: nil)
     private let agySwapModeTracker = AgySwapModeTracker()
-    private let agyContainerTracker = AgyContainerAttemptTracker()
-    /// 最近一輪成功進入換帳號模式的 status（供後續 status 失敗 `.skipRound` 時顯示磁碟舊快取）。
+    private let agyAccountsErrorDebouncer = AgySwapAccountsErrorDebouncer()
+    private var agyRefreshRoundID: UInt64 = 0
+    /// 最近一輪成功進入換帳號模式的 status（供後續 status 失敗 `.skipRound` 時顯示磁碟舊快取；未採納去彈跳期間不變）。
     private var lastSuccessfulSwapStatus: AgySwapStatus? = nil
+    var lastSuccessfulSwapStatusForTest: AgySwapStatus? { lastSuccessfulSwapStatus }
+    /// 已確認移除之帳號墓碑（僅存記憶體、不刪磁碟檔）：
+    /// 採納縮編時記下被移除帳號名，供 `scanDiskCache` 與 `.skipRound` 顯示路徑過濾；
+    /// 只有「正常成功（無 `accounts_error`）的 status 名單裡又出現該帳號」才解除墓碑。
+    private var removedAgyAccountTombstones: Set<String> = []
+    /// 最近一次由權威正常 status 或已採納縮編確認的帳號集合（供跨降級後的正常縮編計算已移除帳號）。
+    private var lastKnownAgyAccounts: Set<String> = []
+    /// 目前 `agyBuckets` 對應的已知帳號名（降級保留舊額度時維持，待正常 status 確定換帳號才識別並清空）。
+    private var agyBucketsOwnerAccount: String? = nil
+    var removedAgyAccountTombstonesForTest: Set<String> { removedAgyAccountTombstones }
     /// 記憶體中的即時 agy 額度改以帳號為鍵，防止切換帳號後新現用無資料時顯示舊帳號數字。
     private var agyLiveBucketsByAccount: [String: [UsageBucket]] = [:]
     private var agyLegacyAccountName: String? = nil
     /// legacy 模式下若由 `.skipRound` 掃到單一磁碟舊快取，記錄其 `read_at` 與 `source`（僅用於顯示與 dump，絕不設 `agySwapAccounts` 或 `agySwapMode`）。
     private var agyLegacyCachedReadAt: Date? = nil
     private var agyLegacyCachedSource: String? = nil
-    /// 本輪換帳號容器讀取時 docker CLI 被呼叫的總次數（供 `--usage-card-dump` 的 `containerCalls` 使用）。
-    private(set) var lastRoundContainerCalls: Int = 0
+    var agyLegacyAccountNameForSnapshot: String? { agyLegacyAccountName }
+    var agyLegacyCachedReadAtForSnapshot: Date? { agyLegacyCachedReadAt }
+    var agyLegacyCachedSourceForSnapshot: String? { agyLegacyCachedSource }
     private var refreshCycleID: UInt64 = 0
-
-    func resetContainerAttemptTrackerForTest() {
-        agyContainerTracker.reset()
-    }
 
     /// 統一換帳號多帳號顯示門檻（fix2 第 3 項）：`UsageFullPage`／`UsagePanel`／`agyGlanceGroup`／dump 一律看 `agySwapMode && !agySwapAccounts.isEmpty`。
     var usesSwapAccountDisplay: Bool {
@@ -836,7 +1029,25 @@ final class UsageMonitor: ObservableObject {
     private var mainCycleDone = false
     private var mainCycleGotClaude = false
     private var mainCycleGotOther = false
+    private(set) var mainCycleAttemptedClaude = true
     private var agyCycleGotData = false
+
+    struct ColabSnapshot: Equatable {
+        let balance: Double?
+        let ratePerHour: Double?
+        let machineCount: Int
+        let readAt: Date?
+
+        init(balance: Double?, ratePerHour: Double?, machineCount: Int, readAt: Date? = nil) {
+            self.balance = balance
+            self.ratePerHour = ratePerHour
+            self.machineCount = machineCount
+            self.readAt = readAt
+        }
+    }
+
+    private let usesLiveColabMonitor: Bool
+    private var testColabSnapshot: ColabSnapshot? = nil
 
     private convenience init() {
         self.init(startMonitoring: true)
@@ -846,8 +1057,50 @@ final class UsageMonitor: ObservableObject {
         UsageMonitor(startMonitoring: false)
     }
 
+    func setSnapshotWriterForTest(_ writer: UsageSnapshotWriter?) {
+        snapshotWriter = writer
+        writer?.bind(monitor: self)
+    }
+
+    func setReadMetadataForTest(
+        claudeReadAt: Date? = nil,
+        codexReadAt: Date? = nil,
+        codexSource: String? = nil,
+        copilotReadAt: Date? = nil,
+        agyReadAt: Date? = nil,
+        claudeError: String? = nil,
+        codexError: String? = nil,
+        copilotError: String? = nil,
+        agyLegacyAccountName: String? = nil,
+        agyLegacyCachedReadAt: Date? = nil,
+        agyLegacyCachedSource: String? = nil
+    ) {
+        self.claudeReadAt = claudeReadAt
+        self.codexReadAt = codexReadAt
+        self.codexSource = codexSource
+        self.copilotReadAt = copilotReadAt
+        self.agyReadAt = agyReadAt
+        self.claudeError = claudeError
+        self.codexError = codexError
+        self.copilotError = copilotError
+        self.agyLegacyAccountName = agyLegacyAccountName
+        self.agyLegacyCachedReadAt = agyLegacyCachedReadAt
+        self.agyLegacyCachedSource = agyLegacyCachedSource
+    }
+
+    func notifyMainCycleSnapshotCompleted() {
+        snapshotWriter?.noteMainCycleCompleted()
+    }
+
+    func notifySnapshotChanged() {
+        snapshotWriter?.noteChanged()
+    }
+
     private init(startMonitoring: Bool) {
+        self.usesLiveColabMonitor = startMonitoring
         guard startMonitoring else { return }
+        self.snapshotWriter = UsageSnapshotWriter.shared
+        UsageSnapshotWriter.shared.bind(monitor: self)
         refresh(includeExtraKeys: false)
         // 網路回來（例如斷網一陣子）：馬上補查一次，不用等下一輪
         AgyNet.start()
@@ -883,6 +1136,16 @@ final class UsageMonitor: ObservableObject {
             }
         }
         sink = Prefs.shared.$usageMinutes.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.restartTimer() }
+        colabSink = ColabMonitor.shared.objectWillChange.receive(on: RunLoop.main).sink { _ in
+            UsageSheet.schedulePanelDumpIfNeeded()
+        }
+        colabSnapshotObserver = NotificationCenter.default.addObserver(
+            forName: ColabMonitor.didUpdateSnapshot,
+            object: ColabMonitor.shared,
+            queue: .main
+        ) { [weak self] _ in
+            self?.notifySnapshotChanged()
+        }
     }
 
     static let fakeSprintReset: Date? = {
@@ -891,6 +1154,7 @@ final class UsageMonitor: ObservableObject {
     }()
     private static let fakeUsageStartedAt = Date()
     private var sink: AnyCancellable?
+    private var colabSink: AnyCancellable?
     private func restartTimer() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(max(1, Prefs.shared.usageMinutes) * 60), repeats: true) { [weak self] _ in self?.refresh() }
@@ -915,6 +1179,28 @@ final class UsageMonitor: ObservableObject {
             refreshExtraKeyPools()
         }
         return true
+    }
+
+    /// 取得目前 F12 面板 Colab 卡片要顯示的快照；單元測試實例（`makeForUnitTest()`）不存取 `ColabMonitor.shared`。
+    func currentColabSnapshot() -> ColabSnapshot {
+        if let testColabSnapshot {
+            return testColabSnapshot
+        }
+        guard usesLiveColabMonitor else {
+            return ColabSnapshot(balance: nil, ratePerHour: nil, machineCount: 0)
+        }
+        let colab = ColabMonitor.shared
+        return ColabSnapshot(
+            balance: colab.balance,
+            ratePerHour: colab.ratePerHour,
+            machineCount: colab.machines.count,
+            readAt: colab.lastReadAt
+        )
+    }
+
+    /// 供單元測試設定 Colab 卡片快照（不存取 `ColabMonitor.shared`）。
+    func setColabSnapshotForTest(balance: Double?, ratePerHour: Double?, machineCount: Int, readAt: Date? = nil) {
+        testColabSnapshot = ColabSnapshot(balance: balance, ratePerHour: ratePerHour, machineCount: machineCount, readAt: readAt)
     }
 
     /// 供單元測試設定額外卡與上次載入時間。
@@ -978,6 +1264,7 @@ final class UsageMonitor: ObservableObject {
         extraLoadedAt = now()
         onCompleted?()
         UsageSheet.schedulePanelDumpIfNeeded()
+        notifySnapshotChanged()
     }
 
     private static func makeLocalExtraKeySources(isolated: Bool, arguments: [String], environment: [String: String]) -> ExtraKeySources {
@@ -1142,9 +1429,11 @@ final class UsageMonitor: ObservableObject {
                 guard let self else { return }
                 if self.resetSettledAt != nil, Self.fakeReadFailsLeft > 0 {
                     Self.fakeReadFailsLeft -= 1
+                    self.codexError = "fetch_failed"
                     self.loading = false
                     self.codexReadFinished(startedAt: startedAt, success: false)
                     self.writeUsageCardDumpIfNeeded()
+                    self.notifyMainCycleSnapshotCompleted()
                     return
                 }
                 // 假資料的重置時間一律相對現在（寫死日期會被當成明年，倒數變成「356d」）
@@ -1157,20 +1446,23 @@ final class UsageMonitor: ObservableObject {
                     let next = done ? at.addingTimeInterval(5 * 3600) : at
                     five = UsageBucket(label: "5 小時", used: done ? 2 : 34, resets: Self.when(next), resetAt: next)
                 }
+                let fakeNow = Date()
                 self.buckets = [five, UsageBucket(label: "每週", used: 61, resets: h(4*24+6, 0), resetAt: r(4*24+6, 0)), UsageBucket(label: "Opus 每週", used: 12, resets: h(4*24+6, 0), resetAt: r(4*24+6, 0))]
+                self.claudeReadAt = fakeNow
                 if !runRealAgyBranch {
-                    // 跟真的 parseAgy 結果同一種標籤（11/7 實際：Gemini 5 小時／每週、Claude 5 小時／每週、Argon 只有每週）
+                    // 跟真的 parseAgy 結果同一種標籤（Gemini 5 小時／每週、Claude 5 小時／每週）
                     self.agyLegacyCachedReadAt = nil
                     self.agyLegacyCachedSource = nil
-                    self.lastRoundContainerCalls = 0
                     self.agyBuckets = [UsageBucket(label: "Gemini 5 小時", used: 6, resets: h(3, 41), resetAt: r(3, 41)), UsageBucket(label: "Gemini 每週", used: 2, resets: h(6*24+21, 5), resetAt: r(6*24+21, 5)),
-                                       UsageBucket(label: "Claude 5 小時", used: 0, resets: h(3, 41), resetAt: r(3, 41)), UsageBucket(label: "Claude 每週", used: 55, resets: h(4*24+18, 30), resetAt: r(4*24+18, 30)),
-                                       UsageBucket(label: "Argon 每週", used: ProcessInfo.processInfo.environment["CODENV_USAGE_FAKE_ARGON_LOW"] == "1" ? 85 : 0, resets: h(6*24+23, 12), resetAt: r(6*24+23, 12))]
+                                       UsageBucket(label: "Claude 5 小時", used: 0, resets: h(3, 41), resetAt: r(3, 41)), UsageBucket(label: "Claude 每週", used: 55, resets: h(4*24+18, 30), resetAt: r(4*24+18, 30))]
+                    self.agyReadAt = fakeNow
                 }
                 // CODENV_USAGE_FAKE_CODEX_HIGH=1：用量比較高的版本（測「用量還不高」那句不出現）
                 let hi = ProcessInfo.processInfo.environment["CODENV_USAGE_FAKE_CODEX_HIGH"] == "1"
                 self.codexBuckets = [UsageBucket(label: "5 小時", used: hi ? 72 : 5, resets: h(1, 48), resetAt: r(1, 48)), UsageBucket(label: "每週", used: hi ? 88 : 47, resets: h(5*24+9, 20), resetAt: r(5*24+9, 20))]
                 self.codexAccounts = []
+                self.codexReadAt = fakeNow
+                self.codexSource = "codex-app-server"
                 self.codexResets = Self.fakeResetsLeft
                 self.codexResetExpiries = Array([Date().addingTimeInterval(2 * 86400), Date().addingTimeInterval(26 * 86400), Date().addingTimeInterval(27 * 86400)].prefix(Self.fakeResetsLeft))
                 self.reconcilePendingKey()
@@ -1180,6 +1472,7 @@ final class UsageMonitor: ObservableObject {
                 let copilotTotal = 200
                 let copilotUsed = copilotStudent ? 1 : 3
                 self.copilotBuckets = [UsageBucket(label: L("每月"), used: copilotUsed, resets: Self.when(copilotResetAt), resetAt: copilotResetAt)]
+                self.copilotReadAt = fakeNow
                 self.copilotNote = copilotStudent ? L("剩 199／200 次額度") : "剩 194／200 次"
                 self.copilotFootnote = copilotStudent ? L("補全不限，對話用額度") : nil
                 self.copilotRemaining = copilotRemaining
@@ -1190,13 +1483,14 @@ final class UsageMonitor: ObservableObject {
                 } else {
                     self.claudeLoginExpiry = nil
                 }
-                if !runRealAgyBranch {
-                    self.agy2Status = Self.fakeAgy2StatusFromEnv(h: h, r: r)
-                }
                 self.updated = Date(); self.error = nil
+                self.claudeError = nil
+                self.codexError = nil
+                self.copilotError = nil
                 self.mainCycleDone = true
                 self.mainCycleGotClaude = true
                 self.mainCycleGotOther = true
+                self.mainCycleAttemptedClaude = true
                 if CommandLine.arguments.contains("--state-dir") {
                     var obs = UsageLog.percentages(self.buckets, source: "Claude Code")
                         + UsageLog.percentages(self.codexBuckets, source: "Codex")
@@ -1209,6 +1503,7 @@ final class UsageMonitor: ObservableObject {
                 self.loading = false
                 self.codexReadFinished(startedAt: startedAt, success: true)
                 self.writeUsageCardDumpIfNeeded()
+                self.notifyMainCycleSnapshotCompleted()
             }
             if let d = Double(ProcessInfo.processInfo.environment["CODENV_USAGE_FAKE_DELAY"] ?? ""), d > 0 {
                 loading = true
@@ -1218,7 +1513,7 @@ final class UsageMonitor: ObservableObject {
         }
         let cycle = beginRefreshCycleOnMain()
         loading = true
-        // agy 分支（含依帳號數決定的 agy2）從 DispatchGroup g 拆出，避免拖住 Claude／Codex／Copilot。
+        // agy 分支從 DispatchGroup g 拆出，避免拖住 Claude／Codex／Copilot。
         if !agyLoading {
             startAgyRefreshBranch(cycle: cycle, config: swapConfig, fakeMainMode: false)
         }
@@ -1244,6 +1539,12 @@ final class UsageMonitor: ObservableObject {
                 g.enter()
                 DispatchQueue.global(qos: .utility).async { codexOut = Self.runCodex(); g.leave() }
             }
+            let attemptedMagpie = testInstance
+                ? (ProcessInfo.processInfo.environment["CODENV_MAGPIE_CODEX_FAKE"] != nil)
+                : FileManager.default.fileExists(atPath: "/Applications/magpie.app")
+            let attemptedCodex = CodexBridge.installed || attemptedMagpie
+            let attemptedCopilot = !testInstance && Self.ghPath != nil
+            let attemptedClaude = !testInstance
             if !testInstance, Self.ghPath != nil {
                 g.enter()
                 DispatchQueue.global(qos: .utility).async { copilotOut = Self.run(Self.ghPath!, ["api", "/copilot_internal/user"]); g.leave() }
@@ -1268,6 +1569,9 @@ final class UsageMonitor: ObservableObject {
                     self.codexBuckets = codex.currentBuckets
                     self.codexResets = codex.resetCredits
                     self.codexResetExpiries = codex.resetExpiries
+                    self.codexReadAt = recordedAt
+                    self.codexSource = codex.usedMagpie ? "magpie" : "codex-app-server"
+                    self.codexError = nil
                     if codex.accounts.isEmpty {
                         observations += UsageLog.percentages(codex.currentBuckets, source: "Codex")
                     } else {
@@ -1278,6 +1582,8 @@ final class UsageMonitor: ObservableObject {
                     codexOK = true
                     gotOther = true
                     self.reconcilePendingKey()
+                } else if attemptedCodex || self.codexReadAt != nil {
+                    self.codexError = "fetch_failed"
                 }
                 // 成功或失敗都結束「重置後等新次數」的等待（失敗時顯示讀不到、按鈕維持停用，下一次成功的讀取才解鎖）
                 self.codexReadFinished(startedAt: startedAt, success: codexOK)
@@ -1287,42 +1593,28 @@ final class UsageMonitor: ObservableObject {
                     self.copilotFootnote = c.footnote
                     self.copilotRemaining = c.remaining
                     self.copilotTotal = c.total
+                    self.copilotReadAt = recordedAt
+                    self.copilotError = nil
                     if let remaining = c.remaining, let total = c.total {
                         observations.append(UsageLog.Observation(pool: "Copilot · Chat / 每月", kind: "count", remaining: remaining, total: total, resetAt: c.buckets.first?.resetAt))
                     }
                     gotOther = true
+                } else if attemptedCopilot || self.copilotReadAt != nil {
+                    self.copilotError = "fetch_failed"
                 }
                 let parsed = out.map(Self.parse) ?? []
                 if !parsed.isEmpty {
                     self.buckets = parsed
+                    self.claudeReadAt = recordedAt
+                    self.claudeError = nil
                     observations += UsageLog.percentages(parsed, source: "Claude Code")
+                } else if attemptedClaude {
+                    self.claudeError = "fetch_failed"
                 }
-                self.completeMainCycleOnMain(cycle: cycle, gotClaude: !parsed.isEmpty, gotOther: gotOther)
+                self.completeMainCycleOnMain(cycle: cycle, gotClaude: !parsed.isEmpty, gotOther: gotOther, attemptedClaude: attemptedClaude)
                 UsageLog.record(observations, at: recordedAt)
                 self.writeUsageCardDumpIfNeeded()
             }
-        }
-    }
-
-    private static func fakeAgy2StatusFromEnv(
-        h: (Int, Int) -> String,
-        r: (Int, Int) -> Date
-    ) -> Agy2QuotaStatus? {
-        switch ProcessInfo.processInfo.environment["CODENV_USAGE_FAKE_AGY2"]?.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "ok":
-            return .available([
-                UsageBucket(label: "Gemini \(L("5 小時"))", used: 10, resets: h(3, 15), resetAt: r(3, 15)),
-                UsageBucket(label: "Gemini \(L("每週"))", used: 4, resets: h(6*24+12, 0), resetAt: r(6*24+12, 0)),
-                UsageBucket(label: "Claude \(L("5 小時"))", used: 0, resets: h(3, 15), resetAt: r(3, 15)),
-                UsageBucket(label: "Claude \(L("每週"))", used: 25, resets: h(5*24+8, 0), resetAt: r(5*24+8, 0)),
-                UsageBucket(label: "Argon \(L("每週"))", used: 0, resets: h(6*24+18, 0), resetAt: r(6*24+18, 0)),
-            ])
-        case "down":
-            return .down
-        case "unreadable":
-            return .unreadable
-        default:
-            return nil
         }
     }
 
@@ -1341,16 +1633,21 @@ final class UsageMonitor: ObservableObject {
     }
 
     /// 主流程（Claude／Codex／Copilot）結束時於主執行緒回報結果並調和狀態。
-    func completeMainCycleOnMain(cycle: UInt64, gotClaude: Bool, gotOther: Bool) {
+    func completeMainCycleOnMain(cycle: UInt64, gotClaude: Bool, gotOther: Bool, attemptedClaude: Bool = true) {
         if cycle == self.refreshCycleID {
             self.mainCycleDone = true
             self.mainCycleGotClaude = gotClaude
             self.mainCycleGotOther = gotOther
+            self.mainCycleAttemptedClaude = attemptedClaude
+            self.claudeError = (!gotClaude && attemptedClaude) ? "fetch_failed" : nil
             self.reconcileRefreshStatus()
         } else if gotClaude {
             self.error = nil
+            self.claudeError = nil
+            self.mainCycleAttemptedClaude = true
             self.updated = Date()
         }
+        self.notifyMainCycleSnapshotCompleted()
     }
 
     /// 獨立 agy 分支結束（含上一輪延續到本輪的舊分支）時於主執行緒套用結果並調和狀態（修正單第 5、6 項）。
@@ -1362,6 +1659,7 @@ final class UsageMonitor: ObservableObject {
         } else if gotData {
             self.updated = Date()
         }
+        self.notifySnapshotChanged()
     }
 
     /// 調和主流程（Claude／Codex／Copilot）與獨立 agy 分支的 error／updated 狀態，
@@ -1382,253 +1680,286 @@ final class UsageMonitor: ObservableObject {
         }
     }
 
-    /// 修正單第 9 項：非換帳號路徑的 agy2（docker）與 agy `/usage` 並行執行，
-    /// agy 一完成立刻觸發 `onAgyReady`（不等 docker 完成），兩邊皆完成後再觸發 `onBothDone`。
-    static func runLegacyAgyAndAgy2InParallel(
-        fetchAgy2: @escaping () -> Agy2QuotaStatus?,
-        fetchAgy: @escaping () -> (ran: Bool, parsed: [UsageBucket]),
-        onAgyReady: @escaping ((ran: Bool, parsed: [UsageBucket])) -> Void = { _ in },
-        onBothDone: @escaping ((agy2: Agy2QuotaStatus?, ran: Bool, parsed: [UsageBucket])) -> Void
-    ) {
-        let group = DispatchGroup()
-        let resultLock = NSLock()
-        var agy2Result: Agy2QuotaStatus? = nil
-        var agyResult: (ran: Bool, parsed: [UsageBucket]) = (false, [])
-
-        group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            let res = fetchAgy2()
-            resultLock.lock()
-            agy2Result = res
-            resultLock.unlock()
-            group.leave()
-        }
-
-        group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            let res = fetchAgy()
-            resultLock.lock()
-            agyResult = res
-            resultLock.unlock()
-            onAgyReady(res)
-            group.leave()
-        }
-
-        group.notify(queue: DispatchQueue.global(qos: .utility)) {
-            resultLock.lock()
-            let finalAgy2 = agy2Result
-            let finalAgy = agyResult
-            resultLock.unlock()
-            onBothDone((finalAgy2, finalAgy.ran, finalAgy.parsed))
-        }
+    /// 正常成功（無 `accounts_error` 且 `accounts` 欄位完整）status 到達時更新墓碑與已知帳號集合：
+    /// 名單內出現的帳號解除墓碑；先前已知但從本次名單消失的帳號加入墓碑（不刪磁碟檔）。
+    private func applyAuthoritativeAgyAccountSet(_ currentNames: Set<String>, previousBaseline: Set<String> = []) {
+        let prior = self.lastKnownAgyAccounts.union(previousBaseline)
+        let removed = prior.subtracting(currentNames)
+        self.removedAgyAccountTombstones.formUnion(removed)
+        self.removedAgyAccountTombstones.subtract(currentNames)
+        self.lastKnownAgyAccounts = currentNames
     }
 
-    /// 修正單第 11 項＋fix2 第 3 項：`.skipRound`（status 失敗／逾時／accounts_error）時組出磁碟舊快取顯示清單。
-    /// 順序：上一輪成功的換帳號清單 → `accounts_error` 仍帶的 `accounts` → 掃快取目錄 `usage-*.json`。
-    /// `swapMode` 僅在「曾確認過換帳號模式」、「`accounts_error` 帶 ≥2 個帳號」或「掃到 ≥2 份有效磁碟快取」時為 true，否則維持 legacy（false）。
+    /// 去彈跳採納 `accounts_error` 縮編時更新墓碑與已知帳號集合：
+    /// 只將被移除的帳號加入墓碑，絕不解除任何墓碑（只有正常成功 status 才可解除）。
+    private func applyAdoptedShrinkAgyAccountSet(_ adoptedNames: Set<String>, baselineNames: Set<String>) {
+        let prior = self.lastKnownAgyAccounts.union(baselineNames)
+        let removed = prior.subtracting(adoptedNames)
+        self.removedAgyAccountTombstones.formUnion(removed)
+        self.lastKnownAgyAccounts = adoptedNames
+    }
+
+    /// 修正單第 11 項＋fix2 第 3 項＋accounts_error 去彈跳＋墓碑防復活：`.skipRound`（status 失敗／逾時／accounts_error）時組出磁碟舊快取顯示清單。
+    /// - 預設順序（未採納 `accounts_error` 時，沿用 HEAD）：上一輪成功的換帳號清單 → 首輪無基線時 `accounts_error` 仍帶的完整非空 `accounts`（過濾墓碑）→ 掃快取目錄 `usage-*.json`（過濾墓碑）。
+    /// - 只有 `adoptAccountsErrorStatus == true`（同一份縮減名單在連續 ≥2 個不同輪次觀察到）時，才採用本輪 `errStatus`（含縮至 1 或 0 個帳號時退出 swap 模式）；
+    ///   `updatedStatus` 僅在「已採納且仍 ≥2 帳號」時回傳，未採納期間不改動 `lastSuccessfulSwapStatus`。
     static func resolveSkipRoundDisplay(
         prevSwapMode: Bool,
         prevSwapStatus: AgySwapStatus?,
         statusResult: AgySwapStatusFetchResult,
+        adoptAccountsErrorStatus: Bool = false,
+        tombstonedAccounts: Set<String> = [],
         cacheStateDir: URL,
-        containerMapEnabled: Bool = false,
         now: Date = Date()
-    ) -> (displays: [AgySwapAccountDisplay], swapMode: Bool) {
-        if let prevSwapStatus, !prevSwapStatus.accounts.isEmpty {
-            let skippedStatuses: [String: AgyContainerAccountStatus] = containerMapEnabled
-                ? Dictionary(prevSwapStatus.accounts.map { ($0.name, .skipped) }, uniquingKeysWith: { first, _ in first })
-                : [:]
-            let displays = AgySwapUsageCache.buildDisplayAccounts(
-                status: prevSwapStatus,
-                liveAccount: nil,
-                liveBuckets: nil,
-                liveReadAt: nil,
-                containerStatuses: skippedStatuses,
-                cacheLoader: { AgySwapUsageCache.read(account: $0, stateDir: cacheStateDir) },
-                now: now
-            )
-            return (displays, true)
-        }
-        if case .success(let errStatus) = statusResult, !errStatus.accounts.isEmpty {
-            let swapMode = prevSwapMode || errStatus.accounts.count >= 2
-            let skippedStatuses: [String: AgyContainerAccountStatus] = (swapMode && containerMapEnabled)
-                ? Dictionary(errStatus.accounts.map { ($0.name, .skipped) }, uniquingKeysWith: { first, _ in first })
-                : [:]
+    ) -> (displays: [AgySwapAccountDisplay], swapMode: Bool, updatedStatus: AgySwapStatus?) {
+        if adoptAccountsErrorStatus, case .success(let errStatus) = statusResult {
             let displays = AgySwapUsageCache.buildDisplayAccounts(
                 status: errStatus,
                 liveAccount: nil,
                 liveBuckets: nil,
                 liveReadAt: nil,
-                containerStatuses: skippedStatuses,
                 cacheLoader: { AgySwapUsageCache.read(account: $0, stateDir: cacheStateDir) },
                 now: now
             )
-            return (displays, prevSwapMode || displays.count >= 2)
+            let isSwap = displays.count >= 2
+            return (displays, isSwap, isSwap ? errStatus : nil)
         }
-        let scanned = AgySwapUsageCache.scanDiskCache(stateDir: cacheStateDir)
-        let swapMode = prevSwapMode || scanned.count >= 2
-        let skippedStatuses: [String: AgyContainerAccountStatus] = (swapMode && containerMapEnabled)
-            ? Dictionary(scanned.map { ($0.account, .skipped) }, uniquingKeysWith: { first, _ in first })
-            : [:]
+        if let prevSwapStatus, !prevSwapStatus.accounts.isEmpty {
+            let displays = AgySwapUsageCache.buildDisplayAccounts(
+                status: prevSwapStatus,
+                liveAccount: nil,
+                liveBuckets: nil,
+                liveReadAt: nil,
+                cacheLoader: { AgySwapUsageCache.read(account: $0, stateDir: cacheStateDir) },
+                now: now
+            )
+            return (displays, true, nil)
+        }
+        if case .success(let errStatus) = statusResult,
+           errStatus.accountsFieldPresent,
+           !errStatus.accounts.isEmpty {
+            let filteredAccounts = errStatus.accounts.filter { !tombstonedAccounts.contains($0.name) }
+            guard !filteredAccounts.isEmpty else {
+                return ([], prevSwapMode, nil)
+            }
+            let filteredStatus = AgySwapStatus(
+                active: errStatus.active.flatMap { tombstonedAccounts.contains($0) ? nil : $0 },
+                gen: errStatus.gen,
+                switching: errStatus.switching,
+                liveMatches: errStatus.liveMatches.flatMap { tombstonedAccounts.contains($0) ? nil : $0 },
+                lastSwitch: errStatus.lastSwitch,
+                accounts: filteredAccounts,
+                recoveryPending: errStatus.recoveryPending,
+                accountsError: errStatus.accountsError,
+                accountsFieldPresent: errStatus.accountsFieldPresent
+            )
+            let displays = AgySwapUsageCache.buildDisplayAccounts(
+                status: filteredStatus,
+                liveAccount: nil,
+                liveBuckets: nil,
+                liveReadAt: nil,
+                cacheLoader: { AgySwapUsageCache.read(account: $0, stateDir: cacheStateDir) },
+                now: now
+            )
+            return (displays, prevSwapMode || displays.count >= 2, nil)
+        }
+        let scanned = AgySwapUsageCache.scanDiskCache(
+            stateDir: cacheStateDir,
+            excludingAccounts: tombstonedAccounts
+        )
         let displays = AgySwapUsageCache.buildDisplayAccountsFromCacheScan(
             entries: scanned,
-            containerStatuses: skippedStatuses,
             now: now
         )
-        return (displays, prevSwapMode || displays.count >= 2)
+        return (displays, prevSwapMode || displays.count >= 2, nil)
     }
 
     /// 供單元測試直接驅動真實 `startAgyRefreshBranch`（不需啟動 App 或讀取全域 `CommandLine.arguments`）。
     func runAgyRefreshBranchForTest(
         config: AgySwapConfig,
+        syrtisConfig: SyrtisQuotaConfig? = nil,
         fakeMainMode: Bool = false,
         ignoreAgyEnabledPref: Bool = true,
         recordUsageLog: Bool = false,
         nowProvider: @escaping () -> Date = Date.init,
-        containerFileExists: ((String) -> Bool)? = nil,
-        containerRunner: ((String, [String], TimeInterval) -> ExternalCommand.Result?)? = nil,
-        onPartialUpdate: (() -> Void)? = nil,
+        canCallAgyOverride: Bool? = nil,
+        legacyAgyFetcher: (() -> (ran: Bool, parsed: [UsageBucket]))? = nil,
         onComplete: @escaping () -> Void
     ) {
         startAgyRefreshBranch(
             cycle: refreshCycleID,
             config: config,
+            syrtisConfig: syrtisConfig,
             fakeMainMode: fakeMainMode,
             ignoreAgyEnabledPref: ignoreAgyEnabledPref,
             recordUsageLog: recordUsageLog,
             nowProvider: nowProvider,
-            containerFileExists: containerFileExists,
-            containerRunner: containerRunner,
-            onPartialUpdate: onPartialUpdate,
+            canCallAgyOverride: canCallAgyOverride,
+            legacyAgyFetcher: legacyAgyFetcher,
             onComplete: onComplete
         )
     }
 
-    /// 獨立於 DispatchGroup g 執行的 agy 額度分支（含換帳號模式、容器並行讀取與 agy2 條件式查詢）。
+    /// 獨立於 DispatchGroup g 執行的 agy 額度分支（含換帳號模式與 Syrtis 讀取）。
     private func startAgyRefreshBranch(
         cycle: UInt64,
         config: AgySwapConfig,
+        syrtisConfig: SyrtisQuotaConfig? = nil,
         fakeMainMode: Bool,
         ignoreAgyEnabledPref: Bool = false,
         recordUsageLog: Bool = true,
         nowProvider: @escaping () -> Date = Date.init,
-        containerFileExists: ((String) -> Bool)? = nil,
-        containerRunner: ((String, [String], TimeInterval) -> ExternalCommand.Result?)? = nil,
-        onPartialUpdate: (() -> Void)? = nil,
+        canCallAgyOverride: Bool? = nil,
+        legacyAgyFetcher: (() -> (ran: Bool, parsed: [UsageBucket]))? = nil,
         onComplete: (() -> Void)? = nil
     ) {
         _ = cycle
+        _ = fakeMainMode
         agyLoading = true
-        lastRoundContainerCalls = 0
+        agyRefreshRoundID &+= 1
+        let roundID = agyRefreshRoundID
         let prevSwapMode = self.agySwapMode
         let prevSwapStatus = self.lastSuccessfulSwapStatus
+        let prevActiveAccount = self.agyActiveAccount
+        let prevBucketsOwner = self.agyBucketsOwnerAccount ?? (prevSwapMode ? prevActiveAccount : self.agyLegacyAccountName)
+        let prevTombstones = self.removedAgyAccountTombstones
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
 
-            func fetchAgy2IfAllowed() -> Agy2QuotaStatus? {
-                if fakeMainMode {
-                    if UsageMonitor.dockerPath != nil {
-                        return self.fetchAgy2StatusCached()
-                    }
-                    func r(_ hours: Int, _ minutes: Int) -> Date { Self.fakeUsageStartedAt.addingTimeInterval(TimeInterval(hours * 3600 + minutes * 60)) }
-                    func h(_ hours: Int, _ minutes: Int) -> String { Self.when(r(hours, minutes)) }
-                    return Self.fakeAgy2StatusFromEnv(h: h, r: r)
-                }
-                return self.fetchAgy2StatusCached()
+            enum LegacyPathReason {
+                /// 未啟用 agy-swap 路徑：無可信帳號名、非縮編，不清空既有 `agyBuckets`，不動墓碑。
+                case swapDisabled
+                /// `status` 連續失敗達門檻降級：暫時故障、無可信帳號名，不清空既有 `agyBuckets`，不動墓碑。
+                case degradedFromFailures
+                /// 正常成功（無 `accounts_error`）的 `status` 回傳 `<2` 個帳號（或無執行檔時為 `nil`）：
+                /// 有權威名單時更新墓碑；僅在確定縮編為 0 帳號、唯一帳號失效、或確定現用帳號已變成別的帳號時，才於無新資料時清舊額度。
+                case authoritativeStatus(AgySwapStatus?)
             }
 
-            func runLegacyPath(legacyAccountName: String?) {
-                Self.runLegacyAgyAndAgy2InParallel(
-                    fetchAgy2: { fetchAgy2IfAllowed() },
-                    fetchAgy: {
-                        var parsed: [UsageBucket] = []
-                        var ran = false
-                        // 連不上 Google 就不查 agy：斷網時 agy 會一直開瀏覽器登入頁（AgyNet.canCall）
-                        if (ignoreAgyEnabledPref || AgyBridge.enabled), AgyBridge.canLaunchInCurrentInstance,
-                           AgyBridge.executable != "agy", AgyNet.canCall() {
-                            ran = true
-                            let log = AgyNet.newLogFile()
-                            let agyOut = Self.run(AgyBridge.executable, ["-p=/usage", "--print-timeout", "60s", "--log-file", log.path])
-                            AgyNet.check(log: log)
-                            if let agyOut { parsed = Self.parseAgy(agyOut) }
+            func runLegacyPath(reason: LegacyPathReason) {
+                self.agyAccountsErrorDebouncer.reset()
+                let authoritativeStatus: AgySwapStatus?
+                let resolvedLegacyName: String?
+                switch reason {
+                case .swapDisabled, .degradedFromFailures:
+                    authoritativeStatus = nil
+                    resolvedLegacyName = nil
+                case .authoritativeStatus(let status):
+                    authoritativeStatus = status
+                    if let status {
+                        let knownNames = Set(status.accounts.map(\.name))
+                        if let lm = status.liveMatches, knownNames.contains(lm) {
+                            resolvedLegacyName = lm
+                        } else if let act = status.active, knownNames.contains(act) {
+                            resolvedLegacyName = act
+                        } else {
+                            resolvedLegacyName = status.accounts.first?.name
                         }
-                        return (ran, parsed)
-                    },
-                    onAgyReady: { agyRes in
-                        guard !agyRes.parsed.isEmpty else { return }
-                        DispatchQueue.main.async {
-                            self.agySwapMode = false
-                            self.agySwapAccounts = []
-                            self.agyActiveAccount = nil
-                            self.lastSuccessfulSwapStatus = nil
-                            self.agyLegacyAccountName = legacyAccountName
+                    } else {
+                        resolvedLegacyName = nil
+                    }
+                }
+
+                let canCall = canCallAgyOverride ?? AgySwapClient.canCallAgy(config: config)
+                let agyRes: (ran: Bool, parsed: [UsageBucket])
+                if let legacyAgyFetcher {
+                    if canCall {
+                        agyRes = legacyAgyFetcher()
+                    } else {
+                        agyRes = (false, [])
+                    }
+                } else {
+                    var parsed: [UsageBucket] = []
+                    var ran = false
+                    // 連不上 Google 就不查 agy：斷網時 agy 會一直開瀏覽器登入頁（AgyNet.canCall）
+                    if (ignoreAgyEnabledPref || AgyBridge.enabled), AgyBridge.canLaunchInCurrentInstance,
+                       AgyBridge.executable != "agy", canCall {
+                        ran = true
+                        let log = AgyNet.newLogFile()
+                        let agyOut = Self.run(AgyBridge.executable, ["-p=/usage", "--print-timeout", "60s", "--log-file", log.path])
+                        AgyNet.check(log: log)
+                        if let agyOut { parsed = Self.parseAgy(agyOut) }
+                    }
+                    agyRes = (ran, parsed)
+                }
+
+                let outcome: AgyLastOutcome = agyRes.ran ? (agyRes.parsed.isEmpty ? .failed : .ok) : .skipped
+                DispatchQueue.main.async {
+                    let hadKnownAccounts = prevSwapMode || prevBucketsOwner != nil || !self.lastKnownAgyAccounts.isEmpty
+                    if let status = authoritativeStatus, !status.accountsError, status.accountsFieldPresent {
+                        let prevBase = Set(prevSwapStatus?.accounts.map(\.name) ?? [])
+                        self.applyAuthoritativeAgyAccountSet(
+                            Set(status.accounts.map(\.name)),
+                            previousBaseline: prevBase
+                        )
+                    }
+                    self.agySwapMode = false
+                    self.agySwapAccounts = []
+                    self.agyActiveAccount = nil
+                    self.syrtisReadResult = .disabled
+                    self.lastSuccessfulSwapStatus = nil
+                    self.agyLiveBucketsByAccount = [:]
+                    self.agyLegacyAccountName = resolvedLegacyName
+                    if !agyRes.parsed.isEmpty {
+                        self.agyLegacyCachedReadAt = nil
+                        self.agyLegacyCachedSource = nil
+                        self.agyBuckets = agyRes.parsed
+                        self.agyBucketsOwnerAccount = resolvedLegacyName
+                        self.agyReadAt = nowProvider()
+                        self.magpieQuotaTips = [:]
+                        self.magpieAccounts = []
+                        if recordUsageLog {
+                            UsageLog.record(UsageLog.percentages(agyRes.parsed, source: "agy"), at: Date())
+                        }
+                    } else if let status = authoritativeStatus, !status.accountsError, status.accountsFieldPresent {
+                        // 只有權威正常 status 確認縮編或確定換帳號時才清空舊 buckets；
+                        // 降級（.degradedLegacy）與停用 swap 沒有可信帳號名，保留舊額度不讓面板變空白。
+                        let shrunkToZero = status.accounts.isEmpty && hadKnownAccounts
+                        let soleAccountInvalid = status.accounts.count == 1 && status.accounts[0].invalid
+                        let switchedToDifferentAccount: Bool = {
+                            guard let newName = resolvedLegacyName, let prevOwner = prevBucketsOwner else {
+                                return false
+                            }
+                            return newName != prevOwner
+                        }()
+                        if shrunkToZero || soleAccountInvalid || switchedToDifferentAccount {
+                            self.agyBuckets = []
+                            self.agyBucketsOwnerAccount = nil
                             self.agyLegacyCachedReadAt = nil
                             self.agyLegacyCachedSource = nil
-                            self.lastRoundContainerCalls = 0
-                            self.agyBuckets = agyRes.parsed
-                            self.magpieQuotaTips = [:]
-                            self.magpieAccounts = []
-                            self.agyLiveBucketsByAccount = [:]
-                            if recordUsageLog {
-                                UsageLog.record(UsageLog.percentages(agyRes.parsed, source: "agy"), at: Date())
-                            }
-                            self.agyCycleGotData = true
-                            if self.mainCycleDone {
-                                self.reconcileRefreshStatus()
-                            } else {
-                                self.updated = Date()
-                            }
-                        }
-                    },
-                    onBothDone: { combined in
-                        let outcome: AgyLastOutcome = combined.ran ? (combined.parsed.isEmpty ? .failed : .ok) : .skipped
-                        DispatchQueue.main.async {
-                            self.agySwapMode = false
-                            self.agySwapAccounts = []
-                            self.agyActiveAccount = nil
-                            self.lastSuccessfulSwapStatus = nil
-                            self.agyLegacyAccountName = legacyAccountName
-                            self.lastRoundContainerCalls = 0
-                            if !combined.parsed.isEmpty {
-                                self.agyLegacyCachedReadAt = nil
-                                self.agyLegacyCachedSource = nil
-                            }
-                            self.agy2Status = combined.agy2
-                            self.lastAgyOutcome = outcome
-                            var gotData = !combined.parsed.isEmpty
-                            if case .available(let agy2Buckets) = combined.agy2, !agy2Buckets.isEmpty { gotData = true }
-                            self.finishAgyRefreshBranchOnMain(gotData: gotData)
-                            self.writeUsageCardDumpIfNeeded(config: config)
-                            onComplete?()
                         }
                     }
-                )
+                    self.lastAgyOutcome = outcome
+                    let gotData = !agyRes.parsed.isEmpty
+                    self.finishAgyRefreshBranchOnMain(gotData: gotData)
+                    self.writeUsageCardDumpIfNeeded(config: config)
+                    onComplete?()
+                }
             }
 
             // 未啟用 agy-swap 路徑（正式沒裝 agy-swap，或測試沒同時給 --agy-swap-bin 與 --agy-usage-test）
             guard config.usageSwapEnabled else {
-                runLegacyPath(legacyAccountName: nil)
+                runLegacyPath(reason: .swapDisabled)
                 return
             }
 
             // 設定頁關掉 agy 時不呼叫 agy-swap
             guard ignoreAgyEnabledPref || AgyBridge.enabled else {
-                let agy2 = fetchAgy2IfAllowed()
+                self.agyAccountsErrorDebouncer.reset()
                 DispatchQueue.main.async {
                     self.agySwapMode = false
                     self.agySwapAccounts = []
                     self.agyActiveAccount = nil
+                    self.syrtisReadResult = .disabled
                     self.lastSuccessfulSwapStatus = nil
-                    self.lastRoundContainerCalls = 0
+                    self.agyLiveBucketsByAccount = [:]
                     if self.agyBuckets.isEmpty {
+                        self.agyBucketsOwnerAccount = nil
                         self.agyLegacyCachedReadAt = nil
                         self.agyLegacyCachedSource = nil
                     }
-                    self.agy2Status = agy2
                     self.lastAgyOutcome = .skipped
-                    var gotData = false
-                    if case .available(let agy2Buckets) = agy2, !agy2Buckets.isEmpty { gotData = true }
-                    self.finishAgyRefreshBranchOnMain(gotData: gotData)
+                    self.finishAgyRefreshBranchOnMain(gotData: false)
                     self.writeUsageCardDumpIfNeeded(config: config)
                     onComplete?()
                 }
@@ -1641,45 +1972,92 @@ final class UsageMonitor: ObservableObject {
             switch decision {
             case .skipRound(let reason, let failures):
                 NSLog("codenv usage：agy-swap status 失敗（第 %d 輪：%@），略過本輪並顯示舊快取", failures, reason)
-                // .skipRound 不讀容器、不記錄節流嘗試，只用磁碟快取組顯示與合計。
-                let containerMapEnabled = AgyContainerMap.load(from: config.containerMapURL).isEnabled
+                let adoptAccountsErrorStatus: Bool
+                if let prevSwapStatus, !prevSwapStatus.accounts.isEmpty {
+                    if case .success(let errStatus) = statusResult {
+                        adoptAccountsErrorStatus = self.agyAccountsErrorDebouncer.observeAccountsError(
+                            status: errStatus,
+                            baseline: prevSwapStatus,
+                            roundID: roundID
+                        )
+                    } else {
+                        self.agyAccountsErrorDebouncer.reset()
+                        adoptAccountsErrorStatus = false
+                    }
+                } else {
+                    self.agyAccountsErrorDebouncer.reset()
+                    adoptAccountsErrorStatus = false
+                }
                 let resolved = Self.resolveSkipRoundDisplay(
                     prevSwapMode: prevSwapMode,
                     prevSwapStatus: prevSwapStatus,
                     statusResult: statusResult,
+                    adoptAccountsErrorStatus: adoptAccountsErrorStatus,
+                    tombstonedAccounts: prevTombstones,
                     cacheStateDir: config.cacheStateDir,
-                    containerMapEnabled: containerMapEnabled,
                     now: nowProvider()
                 )
                 DispatchQueue.main.async {
+                    if adoptAccountsErrorStatus, case .success(let errStatus) = statusResult, let prevSwapStatus {
+                        self.applyAdoptedShrinkAgyAccountSet(
+                            Set(errStatus.accounts.map(\.name)),
+                            baselineNames: Set(prevSwapStatus.accounts.map(\.name))
+                        )
+                    }
                     self.lastAgyOutcome = .skipped
-                    self.lastRoundContainerCalls = 0
                     if resolved.swapMode {
                         self.agySwapMode = true
+                        if let updatedStatus = resolved.updatedStatus {
+                            self.lastSuccessfulSwapStatus = updatedStatus
+                        }
                         self.agyLegacyCachedReadAt = nil
                         self.agyLegacyCachedSource = nil
                         if !resolved.displays.isEmpty {
                             self.agySwapAccounts = resolved.displays
                             let activeDisplay = resolved.displays.first(where: \.isActive)
                             self.agyActiveAccount = activeDisplay?.name
+                            let validAccountNames = Set(resolved.displays.map(\.name))
+                            for d in resolved.displays where d.state == .invalid {
+                                self.agyLiveBucketsByAccount.removeValue(forKey: d.name)
+                            }
+                            self.agyLiveBucketsByAccount = self.agyLiveBucketsByAccount.filter { validAccountNames.contains($0.key) }
                             // 修正單 fix2 第 4 項：比照 .swap 分支，swapMode == true 時有 active 用其 buckets，否則清為 []，
                             // 避免右欄在「還沒讀過」下面殘留上一輪舊百分比。
                             self.agyBuckets = activeDisplay?.buckets ?? []
+                            self.agyBucketsOwnerAccount = (activeDisplay?.buckets.isEmpty == false) ? activeDisplay?.name : nil
                         }
                     } else {
-                        // 修正單 fix2 第 3 項：swapMode == false（只掃到 1 份快取或 accounts_error 只帶 1 個帳號）時
-                        // 維持 legacy 顯示，不把 displays 寫進 agySwapAccounts、agySwapMode 維持 false。
+                        // 修正單 fix2 第 3 項：swapMode == false（只掃到 1 份快取、首輪 accounts_error 只帶 1 帳號，或去彈跳採納縮編至 <2 帳號）時
+                        // 維持 legacy 顯示，清空殘留的多帳號狀態，不把 displays 寫進 agySwapAccounts。
                         self.agySwapMode = false
+                        self.agySwapAccounts = []
+                        self.agyActiveAccount = nil
+                        self.lastSuccessfulSwapStatus = nil
+                        self.agyLiveBucketsByAccount = [:]
+                        self.syrtisReadResult = .disabled
                         if resolved.displays.count == 1, let single = resolved.displays.first {
                             if single.state == .cached, !single.buckets.isEmpty,
-                               (self.agyBuckets.isEmpty || self.agyLegacyCachedReadAt != nil) {
+                               (prevSwapMode || self.agyBuckets.isEmpty || self.agyLegacyCachedReadAt != nil) {
                                 self.agyLegacyAccountName = single.name
                                 self.agyBuckets = single.buckets
+                                self.agyBucketsOwnerAccount = single.name
                                 self.agyLegacyCachedReadAt = single.readAt
                                 self.agyLegacyCachedSource = single.source
-                            } else if self.agyBuckets.isEmpty {
+                            } else if prevSwapMode || self.agyBuckets.isEmpty {
                                 self.agyLegacyAccountName = single.name
+                                if prevSwapMode {
+                                    self.agyBuckets = []
+                                    self.agyBucketsOwnerAccount = nil
+                                    self.agyLegacyCachedReadAt = nil
+                                    self.agyLegacyCachedSource = nil
+                                }
                             }
+                        } else if prevSwapMode {
+                            self.agyBuckets = []
+                            self.agyBucketsOwnerAccount = nil
+                            self.agyLegacyAccountName = nil
+                            self.agyLegacyCachedReadAt = nil
+                            self.agyLegacyCachedSource = nil
                         }
                     }
                     // 修正單第 6、11 項：舊快取只用於顯示，不算本輪讀到資料（agyCycleGotData = false，不刷新 updated）。
@@ -1692,364 +2070,252 @@ final class UsageMonitor: ObservableObject {
             case .degradedLegacy(let reason, let failures):
                 NSLog("codenv usage：agy-swap status 連續 %d 輪失敗（%@），降級為非換帳號模式", failures, reason)
                 EventLog.log("agy-swap", "額度查詢連續 \(failures) 輪 status 失敗（\(reason)），降級為非換帳號模式")
-                runLegacyPath(legacyAccountName: nil)
+                runLegacyPath(reason: .degradedFromFailures)
                 return
 
             case .legacy(let legacyStatus):
-                let name = legacyStatus?.liveMatches ?? legacyStatus?.active ?? legacyStatus?.accounts.first?.name
-                runLegacyPath(legacyAccountName: name)
+                runLegacyPath(reason: .authoritativeStatus(legacyStatus))
                 return
 
             case .swap(let preStatus):
-                // ≥2 帳號：隱藏舊 agy2 區塊；非現用帳號若在 agy-container-map.json 內且符合條件，經 config.dockerPath 並行讀取。
+                // 本輪 preStatus 為正常成功（無 accounts_error），一律以它為準並重置去彈跳計數。
+                self.agyAccountsErrorDebouncer.reset()
                 let nowStart = nowProvider()
-                let containerMap = AgyContainerMap.load(from: config.containerMapURL)
-                let canCallAgy = AgySwapClient.canCallAgy(config: config)
-                // 嚴格只吃 config.dockerPath，絕不呼叫 UsageMonitor.dockerPath。
-                let eligibleTargets = AgyContainerUsage.eligibleTargets(
-                    status: preStatus,
-                    containerMap: containerMap,
-                    dockerPath: config.dockerPath,
-                    canCallAgy: canCallAgy
-                )
-                let containerModeEnabled = containerMap.isEnabled
+                let resolvedSyrtisConfig = syrtisConfig ?? SyrtisQuotaConfig.current(swapConfig: config)
+                let canCallAgy = canCallAgyOverride ?? AgySwapClient.canCallAgy(config: config)
 
-                let stateLock = NSLock()
                 var macDisplayStatus: AgySwapStatus? = nil
                 var macLiveAccount: String? = nil
                 var macLiveBuckets: [UsageBucket]? = nil
                 var macLiveReadAt: Date? = nil
-                var macOutcome: AgyLastOutcome = .skipped
-                var latestContainerPostStatus: AgySwapStatus? = nil
-                var containerStatuses: [String: AgyContainerAccountStatus] = containerModeEnabled
-                    ? Dictionary(preStatus.accounts.map { ($0.name, .skipped) }, uniquingKeysWith: { first, _ in first })
-                    : [:]
-                var containerLive: [String: (readAt: Date, container: String)] = [:]
-                var containerCallsCount = 0
-                var remainingContainers = eligibleTargets.count
-                var branchFinalized = false
+                let macOutcome: AgyLastOutcome
 
-                let group = DispatchGroup()
-
-                // 1) Mac 現用帳號分支（沿用方案 A 路徑，與容器讀取並行）
-                group.enter()
-                DispatchQueue.global(qos: .utility).async { [weak self] in
-                    guard let self else {
-                        group.leave()
-                        return
-                    }
-                    var localDisplayStatus: AgySwapStatus? = nil
-                    var localLiveAccount: String? = nil
-                    var localLiveBuckets: [UsageBucket]? = nil
-                    var localLiveReadAt: Date? = nil
-                    let localOutcome: AgyLastOutcome
-
-                    if preStatus.switching || preStatus.recoveryPending || !canCallAgy {
-                        // switching／recovery_pending／斷網：略過 run，但照樣讀磁碟快取顯示。
-                        localOutcome = .skipped
-                    } else {
-                        let logURL = AgyNet.newLogFile()
-                        let call = AgySwapClient.run(
-                            config: config,
-                            agyArguments: ["-p=/usage", "--print-timeout", "60s", "--log-file", logURL.path],
-                            workingDirectory: FileManager.default.temporaryDirectory,
-                            timeout: config.usageRunTimeout
-                        )
-                        AgyNet.check(log: logURL)
-                        let exitKind = AgySwapClient.classifyExit(call.exec)
-                        switch exitKind {
-                        case .stoppedByUs:
-                            localOutcome = .stopped
-                        case .failed(let code):
-                            if !call.exec.weTerminated && (code == 143 || code == 137) {
-                                NSLog("codenv usage：agy-swap run 遭外部終止（結束碼 %d）", code)
-                            } else {
-                                NSLog("codenv usage：agy-swap run 失敗（結束碼 %d）", code)
-                            }
-                            localOutcome = .failed
-                        case .ok:
-                            if call.exec.outputTruncated {
-                                // 修正單 fix2 第 1 項：run 輸出超過上限遭截斷，視為失敗且不得寫入快取。
-                                NSLog("codenv usage：agy-swap run 輸出超過上限已截斷，視為失敗且不覆蓋舊快取")
-                                localOutcome = .failed
-                            } else {
-                                let parsed = Self.parseAgy(call.exec.stdout)
-                                let postResult = AgySwapClient.fetchStatus(config: config)
-                                let postStatus: AgySwapStatus?
-                                if case .success(let ps) = postResult {
-                                    postStatus = ps
-                                } else {
-                                    postStatus = nil
-                                }
-                                if let validAccount = AgySwapUsageCache.shouldWriteCache(
-                                    execResult: call.exec,
-                                    parsedBuckets: parsed,
-                                    anInfo: call.anInfo,
-                                    postStatus: postStatus
-                                ), let postStatus {
-                                    let readAt = nowProvider()
-                                    let wroteCache = AgySwapUsageCache.write(
-                                        account: validAccount,
-                                        readAt: readAt,
-                                        buckets: parsed,
-                                        stateDir: config.cacheStateDir,
-                                        source: "mac"
-                                    )
-                                    localDisplayStatus = postStatus
-                                    if wroteCache {
-                                        localLiveAccount = validAccount
-                                        localLiveBuckets = parsed
-                                        localLiveReadAt = readAt
-                                        localOutcome = .ok
-                                    } else {
-                                        // 修正單第 7 項：快取寫入失敗不標 ok、不設 live（顯示改用磁碟舊快取）。
-                                        NSLog("codenv usage：寫入帳號 %@ 的額度快取檔失敗，不標為 ok、顯示改用磁碟舊快取", validAccount)
-                                        localOutcome = .failed
-                                    }
-                                } else {
-                                    NSLog("codenv usage：寫快取條件未成立，不覆蓋舊快取（an=%@ parsed=%d）",
-                                          call.anInfo?.account ?? "nil", parsed.count)
-                                    if let postStatus, !postStatus.accountsError, postStatus.accounts.count >= 2 {
-                                        localDisplayStatus = postStatus
-                                    }
-                                    localOutcome = .failed
-                                }
-                            }
+                if preStatus.switching || preStatus.recoveryPending || !canCallAgy {
+                    // switching／recovery_pending／斷網：略過 run，但仍可讀 Syrtis 與磁碟快取顯示。
+                    macOutcome = .skipped
+                } else {
+                    let logURL = AgyNet.newLogFile()
+                    let call = AgySwapClient.run(
+                        config: config,
+                        agyArguments: ["-p=/usage", "--print-timeout", "60s", "--log-file", logURL.path],
+                        workingDirectory: FileManager.default.temporaryDirectory,
+                        timeout: config.usageRunTimeout
+                    )
+                    AgyNet.check(log: logURL)
+                    let exitKind = AgySwapClient.classifyExit(call.exec)
+                    switch exitKind {
+                    case .stoppedByUs:
+                        macOutcome = .stopped
+                    case .failed(let code):
+                        if !call.exec.weTerminated && (code == 143 || code == 137) {
+                            NSLog("codenv usage：agy-swap run 遭外部終止（結束碼 %d）", code)
+                        } else {
+                            NSLog("codenv usage：agy-swap run 失敗（結束碼 %d）", code)
                         }
-                    }
-
-                    stateLock.lock()
-                    macDisplayStatus = localDisplayStatus
-                    macLiveAccount = localLiveAccount
-                    macLiveBuckets = localLiveBuckets
-                    macLiveReadAt = localLiveReadAt
-                    macOutcome = localOutcome
-                    let containersStillRunning = remainingContainers > 0
-                    let snapshotStatuses = containerStatuses
-                    let snapshotContainerLive = containerLive
-                    stateLock.unlock()
-
-                    // Mac 先完成且仍有容器在跑：先更新一次畫面，但不結束 agyLoading、不寫 dump、不叫 onComplete。
-                    if containersStillRunning {
-                        let partialStatus = localDisplayStatus ?? preStatus
-                        let partialNow = max(nowStart, localLiveReadAt ?? nowProvider())
-                        let partialDisplays = AgySwapUsageCache.buildDisplayAccounts(
-                            status: partialStatus,
-                            liveAccount: localLiveAccount,
-                            liveBuckets: localLiveBuckets,
-                            liveReadAt: localLiveReadAt,
-                            containerLive: snapshotContainerLive,
-                            containerStatuses: snapshotStatuses,
-                            cacheLoader: { AgySwapUsageCache.read(account: $0, stateDir: config.cacheStateDir) },
-                            now: partialNow
-                        )
-                        DispatchQueue.main.async {
-                            stateLock.lock()
-                            let alreadyDone = branchFinalized
-                            stateLock.unlock()
-                            guard !alreadyDone else { return }
-                            self.agySwapMode = true
-                            self.lastSuccessfulSwapStatus = partialStatus
-                            self.agy2Status = nil
-                            self.agySwapAccounts = partialDisplays
-                            self.agyLegacyAccountName = nil
-                            self.agyLegacyCachedReadAt = nil
-                            self.agyLegacyCachedSource = nil
-                            self.magpieQuotaTips = [:]
-                            self.magpieAccounts = []
-                            self.lastAgyOutcome = localOutcome
-                            let activeDisplay = partialDisplays.first(where: \.isActive)
-                            self.agyActiveAccount = activeDisplay?.name
-                            self.agyBuckets = activeDisplay?.buckets ?? []
-                            onPartialUpdate?()
-                        }
-                    }
-
-                    group.leave()
-                }
-
-                // 2) 非現用帳號容器讀取分支（各容器獨立並行；只准呼叫 docker 與 agy-swap status）
-                if let dockerPath = config.dockerPath {
-                    let fileExistsCheck = containerFileExists ?? { FileManager.default.fileExists(atPath: $0) }
-                    let baseRunner = containerRunner ?? { ExternalCommand.run($0, arguments: $1, timeout: $2) }
-
-                    for target in eligibleTargets {
-                        group.enter()
-                        DispatchQueue.global(qos: .utility).async { [weak self] in
-                            defer {
-                                stateLock.lock()
-                                remainingContainers = max(0, remainingContainers - 1)
-                                stateLock.unlock()
-                                group.leave()
+                        macOutcome = .failed
+                    case .ok:
+                        if call.exec.outputTruncated {
+                            // 修正單 fix2 第 1 項：run 輸出超過上限遭截斷，視為失敗且不得寫入快取。
+                            NSLog("codenv usage：agy-swap run 輸出超過上限已截斷，視為失敗且不覆蓋舊快取")
+                            macOutcome = .failed
+                        } else {
+                            let parsed = Self.parseAgy(call.exec.stdout)
+                            let postResult = AgySwapClient.fetchStatus(config: config)
+                            let postStatus: AgySwapStatus?
+                            if case .success(let ps) = postResult {
+                                postStatus = ps
+                            } else {
+                                postStatus = nil
                             }
-                            guard let self else { return }
-
-                            let attemptNow = nowProvider()
-                            guard self.agyContainerTracker.beginAttemptIfAllowed(
-                                container: target.container,
-                                now: attemptNow,
-                                successTTL: config.containerSuccessTTL,
-                                failureTTL: config.containerFailureTTL
-                            ) else {
-                                stateLock.lock()
-                                containerStatuses[target.account] = .throttled
-                                stateLock.unlock()
-                                return
-                            }
-
-                            let fetchResult = Self.fetchContainerQuota(
-                                container: target.container,
-                                dockerPath: dockerPath,
-                                fileExists: fileExistsCheck,
-                                runner: { executable, arguments, timeout in
-                                    stateLock.lock()
-                                    containerCallsCount += 1
-                                    stateLock.unlock()
-                                    return baseRunner(executable, arguments, timeout)
-                                }
-                            )
-
-                            switch fetchResult {
-                            case .down:
-                                self.agyContainerTracker.recordAttempt(container: target.container, succeeded: false, at: nowProvider())
-                                stateLock.lock()
-                                containerStatuses[target.account] = .down
-                                stateLock.unlock()
-
-                            case .unreadable:
-                                self.agyContainerTracker.recordAttempt(container: target.container, succeeded: false, at: nowProvider())
-                                stateLock.lock()
-                                containerStatuses[target.account] = .unreadable
-                                stateLock.unlock()
-
-                            case .available(let buckets):
+                            if let validAccount = AgySwapUsageCache.shouldWriteCache(
+                                execResult: call.exec,
+                                parsedBuckets: parsed,
+                                anInfo: call.anInfo,
+                                postStatus: postStatus
+                            ), let postStatus {
+                                self.agyAccountsErrorDebouncer.reset()
                                 let readAt = nowProvider()
-                                // 寫入前重新呼叫 agy-swap status 驗證（規格 8.2，絕不呼叫 run／switch）。
-                                let postResult = AgySwapClient.fetchStatus(config: config)
-                                let postStatus: AgySwapStatus?
-                                if case .success(let ps) = postResult {
-                                    postStatus = ps
-                                } else {
-                                    postStatus = nil
-                                }
-                                let existingCache = AgySwapUsageCache.read(account: target.account, stateDir: config.cacheStateDir)
-                                if AgyContainerUsage.shouldWriteContainerCache(
-                                    account: target.account,
-                                    container: target.container,
-                                    fetchResult: .available(buckets),
-                                    preGen: preStatus.gen,
-                                    postStatus: postStatus,
+                                let wroteCache = AgySwapUsageCache.write(
+                                    account: validAccount,
                                     readAt: readAt,
-                                    existingCache: existingCache
-                                ) {
-                                    let wrote = AgySwapUsageCache.write(
-                                        account: target.account,
-                                        readAt: readAt,
-                                        buckets: buckets,
-                                        stateDir: config.cacheStateDir,
-                                        source: "container:\(target.container)"
-                                    )
-                                    self.agyContainerTracker.recordAttempt(container: target.container, succeeded: wrote, at: readAt)
-                                    stateLock.lock()
-                                    if wrote {
-                                        containerStatuses[target.account] = .fresh
-                                        containerLive[target.account] = (readAt: readAt, container: target.container)
-                                    } else {
-                                        containerStatuses[target.account] = .unreadable
-                                    }
-                                    if let postStatus, !postStatus.accountsError, postStatus.accounts.count >= 2 {
-                                        latestContainerPostStatus = postStatus
-                                    }
-                                    stateLock.unlock()
+                                    buckets: parsed,
+                                    stateDir: config.cacheStateDir,
+                                    source: "mac"
+                                )
+                                macDisplayStatus = postStatus
+                                if wroteCache {
+                                    macLiveAccount = validAccount
+                                    macLiveBuckets = parsed
+                                    macLiveReadAt = readAt
+                                    macOutcome = .ok
                                 } else {
-                                    self.agyContainerTracker.recordAttempt(container: target.container, succeeded: false, at: readAt)
-                                    stateLock.lock()
-                                    containerStatuses[target.account] = .skipped
-                                    if let postStatus, !postStatus.accountsError, postStatus.accounts.count >= 2 {
-                                        latestContainerPostStatus = postStatus
-                                    }
-                                    stateLock.unlock()
+                                    // 修正單第 7 項：快取寫入失敗不標 ok、不設 live（顯示改用磁碟舊快取或 Syrtis）。
+                                    NSLog("codenv usage：寫入帳號 %@ 的額度快取檔失敗，不標為 ok、顯示改用既有來源", validAccount)
+                                    macOutcome = .failed
                                 }
+                            } else {
+                                NSLog("codenv usage：寫快取條件未成立，不覆蓋舊快取（an=%@ parsed=%d）",
+                                      call.anInfo?.account ?? "nil", parsed.count)
+                                if let postStatus, !postStatus.accountsError {
+                                    // 正常成功（無 accounts_error）的 postStatus 一律即時採納（含縮編至 1 或 0 個帳號）。
+                                    self.agyAccountsErrorDebouncer.reset()
+                                    macDisplayStatus = postStatus
+                                } else if let postStatus, postStatus.accountsError {
+                                    // accounts_error=true 的 postStatus 走同一去彈跳器，單次觀察只記候選、不採納（維持 preStatus）。
+                                    if self.agyAccountsErrorDebouncer.observeAccountsError(
+                                        status: postStatus,
+                                        baseline: preStatus,
+                                        roundID: roundID
+                                    ) {
+                                        macDisplayStatus = postStatus
+                                    }
+                                }
+                                macOutcome = .failed
                             }
                         }
                     }
                 }
 
-                // 3) 全部（Mac＋所有容器）結束後做最終更新、設 agyLoading = false、寫 dump、觸發 onComplete。
-                group.notify(queue: DispatchQueue.global(qos: .utility)) { [weak self] in
-                    guard let self else { return }
-                    stateLock.lock()
-                    let finalDisplayStatus = macDisplayStatus ?? latestContainerPostStatus ?? preStatus
-                    let finalLiveAccount = macLiveAccount
-                    let finalLiveBuckets = macLiveBuckets
-                    let finalLiveReadAt = macLiveReadAt
-                    let finalOutcome = macOutcome
-                    let finalContainerLive = containerLive
-                    var finalContainerStatuses = containerStatuses
-                    if containerModeEnabled {
-                        for acc in finalDisplayStatus.accounts where finalContainerStatuses[acc.name] == nil {
-                            finalContainerStatuses[acc.name] = .skipped
-                        }
-                    }
-                    let finalContainerCalls = containerCallsCount
-                    stateLock.unlock()
+                let finalDisplayStatus = macDisplayStatus ?? preStatus
+                let finalLiveAccount = macLiveAccount
+                let finalLiveBuckets = macLiveBuckets
+                let finalLiveReadAt = macLiveReadAt
+                let finalOutcome = macOutcome
 
-                    let latestContainerReadAt = finalContainerLive.values.map(\.readAt).max() ?? nowStart
-                    let renderNow = max(nowStart, max(finalLiveReadAt ?? nowStart, max(latestContainerReadAt, nowProvider())))
-                    let displays = AgySwapUsageCache.buildDisplayAccounts(
-                        status: finalDisplayStatus,
-                        liveAccount: finalLiveAccount,
-                        liveBuckets: finalLiveBuckets,
-                        liveReadAt: finalLiveReadAt,
-                        containerLive: finalContainerLive,
-                        containerStatuses: finalContainerStatuses,
+                let renderNow = max(nowStart, max(finalLiveReadAt ?? nowStart, nowProvider()))
+                let activeAccountName: String? = {
+                    let knownNames = Set(finalDisplayStatus.accounts.map(\.name))
+                    if let lm = finalDisplayStatus.liveMatches, knownNames.contains(lm) { return lm }
+                    if let act = finalDisplayStatus.active, knownNames.contains(act) { return act }
+                    return nil
+                }()
+                let exitsToLegacy = finalDisplayStatus.accounts.count < 2
+                let syrtisResult: SyrtisReadResult
+                if exitsToLegacy {
+                    syrtisResult = .disabled
+                } else {
+                    let activeLiveBucketsForMatch: [UsageBucket]? = (finalLiveAccount == activeAccountName) ? finalLiveBuckets : nil
+                    syrtisResult = SyrtisQuotaReader.loadAndMatch(
+                        config: resolvedSyrtisConfig,
+                        accounts: finalDisplayStatus.accounts,
+                        activeAccountName: activeAccountName,
+                        activeLiveBuckets: activeLiveBucketsForMatch,
                         cacheLoader: { AgySwapUsageCache.read(account: $0, stateDir: config.cacheStateDir) },
                         now: renderNow
                     )
+                }
+                let preferSyrtisForActive = !(config.isTestInstance && config.disableActiveSyrtisForTest)
+                let displays = AgySwapUsageCache.buildDisplayAccounts(
+                    status: finalDisplayStatus,
+                    liveAccount: finalLiveAccount,
+                    liveBuckets: finalLiveBuckets,
+                    liveReadAt: finalLiveReadAt,
+                    syrtisResult: exitsToLegacy ? nil : syrtisResult,
+                    preferSyrtisForActive: preferSyrtisForActive,
+                    cacheLoader: { AgySwapUsageCache.read(account: $0, stateDir: config.cacheStateDir) },
+                    now: renderNow
+                )
 
-                    DispatchQueue.main.async {
-                        stateLock.lock()
-                        branchFinalized = true
-                        stateLock.unlock()
+                DispatchQueue.main.async {
+                    let prevSwapNames = Set(prevSwapStatus?.accounts.map(\.name) ?? [])
+                    let preNames = Set(preStatus.accounts.map(\.name))
+                    if !finalDisplayStatus.accountsError && finalDisplayStatus.accountsFieldPresent {
+                        self.applyAuthoritativeAgyAccountSet(
+                            Set(finalDisplayStatus.accounts.map(\.name)),
+                            previousBaseline: prevSwapNames.union(preNames)
+                        )
+                    } else if finalDisplayStatus.accountsError {
+                        if preStatus.accountsFieldPresent {
+                            self.applyAuthoritativeAgyAccountSet(preNames, previousBaseline: prevSwapNames)
+                        }
+                        self.applyAdoptedShrinkAgyAccountSet(
+                            Set(finalDisplayStatus.accounts.map(\.name)),
+                            baselineNames: preNames
+                        )
+                    }
 
-                        self.agySwapMode = true
-                        self.lastSuccessfulSwapStatus = finalDisplayStatus
-                        self.agy2Status = nil
-                        self.agySwapAccounts = displays
-                        self.agyLegacyAccountName = nil
-                        self.agyLegacyCachedReadAt = nil
-                        self.agyLegacyCachedSource = nil
+                    if exitsToLegacy {
+                        // run 期間帳號數縮編至 < 2：退回單帳號 legacy 顯示，清空多帳號清單與 lastSuccessfulSwapStatus。
+                        let single = displays.first
+                        self.agySwapMode = false
+                        self.agySwapAccounts = []
+                        self.agyActiveAccount = nil
+                        self.lastSuccessfulSwapStatus = nil
+                        self.syrtisReadResult = .disabled
+                        self.agyLiveBucketsByAccount = [:]
                         self.magpieQuotaTips = [:]
                         self.magpieAccounts = []
+                        self.agyLegacyAccountName = activeAccountName ?? single?.name
                         self.lastAgyOutcome = finalOutcome
-                        self.lastRoundContainerCalls = finalContainerCalls
-
-                        let activeDisplay = displays.first(where: \.isActive)
-                        self.agyActiveAccount = activeDisplay?.name
-
-                        if let acc = finalLiveAccount, let buckets = finalLiveBuckets, !buckets.isEmpty {
-                            self.agyLiveBucketsByAccount[acc] = buckets
-                            // 換帳號模式下 UsageLog pool 名稱帶帳號，避免帳號切換那一輪算出跨帳號錯誤消耗。
-                            // 容器讀取不寫 UsageLog（規格 8.2）。
+                        if let buckets = finalLiveBuckets, !buckets.isEmpty {
+                            self.agyBuckets = buckets
+                            self.agyBucketsOwnerAccount = finalLiveAccount ?? activeAccountName ?? single?.name
+                            self.agyLegacyCachedReadAt = nil
+                            self.agyLegacyCachedSource = nil
+                            self.agyReadAt = renderNow
                             if recordUsageLog {
-                                UsageLog.record(UsageLog.percentages(buckets, source: "agy · \(acc)"), at: renderNow)
+                                UsageLog.record(UsageLog.percentages(buckets, source: "agy"), at: renderNow)
                             }
+                            self.finishAgyRefreshBranchOnMain(gotData: true)
+                        } else if let single, single.state == .cached, !single.buckets.isEmpty {
+                            self.agyBuckets = single.buckets
+                            self.agyBucketsOwnerAccount = single.name
+                            self.agyLegacyCachedReadAt = single.readAt
+                            self.agyLegacyCachedSource = single.source
+                            self.finishAgyRefreshBranchOnMain(gotData: false)
+                        } else {
+                            self.agyBuckets = []
+                            self.agyBucketsOwnerAccount = nil
+                            self.agyLegacyCachedReadAt = nil
+                            self.agyLegacyCachedSource = nil
+                            self.finishAgyRefreshBranchOnMain(gotData: false)
                         }
-                        let validAccountNames = Set(displays.map(\.name))
-                        for d in displays where d.state == .invalid {
-                            self.agyLiveBucketsByAccount.removeValue(forKey: d.name)
-                        }
-                        self.agyLiveBucketsByAccount = self.agyLiveBucketsByAccount.filter { validAccountNames.contains($0.key) }
-
-                        // 切換後新現用沒有即時資料時，只能用新現用自己的快取或空陣列，絕不殘留前一帳號數字。
-                        self.agyBuckets = activeDisplay?.buckets ?? []
-
-                        // Mac 即時成功或任一容器本輪成功寫入皆視為本輪有資料；容器全失敗不影響既有判定。
-                        let gotAgyData = (finalLiveBuckets?.isEmpty == false) || !finalContainerLive.isEmpty
-                        self.finishAgyRefreshBranchOnMain(gotData: gotAgyData)
                         self.writeUsageCardDumpIfNeeded(config: config)
                         onComplete?()
+                        return
                     }
+
+                    self.agySwapMode = true
+                    self.lastSuccessfulSwapStatus = finalDisplayStatus
+                    self.agySwapAccounts = displays
+                    self.syrtisReadResult = syrtisResult
+                    self.agyLegacyAccountName = nil
+                    self.agyLegacyCachedReadAt = nil
+                    self.agyLegacyCachedSource = nil
+                    self.magpieQuotaTips = [:]
+                    self.magpieAccounts = []
+                    self.lastAgyOutcome = finalOutcome
+
+                    let activeDisplay = displays.first(where: \.isActive)
+                    self.agyActiveAccount = activeDisplay?.name
+
+                    if let acc = finalLiveAccount, let buckets = finalLiveBuckets, !buckets.isEmpty {
+                        self.agyLiveBucketsByAccount[acc] = buckets
+                        // 換帳號模式下 UsageLog pool 名稱帶帳號，避免帳號切換那一輪算出跨帳號錯誤消耗。
+                        // Syrtis 讀取不寫 UsageLog。
+                        if recordUsageLog {
+                            UsageLog.record(UsageLog.percentages(buckets, source: "agy · \(acc)"), at: renderNow)
+                        }
+                    }
+                    let validAccountNames = Set(displays.map(\.name))
+                    for d in displays where d.state == .invalid {
+                        self.agyLiveBucketsByAccount.removeValue(forKey: d.name)
+                    }
+                    self.agyLiveBucketsByAccount = self.agyLiveBucketsByAccount.filter { validAccountNames.contains($0.key) }
+
+                    // 切換後新現用沒有即時資料時，只能用新現用自己的 Syrtis／快取或空陣列，絕不殘留前一帳號數字。
+                    self.agyBuckets = activeDisplay?.buckets ?? []
+                    self.agyBucketsOwnerAccount = (activeDisplay?.buckets.isEmpty == false) ? activeDisplay?.name : nil
+
+                    // Mac 即時成功或 Syrtis 配到任何帳號皆視為本輪有資料；失敗不影響既有判定。
+                    let syrtisHasData = displays.contains { $0.source == "syrtis" && !$0.buckets.isEmpty }
+                    let gotAgyData = (finalLiveBuckets?.isEmpty == false) || syrtisHasData
+                    if gotAgyData {
+                        self.agyReadAt = renderNow
+                    }
+                    self.finishAgyRefreshBranchOnMain(gotData: gotAgyData)
+                    self.writeUsageCardDumpIfNeeded(config: config)
+                    onComplete?()
                 }
                 return
             }
@@ -2181,18 +2447,45 @@ final class UsageMonitor: ObservableObject {
             } else {
                 statusText = nil
             }
+            let totalSummary = AgyTotalSummary.computeTotalSummary(
+                accounts: agySwapAccounts,
+                syrtisStale: syrtisReadResult.stale,
+                planMultipliers: AgyPlanMultipliers.load(from: appDefaults)
+            )
+            let glanceBuckets: [UsageBucket]
+            if let totalSummary {
+                glanceBuckets = totalSummary.rows.map { row in
+                    let remaining = max(0, min(100, row.percent))
+                    return UsageBucket(
+                        label: row.label,
+                        used: 100 - remaining,
+                        resets: "",
+                        resetAt: nil
+                    )
+                }
+            } else {
+                glanceBuckets = primary?.buckets ?? []
+            }
             let othersText = others > 0 ? L("另有 \(others) 個帳號") : nil
             let footerParts = [
                 primary.map { $0.isActive ? L("使用中：\($0.name)") : "\($0.name)（\($0.ageText)）" },
                 statusText,
                 othersText,
             ].compactMap { $0 }
+            let baseFooter = footerParts.joined(separator: "｜")
+            let totalHint = totalSummary.map { L("（底列為 \($0.accountCount) 帳號合計）") }
+            let footer: String?
+            if let totalHint {
+                footer = baseFooter.isEmpty ? totalHint.trimmingCharacters(in: .whitespaces) : baseFooter + totalHint
+            } else {
+                footer = baseFooter.isEmpty ? nil : baseFooter
+            }
             return UsageGlanceGroup(
                 key: "agy",
                 name: primary.map { "agy (\($0.name))" } ?? "agy",
                 symbol: "sparkle",
-                items: Self.agyGlanceItems(primary?.buckets ?? [], tips: [:], week: week, five: five),
-                footer: footerParts.isEmpty ? nil : footerParts.joined(separator: "｜"),
+                items: Self.agyGlanceItems(glanceBuckets, tips: [:], week: week, five: five),
+                footer: footer,
                 accountLabel: primary?.name,
                 statusText: statusText,
                 othersText: othersText
@@ -2222,30 +2515,45 @@ final class UsageMonitor: ObservableObject {
     }
 
     /// 依規格 3 F 與 8.5 產生 `--usage-card-dump` JSON 物件（既有欄名一字不改，僅新增鍵）。
-    func buildUsageCardDumpPayload() -> [String: Any] {
+    func buildUsageCardDumpPayload(defaults: UserDefaults = appDefaults) -> [String: Any] {
         var otherSources: [String] = []
         if !buckets.isEmpty || claudeLoginExpiry != nil { otherSources.append("claude") }
         if !codexBuckets.isEmpty || !codexAccounts.isEmpty { otherSources.append("codex") }
         if !copilotBuckets.isEmpty || !(copilotFootnote?.isEmpty ?? true) { otherSources.append("copilot") }
 
+        let planMultipliers = AgyPlanMultipliers.load(from: defaults)
         let accountsArray: [[String: Any]]
         let totalPayload: Any
         if usesSwapAccountDisplay {
             accountsArray = agySwapAccounts.map { account in
-                [
+                let matched = syrtisReadResult.accountResults[account.name]
+                let isDisplayed = AgyAccountSectionPresentation.hasNumericData(account) || account.state == .invalid
+                let invalidHint: Any = account.state == .invalid ? L("\(account.name) 登入失效") : NSNull()
+                let multiplier = AgyPlanMultipliers.multiplier(for: account.name, defaults: defaults)
+                return [
                     "name": account.name,
                     "state": account.state.rawValue,
                     "readAt": account.readAt.map(AgySwapUsageCache.formatISO8601UTC) ?? NSNull(),
                     "ageText": account.ageText,
                     "source": account.source ?? NSNull(),
-                    "containerStatus": account.containerStatus?.rawValue ?? NSNull(),
+                    "displayed": isDisplayed,
+                    "invalidHint": invalidHint,
+                    "planMultiplier": multiplier,
+                    "syrtisMatched": matched != nil,
+                    "syrtisMatchMethod": matched?.method.rawValue ?? NSNull(),
+                    "syrtisMatchedScope": matched?.scope ?? NSNull(),
+                    "syrtisConflict": syrtisReadResult.conflictAccounts.contains(account.name),
                     "rows": account.buckets.map { [
                         "label": $0.label,
                         "remainingPercent": $0.remaining,
                     ] as [String: Any] },
                 ]
             }
-            totalPayload = AgyContainerUsage.computeTotalSummary(accounts: agySwapAccounts)?.dumpPayload() ?? NSNull()
+            totalPayload = AgyTotalSummary.computeTotalSummary(
+                accounts: agySwapAccounts,
+                syrtisStale: syrtisReadResult.stale,
+                planMultipliers: planMultipliers
+            )?.dumpPayload() ?? NSNull()
         } else {
             let hasBuckets = !agyBuckets.isEmpty
             let name = agyLegacyAccountName ?? "default"
@@ -2275,7 +2583,6 @@ final class UsageMonitor: ObservableObject {
                 "readAt": readAt,
                 "ageText": ageText,
                 "source": source,
-                "containerStatus": NSNull(),
                 "rows": agyBuckets.map { [
                     "label": $0.label,
                     "remainingPercent": $0.remaining,
@@ -2285,14 +2592,9 @@ final class UsageMonitor: ObservableObject {
         }
 
         let agySectionsPayload: [[String: Any]] = usesSwapAccountDisplay
-            ? AgyAccountSectionPresentation.dumpSections(accounts: agySwapAccounts)
+            ? AgyAccountSectionPresentation.dumpSections(accounts: agySwapAccounts, defaults: defaults)
             : []
-        let agyTotalSummaryPayload: Any = usesSwapAccountDisplay
-            ? (AgyContainerUsage.computeTotalSummary(accounts: agySwapAccounts).map { [
-                "title": $0.title,
-                "accountCount": $0.accountCount,
-            ] as [String: Any] } ?? NSNull())
-            : NSNull()
+        let agyTotalSummaryPayload: Any = totalPayload
 
         return [
             "mode": agySwapMode ? "swap" : "legacy",
@@ -2301,15 +2603,14 @@ final class UsageMonitor: ObservableObject {
             "mainLoading": loading,
             "agyLoading": agyLoading,
             "otherSourcesShown": otherSources,
-            "agy2Visible": agySwapMode ? false : (agy2Status != nil),
             "lastAgyOutcome": lastAgyOutcome.rawValue,
-            "containerCalls": lastRoundContainerCalls,
             "fullPage": [
                 "accounts": accountsArray,
                 "total": totalPayload,
             ],
             "agyAccountSections": agySectionsPayload,
             "agyTotalSummary": agyTotalSummaryPayload,
+            "syrtis": syrtisReadResult.dumpPayload(),
             "panelText": agyPanelSummaryText(),
             "glanceText": agyGlanceText(),
         ]
@@ -2326,26 +2627,12 @@ final class UsageMonitor: ObservableObject {
 
     private static func rowDisplayLines(_ row: UsageRow) -> [String] {
         var lines = ["\(row.label) \(row.bucket.remaining)%"]
-        if !row.bucket.resets.isEmpty {
-            if row.bucket.resets.hasSuffix("回補") {
-                lines.append(row.bucket.resets)
+        let resets = displayResetText(for: row.bucket)
+        if !resets.isEmpty {
+            if resets.hasSuffix("回補") {
+                lines.append(resets)
             } else {
-                lines.append(L("\(row.bucket.resets) 重置"))
-            }
-        }
-        return lines
-    }
-
-    private static func agy2DisplayLines(_ status: Agy2QuotaStatus) -> [String] {
-        var lines = [L("agy2（第二個帳號）")]
-        switch status {
-        case .down:
-            lines.append(L("agy2 未啟動"))
-        case .unreadable:
-            lines.append(L("agy2 讀不到"))
-        case .available(let buckets):
-            for bucket in buckets {
-                lines.append(contentsOf: rowDisplayLines(UsageRow(pool: .gemini, label: bucket.label, bucket: bucket)))
+                lines.append(L("\(resets) 重置"))
             }
         }
         return lines
@@ -2371,30 +2658,39 @@ final class UsageMonitor: ObservableObject {
     private func standardPoolDisplayLines(_ pool: UsagePool, now: Date, defaults: UserDefaults = appDefaults) -> [String] {
         if pool == .gemini, usesSwapAccountDisplay {
             var lines: [String] = []
-            if let summary = AgyContainerUsage.computeTotalSummary(accounts: agySwapAccounts) {
+            let planMultipliers = AgyPlanMultipliers.load(from: defaults)
+            if let summary = AgyTotalSummary.computeTotalSummary(
+                accounts: agySwapAccounts,
+                syrtisStale: syrtisReadResult.stale,
+                planMultipliers: planMultipliers
+            ) {
                 lines.append(summary.title)
                 for row in summary.rows {
                     lines.append("\(row.displayLabel) \(row.percent)%")
-                    if let footnote = row.footnoteText(now: now) {
+                    if let footnote = row.footnoteText() {
                         lines.append(footnote)
                     }
                 }
             }
             for account in AgyAccountSectionPresentation.displayedAccounts(agySwapAccounts) {
                 let collapsed = AgyAccountSectionPresentation.isCollapsed(accountKey: account.name, defaults: defaults)
+                let planBadge = AgyPlanMultipliers.badgeText(
+                    for: AgyPlanMultipliers.multiplier(for: account.name, defaults: defaults)
+                )
                 if collapsed {
-                    lines.append(AgyAccountSectionPresentation.collapsedHeaderLine(for: account))
+                    lines.append(AgyAccountSectionPresentation.collapsedHeaderLine(for: account, planBadge: planBadge))
                     continue
                 }
                 var head = [account.name]
+                if let planBadge { head.append(planBadge) }
                 if account.isActive { head.append(L("使用中")) }
                 if account.state == .cached { head.append(account.ageText) }
                 lines.append(head.joined(separator: " "))
-                if let sourceLabel = AgyContainerUsage.sourceDisplayLabel(account.source) {
+                if let sourceLabel = SyrtisQuotaReader.sourceDisplayLabel(account.source) {
                     lines.append(sourceLabel)
                 }
                 let geminiRows = account.buckets
-                    .filter { !$0.label.hasPrefix("Claude") }
+                    .filter { !$0.label.hasPrefix("Claude") && !$0.label.lowercased().contains("argon") }
                     .map { UsageRow(pool: .gemini, label: $0.label.replacingOccurrences(of: "Gemini ", with: ""), bucket: $0) }
                 let claudeAgyRows = account.buckets
                     .filter { $0.label.hasPrefix("Claude") }
@@ -2404,6 +2700,12 @@ final class UsageMonitor: ObservableObject {
                     lines.append(L("Claude／GPT（agy）"))
                     for row in claudeAgyRows { lines.append(contentsOf: Self.rowDisplayLines(row)) }
                 }
+            }
+            for account in agySwapAccounts where account.state == .invalid {
+                lines.append(L("\(account.name) 登入失效"))
+            }
+            if let staleHint = syrtisReadResult.staleHint {
+                lines.append(staleHint)
             }
             return lines
         }
@@ -2420,7 +2722,7 @@ final class UsageMonitor: ObservableObject {
                     account.buckets[summary.bucket.label].map { UsageRow(pool: .gemini, label: summary.label, bucket: $0) }
                 }
                 if !accountRows.isEmpty {
-                    let cells = ["Gemini 5 小時", "Gemini 每週", "Argon 每週", "agy Claude 每週"]
+                    let cells = ["Gemini 5 小時", "Gemini 每週", "agy Claude 每週"]
                     let values = cells.map { label in
                         accountRows.first { $0.bucket.label == label }.map { "\($0.bucket.remaining)%" } ?? "—"
                     }.joined(separator: " ")
@@ -2431,9 +2733,6 @@ final class UsageMonitor: ObservableObject {
             if !claudeAgyRows.isEmpty {
                 lines.append(L("Claude／GPT（agy）"))
                 for row in claudeAgyRows { lines.append(contentsOf: Self.rowDisplayLines(row)) }
-            }
-            if let agy2Status {
-                lines.append(contentsOf: Self.agy2DisplayLines(agy2Status))
             }
             return lines
         }
@@ -2451,8 +2750,9 @@ final class UsageMonitor: ObservableObject {
                 }
                 if account.resetCredits > 0 {
                     lines.append(L("另有 \(account.resetCredits) 次免費全部重置"))
-                    if !account.resetExpiries.isEmpty {
-                        lines.append(L("過期：") + account.resetExpiries.map { UsageMonitor.when($0) }.joined(separator: L("、")))
+                    let expiryTexts = account.resetExpiries.map { UsageMonitor.when($0) }.filter { !$0.isEmpty }
+                    if !expiryTexts.isEmpty {
+                        lines.append(L("過期：") + expiryTexts.joined(separator: L("、")))
                     }
                     if account.active, let status = codexResetStatus {
                         lines.append(status)
@@ -2489,9 +2789,6 @@ final class UsageMonitor: ObservableObject {
                 lines.append(L("Claude／GPT（agy）"))
                 for row in claudeAgyRows { lines.append(contentsOf: Self.rowDisplayLines(row)) }
             }
-            if !agySwapMode, let agy2Status {
-                lines.append(contentsOf: Self.agy2DisplayLines(agy2Status))
-            }
         }
         lines.append(contentsOf: poolNoteDisplayLines(pool, now: now))
         return lines
@@ -2519,6 +2816,19 @@ final class UsageMonitor: ObservableObject {
                     title: extra.name,
                     lines: ExtraKeyPoolCard.displayLines(for: extra, now: now)
                 )
+            case .colab:
+                let snapshot = currentColabSnapshot()
+                let model = ColabCardModel.make(
+                    balance: snapshot.balance,
+                    rate: snapshot.ratePerHour,
+                    machineCount: snapshot.machineCount
+                )
+                return UsagePanelCardSnapshot(
+                    key: UsageCardOrder.colabKey,
+                    title: model.title,
+                    lines: model.displayLines,
+                    highlightMachinesOrange: model.highlightMachinesOrange
+                )
             }
         }
     }
@@ -2540,16 +2850,44 @@ final class UsageMonitor: ObservableObject {
         panelScale: CGFloat?,
         now: Date = Date(),
         savedOrder: [String] = UsageCardOrderStore.shared.savedOrder,
+        savedColumnsByCount: [Int: [[String]]]? = nil,
+        cardHeights: [String: CGFloat] = [:],
+        cardFrames: [String: CGRect] = [:],
+        gap: CGFloat = UsageFullPage.gap,
         defaults: UserDefaults = appDefaults
     ) -> [String: Any] {
+        let resolvedSavedColumns = savedColumnsByCount ?? UsageCardOrder.loadSavedColumns(from: defaults)
         let items = UsageFullPage.orderedItems(for: self, onlyPool: nil, savedOrder: savedOrder)
         let cards = buildUsagePanelCards(now: now, savedOrder: savedOrder, defaults: defaults)
-        let cardsPayload: [[String: Any]] = cards.map { card in
-            [
+        let effectiveColumnCount = columns.map { max(1, min(4, $0)) }
+        let columnCards: [[String]]
+        if let effectiveColumnCount {
+            columnCards = UsageCardOrder.resolveVisibleColumns(
+                columnCount: effectiveColumnCount,
+                visibleKeys: items.map(\.key),
+                cardHeights: cardHeights,
+                gap: gap,
+                savedColumnsByCount: resolvedSavedColumns,
+                legacySavedOrder: savedOrder
+            )
+        } else {
+            columnCards = [items.map(\.key)]
+        }
+        let orderedKeysForDump: [String] = (effectiveColumnCount != nil && !resolvedSavedColumns.isEmpty)
+            ? columnCards.flatMap { $0 }
+            : cards.map(\.key)
+        let cardsByKey = Dictionary(uniqueKeysWithValues: cards.map { ($0.key, $0) })
+        let orderedCards = orderedKeysForDump.compactMap { cardsByKey[$0] }
+        let cardsPayload: [[String: Any]] = orderedCards.map { card in
+            var row: [String: Any] = [
                 "key": card.key,
                 "title": card.title,
                 "lines": card.lines,
             ]
+            if let highlightMachinesOrange = card.highlightMachinesOrange {
+                row["highlightMachinesOrange"] = highlightMachinesOrange
+            }
+            return row
         }
         let lightHex = UsageHighlightColor.hexString(for: .aqua)
         let darkHex = UsageHighlightColor.hexString(for: .darkAqua)
@@ -2569,11 +2907,16 @@ final class UsageMonitor: ObservableObject {
             ? AgyAccountSectionPresentation.dumpSections(accounts: agySwapAccounts, defaults: defaults)
             : []
         let agyTotalSummaryPayload: Any = usesSwapAccountDisplay
-            ? (AgyContainerUsage.computeTotalSummary(accounts: agySwapAccounts).map { [
-                "title": $0.title,
-                "accountCount": $0.accountCount,
-            ] as [String: Any] } ?? NSNull())
+            ? (AgyTotalSummary.computeTotalSummary(
+                accounts: agySwapAccounts,
+                syrtisStale: syrtisReadResult.stale,
+                planMultipliers: AgyPlanMultipliers.load(from: defaults)
+            )?.dumpPayload() ?? NSNull())
             : NSNull()
+        let cardFramesPayload: [String: [String: Double]] = Dictionary(
+            uniqueKeysWithValues: cardFrames.map { ($0.key, Self.rectPayload($0.value)) }
+        )
+        let hasSavedColumns: Bool = effectiveColumnCount.map { resolvedSavedColumns[$0] != nil } ?? false
         return [
             "cards": cardsPayload,
             "extraLoaded": extraLoadedAt != nil,
@@ -2582,7 +2925,11 @@ final class UsageMonitor: ObservableObject {
             "panelScale": panelScale.map { Double($0) } ?? NSNull(),
             "panelFrame": panelFrame.map(Self.rectPayload) ?? NSNull(),
             "screenVisibleFrame": screenVisibleFrame.map(Self.rectPayload) ?? NSNull(),
-            "order": cards.map(\.key),
+            "order": orderedCards.map(\.key),
+            "columnCards": columnCards,
+            "hasSavedColumns": hasSavedColumns,
+            "savedColumns": UsageCardOrder.encodedColumnsPayload(resolvedSavedColumns),
+            "cardFrames": cardFramesPayload,
             "agyAccountSections": agySectionsPayload,
             "agyTotalSummary": agyTotalSummaryPayload,
             "purpleFields": purpleFieldsPayload,
@@ -2605,27 +2952,23 @@ final class UsageMonitor: ObservableObject {
                     guard !AgyAccountSectionPresentation.isCollapsed(accountKey: account.name, defaults: defaults) else {
                         continue
                     }
-                    if account.buckets.contains(where: { !$0.resets.isEmpty }) {
+                    if account.buckets.contains(where: { !Self.displayResetText(for: $0).isEmpty }) {
                         add(.resetTime)
                     }
                 }
             } else if pool == .codex, !codexAccounts.isEmpty {
                 let paidAccounts = codexAccounts.filter { !$0.plan.lowercased().contains("free") }
                 let freeAccounts = UsageMonitor.codexFreeAccounts(codexAccounts)
-                if paidAccounts.contains(where: { $0.buckets.contains { !$0.resets.isEmpty } })
+                if paidAccounts.contains(where: { $0.buckets.contains { !Self.displayResetText(for: $0).isEmpty } })
                     || freeAccounts.contains(where: { UsageMonitor.codexFreeResetText($0) != nil }) {
                     add(.resetTime)
                 }
             } else {
-                if rows(pool).contains(where: { !$0.bucket.resets.isEmpty }) {
+                if rows(pool).contains(where: { !Self.displayResetText(for: $0.bucket).isEmpty }) {
                     add(.resetTime)
                 }
                 if pool == .gemini {
-                    if rows(.claudeAgy).contains(where: { !$0.bucket.resets.isEmpty }) {
-                        add(.resetTime)
-                    }
-                    if !agySwapMode, case .available(let agy2Buckets) = agy2Status,
-                       agy2Buckets.contains(where: { !$0.resets.isEmpty }) {
+                    if rows(.claudeAgy).contains(where: { !Self.displayResetText(for: $0.bucket).isEmpty }) {
                         add(.resetTime)
                     }
                 }
@@ -2636,7 +2979,7 @@ final class UsageMonitor: ObservableObject {
                 }
             }
         case .extra(let extra):
-            if extra.buckets.contains(where: { !$0.resets.isEmpty }) {
+            if extra.buckets.contains(where: { !Self.displayResetText(for: $0).isEmpty }) {
                 add(.resetTime)
             }
             for note in extra.notes {
@@ -2644,6 +2987,8 @@ final class UsageMonitor: ObservableObject {
                     if let field = seg.purpleField { add(field) }
                 }
             }
+        case .colab:
+            break
         }
         return out
     }
@@ -2986,6 +3331,7 @@ final class UsageMonitor: ObservableObject {
                 case .reset:
                     Self.clearPendingResetKey()
                     self.codexResets = max(0, self.codexResets - 1)    // 本地先減 1：讀回新的次數之前不會顯示舊值
+                    self.notifySnapshotChanged()
                 case .nothingToReset, .noCredit, .alreadyRedeemed:
                     Self.clearPendingResetKey()
                 case .failed(_, let sent):
@@ -3072,7 +3418,7 @@ final class UsageMonitor: ObservableObject {
                 guard let w = l[key] as? [String: Any], let used = (w["usedPercent"] as? NSNumber)?.doubleValue else { continue }
                 let mins = (w["windowDurationMins"] as? NSNumber)?.intValue ?? 0
                 let span = mins == 300 ? L("5 小時") : mins == 10080 ? L("每週") : mins >= 1440 ? L("\(mins / 1440) 天") : mins > 0 ? L("\(mins / 60) 小時") : key
-                let resetDate = (w["resetsAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+                let resetDate = (w["resetsAt"] as? NSNumber).flatMap { validResetDate(epoch: $0.doubleValue) }
                 let resets = resetDate.map(when) ?? ""
                 out.append(UsageBucket(label: [name, span].compactMap { $0 }.joined(separator: " "), used: Int(used.rounded()), resets: resets, resetAt: resetDate))
             }
@@ -3082,7 +3428,7 @@ final class UsageMonitor: ObservableObject {
         // 明細（credits）：還能用的那幾張各自的過期時間（expiresAt 是 Unix 秒；null＝不會過期）
         let expiries = ((credits?["credits"] as? [[String: Any]]) ?? [])
             .filter { ($0["status"] as? String ?? "available") == "available" }
-            .compactMap { ($0["expiresAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } }
+            .compactMap { ($0["expiresAt"] as? NSNumber).flatMap { validResetDate(epoch: $0.doubleValue) } }
             .sorted()
         return (out, resets, expiries)
     }
@@ -3092,7 +3438,6 @@ final class UsageMonitor: ObservableObject {
         guard let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
         let accounts = (root as? [[String: Any]]) ?? ((root as? [String: Any])?["accounts"] as? [[String: Any]])
         guard let accounts, !accounts.isEmpty, accounts.allSatisfy({ $0["windows"] is [[String: Any]] }) else { return nil }
-        let iso = ISO8601DateFormatter()
         var parsed: [CodexUsageAccountQuota] = []
         for (index, account) in accounts.enumerated() {
             let userObject = account["user"]
@@ -3110,13 +3455,22 @@ final class UsageMonitor: ObservableObject {
                 let clamped = min(100, max(0, remaining))
                 let label = codexWindowLabel(name)
                 let resetText = (window["resetsAt"] as? String) ?? (window["resetAt"] as? String)
-                var reset = resetText.flatMap { iso.date(from: $0) }
-                if reset == nil, let resetText {
-                    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                    reset = iso.date(from: resetText)
-                    iso.formatOptions = [.withInternetDateTime]
+                let resetNum: Double? = {
+                    if let n = (window["resetsAt"] as? NSNumber) ?? (window["resetAt"] as? NSNumber),
+                       CFGetTypeID(n) != CFBooleanGetTypeID() {
+                        return n.doubleValue
+                    }
+                    return nil
+                }()
+                let reset: Date?
+                let resetsStr: String
+                if let resetNum {
+                    reset = validResetDate(epoch: resetNum)
+                    resetsStr = reset.map(when) ?? ""
+                } else {
+                    (resetsStr, reset) = parseResetTimestampOrText(resetText)
                 }
-                let bucket = UsageBucket(label: label, used: 100 - Int(clamped.rounded()), resets: reset.map(when) ?? resetText ?? "", resetAt: reset)
+                let bucket = UsageBucket(label: label, used: 100 - Int(clamped.rounded()), resets: resetsStr, resetAt: reset)
                 if let existing = buckets.firstIndex(where: { $0.label == label }) {
                     if buckets[existing].remaining < bucket.remaining { buckets[existing] = bucket }
                 } else {
@@ -3165,7 +3519,6 @@ final class UsageMonitor: ObservableObject {
     /// 底部列照使用者指定用短標籤；完整名稱仍放在 what／tooltip。
     private static func compactGlanceLabel(_ label: String) -> String {
         let folded = label.lowercased()
-        if folded.contains("argon") && (label.contains("每週") || label.contains("每周") || folded.contains("week")) { return "argon" }
         if label.contains("每週") || label.contains("每周") || folded.contains("weekly") || folded.contains("week") { return "week" }
         if label.contains("5 小時") || label.contains("5小时") || folded.contains("5 hour") || folded.contains("5h") { return "5h" }
         if let range = label.range(of: #"\d+\s*(?:天|日)"#, options: .regularExpression) {
@@ -3234,7 +3587,7 @@ final class UsageMonitor: ObservableObject {
     /// - Parameter account: Codex 帳號額度資料（取自 `buckets` 中「30 天」／「30 days」桶的 `resetAt`；若僅有一個桶則退回該桶）。
     /// - Returns: 有 `resetAt` 時回傳 `"M/d 重置"`（台北時區），無日期則回傳 `nil`。
     static func codexFreeResetText(_ account: CodexUsageAccountQuota) -> String? {
-        guard let resetAt = codexFreeQuotaBucket(account)?.resetAt else { return nil }
+        guard let resetAt = validResetDate(codexFreeQuotaBucket(account)?.resetAt) else { return nil }
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -3304,7 +3657,7 @@ final class UsageMonitor: ObservableObject {
     ) -> String? {
         guard let cycleDays, cycleDays.isFinite, cycleDays > 0,
               let remainingFraction, remainingFraction.isFinite, remainingFraction > 0.5,
-              let resetAt else { return nil }
+              let resetAt = validResetDate(resetAt) else { return nil }
         let remainingSeconds = resetAt.timeIntervalSince(now)
         guard remainingSeconds > 0 else { return nil }
         let secondsPerDay = 86_400.0
@@ -3334,20 +3687,17 @@ final class UsageMonitor: ObservableObject {
     }
 
     static func agyGlanceItems(_ buckets: [UsageBucket], tips: [String: String], week: String, five: String) -> [UsageGlanceItem] {
-        let available = buckets.filter { !$0.label.hasPrefix("Claude") }
+        let available = buckets.filter { !$0.label.hasPrefix("Claude") && !$0.label.lowercased().contains("argon") }
         let weekly = available.first { $0.label.hasPrefix("Gemini") && $0.label.hasSuffix(week) }
         let fiveHour = available.first { $0.label.hasPrefix("Gemini") && $0.label.hasSuffix(five) }
-        let argon = available.first { $0.label.contains("Argon") && $0.label.hasSuffix(week) }
         if let weekly, let fiveHour {
             return [glanceItem(weekly, what: L("agy Gemini 每週"), detail: tips[weekly.label]),
                     glanceItem(fiveHour, what: L("agy Gemini 5 小時（Hydrogen 等共用）"), detail: tips[fiveHour.label])]
-                + (argon.map { [glanceItem($0, what: L("agy 阿公（Argon）每週"), detail: tips[$0.label])] } ?? [])
         }
         if !available.isEmpty { return available.map { glanceItem($0, what: L("agy \($0.label)"), detail: tips[$0.label]) } }
         return [
             UsageGlanceItem(tag: nil, what: L("agy Gemini 每週"), bucket: nil, detail: tips["Gemini 每週"], short: "week"),
             UsageGlanceItem(tag: nil, what: L("agy Gemini 5 小時（Hydrogen 等共用）"), bucket: nil, detail: tips["Gemini 5 小時"], short: "5h"),
-            UsageGlanceItem(tag: nil, what: L("agy 阿公（Argon）每週"), bucket: nil, detail: tips["Argon 每週"], short: "argon"),
         ]
     }
 
@@ -3383,21 +3733,6 @@ final class UsageMonitor: ObservableObject {
         }
         let homeClaude = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/claude").path
         return [homeClaude, "/opt/homebrew/bin/claude", "/usr/local/bin/claude"].first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-    }
-
-    static var dockerPath: String? {
-        dockerPath(environment: ProcessInfo.processInfo.environment, arguments: CommandLine.arguments)
-    }
-
-    static func dockerPath(environment: [String: String], arguments: [String]) -> String? {
-        if arguments.contains("--state-dir") {
-            guard let override = environment["CODENV_DOCKER_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !override.isEmpty else { return nil }
-            return override
-        }
-        return ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"].first {
             FileManager.default.isExecutableFile(atPath: $0)
         }
     }
@@ -3444,19 +3779,6 @@ final class UsageMonitor: ObservableObject {
         return L("台北時間 \(formatter.string(from: date)) 到期")
     }
 
-    static func parseDockerSocketPath(_ output: String) -> String? {
-        guard let data = output.data(using: .utf8),
-              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-              let first = list.first,
-              let endpoints = first["Endpoints"] as? [String: Any],
-              let docker = endpoints["docker"] as? [String: Any],
-              let host = docker["Host"] as? String else { return nil }
-        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("unix://") else { return nil }
-        let path = String(trimmed.dropFirst("unix://".count))
-        return path.isEmpty ? nil : path
-    }
-
     static func fetchClaudeLoginExpiry(
         claudePath: String,
         runner: (String, [String], TimeInterval) -> ExternalCommand.Result? = {
@@ -3466,80 +3788,6 @@ final class UsageMonitor: ObservableObject {
         guard let result = runner(claudePath, ["auth", "status"], 5),
               result.succeeded else { return nil }
         return parseClaudeLoginExpiry(result.stdout)
-    }
-
-    /// 判斷 `docker inspect` 是否明確因「連不到 Docker daemon / socket」失敗。
-    /// 依據：Docker CLI 連不到 daemon（Kiri / Docker 未啟動，或殘留舊 socket 檔導致 dial 失敗）時，
-    /// 會以非零結束碼（通常為 1）並在 stderr 輸出特徵文字：
-    /// - "Cannot connect to the Docker daemon ..."（`cannot connect` / `is the docker daemon running`）
-    /// - "error during connect: ... dial unix ...: connect: connection refused"（`connection refused`）
-    /// - "error during connect: ... dial unix ...: connect: no such file or directory"（`dial unix` + `no such file or directory`）
-    /// 反之，若 container 不存在（"No such object: agy2"）、權限不足、逾時或 stderr 無上述特徵，皆歸為 `.unreadable`。
-    static func isDockerConnectionFailure(_ result: ExternalCommand.Result) -> Bool {
-        guard !result.timedOut, !result.eofTimedOut, result.status != 0 else { return false }
-        let err = result.stderr.lowercased()
-        if err.contains("cannot connect")
-            || err.contains("connection refused")
-            || err.contains("is the docker daemon running") {
-            return true
-        }
-        if err.contains("dial unix") && err.contains("no such file or directory") {
-            return true
-        }
-        return false
-    }
-
-    /// 泛化容器額度讀取：只執行 `context inspect kiri`（5s）、`inspect -f {{.State.Running}} <容器>`（5s）、
-    /// `exec <容器> agy -p=/usage`（10s）；不叫起 Docker，不保存原始輸出或 stderr。
-    static func fetchContainerQuota(
-        container: String,
-        dockerPath: String,
-        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
-        runner: (String, [String], TimeInterval) -> ExternalCommand.Result? = {
-            ExternalCommand.run($0, arguments: $1, timeout: $2)
-        }
-    ) -> Agy2QuotaStatus {
-        guard AgyContainerMap.isValidContainerName(container) else {
-            return .unreadable
-        }
-        guard let contextResult = runner(dockerPath, ["context", "inspect", "kiri"], 5),
-              contextResult.succeeded,
-              let socketPath = parseDockerSocketPath(contextResult.stdout) else {
-            return .unreadable
-        }
-        guard fileExists(socketPath) else {
-            return .down
-        }
-        guard let inspectResult = runner(dockerPath, ["--context", "kiri", "inspect", "-f", "{{.State.Running}}", container], 5) else {
-            return .unreadable
-        }
-        if !inspectResult.succeeded {
-            return isDockerConnectionFailure(inspectResult) ? .down : .unreadable
-        }
-        switch inspectResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "true":
-            break
-        case "false":
-            return .down
-        default:
-            return .unreadable
-        }
-        guard let execResult = runner(dockerPath, ["--context", "kiri", "exec", container, "agy", "-p=/usage"], 10),
-              execResult.succeeded else {
-            return .unreadable
-        }
-        let buckets = parseAgy(execResult.stdout)
-        return buckets.isEmpty ? .unreadable : .available(buckets)
-    }
-
-    static func fetchAgy2Quota(
-        dockerPath: String,
-        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
-        runner: (String, [String], TimeInterval) -> ExternalCommand.Result? = {
-            ExternalCommand.run($0, arguments: $1, timeout: $2)
-        }
-    ) -> Agy2QuotaStatus {
-        fetchContainerQuota(container: "agy2", dockerPath: dockerPath, fileExists: fileExists, runner: runner)
     }
 
     func fetchClaudeLoginExpiryCached(
@@ -3553,27 +3801,6 @@ final class UsageMonitor: ObservableObject {
                 return Self.fetchClaudeLoginExpiry(claudePath: claudePath, runner: runner)
             }
             return Self.fetchClaudeLoginExpiry(claudePath: claudePath)
-        }
-    }
-
-    func fetchAgy2StatusCached(
-        now: Date = Date(),
-        dockerPath: String? = UsageMonitor.dockerPath,
-        fileExists: ((String) -> Bool)? = nil,
-        runner: ((String, [String], TimeInterval) -> ExternalCommand.Result?)? = nil,
-        arguments: [String] = CommandLine.arguments
-    ) -> Agy2QuotaStatus? {
-        guard let dockerPath else {
-            // 測試實例（--state-dir 且未設 CODENV_DOCKER_PATH）維持不查、不顯示；
-            // 正式環境找不到 Docker CLI 時回傳 .unreadable（「agy2 讀不到」）。
-            return arguments.contains("--state-dir") ? nil : .unreadable
-        }
-        return agy2Probe.value(now: now) {
-            Self.fetchAgy2Quota(
-                dockerPath: dockerPath,
-                fileExists: fileExists ?? { FileManager.default.fileExists(atPath: $0) },
-                runner: runner ?? { ExternalCommand.run($0, arguments: $1, timeout: $2) }
-            )
         }
     }
 
@@ -3600,13 +3827,7 @@ final class UsageMonitor: ObservableObject {
 
         func parseResetDate() -> (resets: String, resetAt: Date?) {
             let resetRaw = o["quota_reset_date_utc"] as? String ?? o["quota_reset_date"] as? String
-            let iso = ISO8601DateFormatter()
-            var resetAt = resetRaw.flatMap { iso.date(from: $0) }
-            if resetAt == nil {
-                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                resetAt = resetRaw.flatMap { iso.date(from: $0) }
-            }
-            return (resetAt.map(when) ?? (resetRaw ?? ""), resetAt)
+            return parseResetTimestampOrText(resetRaw)
         }
 
         func buildQuota(
@@ -3644,16 +3865,69 @@ final class UsageMonitor: ObservableObject {
         return nil
     }
 
-    /// 重置時間：今天、明天寫字，其他寫日期
+    /// 合理重置時間下限（2001-01-01T00:00:00Z，Unix epoch 978_307_200）：
+    /// 排除 nil、0（1970-01-01T00:00:00Z，UTC+8 會誤顯為「1/1 08:00」）、負數（含 0001-01-01）與過小哨兵時間戳。
+    static let minimumValidResetEpoch: TimeInterval = 978_307_200
+
+    static func validResetDate(_ date: Date?) -> Date? {
+        guard let date else { return nil }
+        let epoch = date.timeIntervalSince1970
+        guard epoch.isFinite, epoch >= minimumValidResetEpoch else { return nil }
+        return date
+    }
+
+    static func validResetDate(epoch seconds: Double?) -> Date? {
+        guard let seconds, seconds.isFinite, seconds >= minimumValidResetEpoch else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }
+
+    /// 解析文字型重置時間（ISO8601／純數字 Unix 秒數／日期字串）：
+    /// 合法時間回傳格式化字串與 `Date`；哨兵假時間（0、負數、1970-01-01、0001-01-01 等）回傳 `("", nil)`；
+    /// 非 ISO 的合法日期文字（例如 `"2026-12-01"`）保留原字串、`resetAt = nil`。
+    static func parseResetTimestampOrText(_ raw: String?) -> (resets: String, resetAt: Date?) {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return ("", nil)
+        }
+        if let epoch = Double(trimmed) {
+            if let valid = validResetDate(epoch: epoch) {
+                return (when(valid), valid)
+            }
+            return ("", nil)
+        }
+        if let parsed = AgySwapUsageCache.parseISO8601(trimmed) {
+            if let valid = validResetDate(parsed) {
+                return (when(valid), valid)
+            }
+            return ("", nil)
+        }
+        if trimmed.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
+           let year = Int(trimmed.prefix(4)), year < 2001 {
+            return ("", nil)
+        }
+        return (trimmed, nil)
+    }
+
+    /// 單一重置時間顯示出口：若 `bucket.resetAt` 為無效日期（0／負數／過小）一律回傳空字串，
+    /// 避免已預填的假日期字串（如「1/1 08:00」）從面板、底列或額外卡外洩。
+    static func displayResetText(for bucket: UsageBucket) -> String {
+        if let resetAt = bucket.resetAt, validResetDate(resetAt) == nil {
+            return ""
+        }
+        return bucket.resets.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 重置時間：今天、明天寫字，其他寫日期；無效日期（0／負數／過小）一律回空字串。
     static func when(_ d: Date) -> String {
+        guard validResetDate(d) != nil else { return "" }
         let o = DateFormatter()
         o.dateFormat = Calendar.current.isDateInToday(d) ? "'今天' HH:mm" : (Calendar.current.isDateInTomorrow(d) ? "'明天' HH:mm" : "M/d HH:mm")
         return o.string(from: d)
     }
 
-    /// 「21:10 回補」「11/14 15:46 回補」：今天的時間不寫「今天」
+    /// 「21:10 回補」「11/14 15:46 回補」：今天的時間不寫「今天」；無效日期一律回空字串。
     static func refillText(_ d: Date) -> String {
-        when(d).replacingOccurrences(of: "今天 ", with: "") + " 回補"
+        guard let valid = validResetDate(d) else { return "" }
+        return when(valid).replacingOccurrences(of: "今天 ", with: "") + " 回補"
     }
 
     /// 不顯示的額度池：Fable 預設不列（10/22）
@@ -3684,12 +3958,14 @@ final class UsageMonitor: ObservableObject {
         for line in text.split(separator: "\n") {
             let f = line.split(separator: "\t").map { $0.trimmingCharacters(in: .whitespaces) }
             guard f.count >= 3, let left = Int(f[2].replacingOccurrences(of: "%", with: "")) else { continue }
-            // 名字要短，右側欄窄（「Gemini 4 Argon 每週」會被截掉）
+            // 已下架的 Argon 額度池靜默略過，不顯示、不報錯。
+            if f[0].lowercased().contains("argon") { continue }
+            // 名字要短，右側欄窄
             let group = f[0] == "Gemini Models" ? "Gemini" : f[0] == "Claude and GPT models" ? "Claude" : f[0].replacingOccurrences(of: "Gemini 4 ", with: "")
             let span = f[1].contains("Five Hour") ? L("5 小時") : f[1].contains("Weekly") ? L("每週") : f[1]
             var resets = ""
             var resetDate: Date?
-            if f.count >= 4, let d = AgySwapUsageCache.parseISO8601(f[3]) { resets = when(d); resetDate = d }
+            if f.count >= 4, let d = validResetDate(AgySwapUsageCache.parseISO8601(f[3])) { resets = when(d); resetDate = d }
             out.append(UsageBucket(label: "\(group) \(span)", used: 100 - left, resets: resets, resetAt: resetDate))
         }
         // 跟上面 Claude Code 那組一樣：同一組 5 小時在前、每週在後
@@ -3705,10 +3981,9 @@ final class UsageMonitor: ObservableObject {
         var grouped: [String: [String: Entry]] = [:]
         var accountValues: [String: [String: UsageBucket]] = [:]
         let labels = [
-            "gemini5": "Gemini 5 小時", "geminiWeek": "Gemini 每週", "argonWeek": "Argon 每週",
+            "gemini5": "Gemini 5 小時", "geminiWeek": "Gemini 每週",
             "agyClaude5": "agy Claude 5 小時", "agyClaudeWeek": "agy Claude 每週",
         ]
-        let iso = ISO8601DateFormatter()
         for (index, account) in accounts.enumerated() {
             let accountName = (account["email"] as? String) ?? (account["name"] as? String) ?? (account["id"] as? String) ?? "帳號 \(index + 1)"
             let accountID = (account["email"] as? String) ?? (account["id"] as? String) ?? "\(index)"
@@ -3722,7 +3997,7 @@ final class UsageMonitor: ObservableObject {
                 let key = magpiePoolKey(pool: pool + " " + model, name: name)
                 guard let key else { continue }
                 let resetText = (window["resetsAt"] as? String) ?? (window["resetAt"] as? String) ?? (window["reset"] as? String)
-                let reset = resetText.flatMap { iso.date(from: $0) }
+                let reset = validResetDate(resetText.flatMap { AgySwapUsageCache.parseISO8601($0) })
                 let clamped = min(100, max(0, remaining))
                 let candidate = Entry(account: accountName, remaining: clamped, reset: reset)
                 if let previous = grouped[key]?[accountID], previous.remaining <= clamped { continue }
@@ -3735,7 +4010,7 @@ final class UsageMonitor: ObservableObject {
         guard !grouped.isEmpty else { return nil }
         var buckets: [UsageBucket] = []
         var tips: [String: String] = [:]
-        for key in ["gemini5", "geminiWeek", "argonWeek", "agyClaude5", "agyClaudeWeek"] {
+        for key in ["gemini5", "geminiWeek", "agyClaude5", "agyClaudeWeek"] {
             guard let rowsByAccount = grouped[key], !rowsByAccount.isEmpty else { continue }
             let rows = rowsByAccount.values.sorted { $0.account < $1.account }
             let left = Int((rows.map(\.remaining).reduce(0, +) / Double(rows.count)).rounded())
@@ -3759,17 +4034,17 @@ final class UsageMonitor: ObservableObject {
         return buckets.isEmpty ? nil : (buckets, tips, accountDetails)
     }
 
-    /// 三欄的整體用量文字（供狀態列與純邏輯考卷共用）。
+    /// 兩欄的整體用量文字（供狀態列與純邏輯考卷共用）。
     static func magpieGlanceText(_ buckets: [UsageBucket]) -> String {
         func remaining(_ label: String) -> String {
             guard let bucket = buckets.first(where: { $0.label == label }) else { return "—" }
             return "\(bucket.remaining)%"
         }
-        return "\(remaining("Gemini 5 小時"))  \(remaining("Gemini 每週"))  阿公 \(remaining("Argon 每週"))"
+        return "\(remaining("Gemini 5 小時"))  \(remaining("Gemini 每週"))"
     }
 
     private static func magpiePoolKey(pool: String, name: String) -> String? {
-        // Magpie 使用中點分隔模型名稱與週期（例如「Gemini 4 Argon · 7 days」）。
+        // Magpie 使用中點分隔模型名稱與週期。
         let s = (pool + " " + name).lowercased().replacingOccurrences(of: "·", with: " ")
         // Claude & GPT 池只取總池 5 小時／每週窗口；逐模型條目不帶此 pool，略過。
         if s.contains("claude & gpt") {
@@ -3777,8 +4052,8 @@ final class UsageMonitor: ObservableObject {
             if s.contains("weekly") || s.contains("week") || s.contains("7 day") || s.contains("每週") { return "agyClaudeWeek" }
             return nil
         }
-        if s.contains("argon") { return "argonWeek" }
-        if s.contains("gemini 4") || s.contains("gemini4") { return s.contains("week") || s.contains("weekly") || s.contains("每週") ? "argonWeek" : nil }
+        // 已下架的 Argon／獨立 Gemini 4 視窗明確略過，絕不落入下方 geminiWeek 污染 Gemini 池。
+        if s.contains("argon") || s.contains("gemini 4") || s.contains("gemini4") { return nil }
         if s.contains("five hour") || s.contains("5 hour") || s.contains("5 小時") || s.contains("5h") || s.contains("session") { return "gemini5" }
         if s.contains("weekly") || s.contains("week") || s.contains("每週") { return "geminiWeek" }
         if s.contains("gemini") { return "geminiWeek" }
@@ -3843,14 +4118,14 @@ enum UsagePool: String, CaseIterable {
         return k.first { $0.value == m }?.name ?? m
     }
 
-    /// 某格聊天室的模型用哪一組（沒設模型、終端機格＝Claude Code）；Argon 另外有自己的每週額度
-    static func of(model: String?) -> (pool: UsagePool, argon: Bool) {
+    /// 某格聊天室的模型用哪一組（沒設模型、終端機格＝Claude Code）
+    static func of(model: String?) -> UsagePool {
         let m = (model ?? "").lowercased()
-        if m.hasPrefix("agy:") { return m.contains("claude") || m.contains("gpt") ? (.claudeAgy, false) : (.gemini, m.contains("argon")) }
-        if m.hasPrefix("codex:") { return (.codex, false) }
-        if m.hasPrefix("copilot:") { return (.copilot, false) }
-        if m.hasPrefix("local:") { return (.local, false) }   // 本機（LFM、Apple 模型、自訂端點）：不花任何額度
-        return (.cc, false)
+        if m.hasPrefix("agy:") { return m.contains("claude") || m.contains("gpt") ? .claudeAgy : .gemini }
+        if m.hasPrefix("codex:") { return .codex }
+        if m.hasPrefix("copilot:") { return .copilot }
+        if m.hasPrefix("local:") { return .local }   // 本機（LFM、Apple 模型、自訂端點）：不花任何額度
+        return .cc
     }
 }
 
@@ -3862,12 +4137,12 @@ struct UsageRow: Identifiable {
 }
 
 extension UsageMonitor {
-    /// 某一組的每一列；argon＝false 時不列 Argon 自己那條
-    func rows(_ pool: UsagePool, argon: Bool = true) -> [UsageRow] {
+    /// 某一組的每一列
+    func rows(_ pool: UsagePool) -> [UsageRow] {
         switch pool {
         case .cc: return buckets.map { UsageRow(pool: pool, label: $0.label, bucket: $0) }
         case .gemini:
-            return agyBuckets.filter { !$0.label.hasPrefix("Claude") && (argon || !$0.label.hasPrefix("Argon")) }
+            return agyBuckets.filter { !$0.label.hasPrefix("Claude") && !$0.label.lowercased().contains("argon") }
                 .map { UsageRow(pool: pool, label: $0.label.replacingOccurrences(of: "Gemini ", with: ""), bucket: $0) }
         case .claudeAgy:
             return agyBuckets.filter { $0.label.hasPrefix("Claude") }
@@ -3882,9 +4157,10 @@ extension UsageMonitor {
         switch pool {
         case .codex:
             guard codexResets > 0 else { return nil }
-            guard !codexResetExpiries.isEmpty else { return L("另有 \(codexResets) 次免費全部重置") }
+            let validExpiries = codexResetExpiries.compactMap(Self.validResetDate)
+            guard !validExpiries.isEmpty else { return L("另有 \(codexResets) 次免費全部重置") }
             // 每一張的過期時間都列出來；三天內過期的標「快到期」（不用就浪費了）
-            let list = codexResetExpiries.map { Self.when($0) + ($0.timeIntervalSinceNow < 3 * 86400 ? L("（快到期）") : "") }
+            let list = validExpiries.map { Self.when($0) + ($0.timeIntervalSinceNow < 3 * 86400 ? L("（快到期）") : "") }
             return L("另有 \(codexResets) 次免費全部重置") + "\n" + L("過期：") + list.joined(separator: L("、"))
         case .copilot: return copilotNote.isEmpty ? nil : copilotNote
         case .local: return L("本機模型：在這台 Mac 上跑，不花額度")
@@ -3921,7 +4197,7 @@ extension Store {
     func modelsInCurrentWindow(_ pool: UsagePool) -> [(model: String, titles: [String])] {
         var out: [(model: String, titles: [String])] = []
         for id in currentWindow?.root?.leaves ?? [] {
-            guard let c = conversation(id), !c.isBrowser, UsagePool.of(model: c.terminal == true ? nil : c.model).pool == pool else { continue }
+            guard let c = conversation(id), !c.isBrowser, UsagePool.of(model: c.terminal == true ? nil : c.model) == pool else { continue }
             let m = displayModel(id)
             if let i = out.firstIndex(where: { $0.model == m }) { out[i].titles.append(c.title) } else { out.append((m, [c.title])) }
         }
@@ -3937,16 +4213,16 @@ extension Store {
     }
 
     /// 目前這個分頁裡每一格用到的額度池（照第一次出現的順序；沒有別的就只有 Claude Code）
-    var usagePoolsInCurrentWindow: [(pool: UsagePool, argon: Bool)] {
-        var out: [(pool: UsagePool, argon: Bool)] = []
+    var usagePoolsInCurrentWindow: [UsagePool] {
+        var out: [UsagePool] = []
         for id in currentWindow?.root?.leaves ?? [] {
             guard let c = conversation(id), !c.isBrowser else { continue }   // 瀏覽器不花額度
             let p = UsagePool.of(model: c.terminal == true ? nil : c.model)
-            if let i = out.firstIndex(where: { $0.pool == p.pool }) { out[i].argon = out[i].argon || p.argon } else { out.append(p) }
+            if !out.contains(p) { out.append(p) }
         }
-        if !out.contains(where: { $0.pool == .cc }), (currentWindow?.root?.leaves ?? []).contains(where: { backgroundModel[$0] != nil }) { out.append((.cc, false)) }
-        if out.isEmpty { out = [(.cc, false)] }
-        return out.sorted { UsagePool.allCases.firstIndex(of: $0.pool)! < UsagePool.allCases.firstIndex(of: $1.pool)! }
+        if !out.contains(.cc), (currentWindow?.root?.leaves ?? []).contains(where: { backgroundModel[$0] != nil }) { out.append(.cc) }
+        if out.isEmpty { out = [.cc] }
+        return out.sorted { UsagePool.allCases.firstIndex(of: $0)! < UsagePool.allCases.firstIndex(of: $1)! }
     }
 }
 
@@ -3979,11 +4255,17 @@ enum AgyAccountSectionPresentation {
         accounts.map { account in
             let displayed = hasNumericData(account)
             let collapsed = isCollapsed(accountKey: account.name, defaults: defaults)
+            let multiplier = AgyPlanMultipliers.multiplier(for: account.name, defaults: defaults)
+            let badge = AgyPlanMultipliers.badgeText(for: multiplier)
             return [
                 "accountKey": account.name,
                 "displayed": displayed,
                 "collapsed": collapsed,
-                "visibleBucketLabels": displayed && !collapsed ? account.buckets.map(\.label) : [],
+                "planMultiplier": multiplier,
+                "planBadge": badge ?? NSNull(),
+                "visibleBucketLabels": displayed && !collapsed
+                    ? account.buckets.filter { !$0.label.lowercased().contains("argon") }.map(\.label)
+                    : [],
             ]
         }
     }
@@ -3995,13 +4277,14 @@ enum AgyAccountSectionPresentation {
         let fiveBucket = account.buckets.first { $0.label == "Gemini \(five)" }
             ?? account.buckets.first { !$0.label.hasPrefix("Claude") && $0.label.contains(five) }
         let weekBucket = account.buckets.first { $0.label == "Gemini \(week)" }
-            ?? account.buckets.first { !$0.label.hasPrefix("Claude") && !$0.label.contains("Argon") && $0.label.contains(week) }
+            ?? account.buckets.first { !$0.label.hasPrefix("Claude") && !$0.label.lowercased().contains("argon") && $0.label.contains(week) }
         return (fiveBucket?.remaining, weekBucket?.remaining)
     }
 
     /// 收合狀態下的單列顯示文字（供 dump 與畫面一致）。
-    static func collapsedHeaderLine(for account: AgySwapAccountDisplay) -> String {
+    static func collapsedHeaderLine(for account: AgySwapAccountDisplay, planBadge: String? = nil) -> String {
         var parts = [account.name]
+        if let planBadge { parts.append(planBadge) }
         if account.isActive { parts.append(L("使用中")) }
         let summary = collapsedSummaryPercents(for: account)
         if let f = summary.fiveHour { parts.append(L("5 小時 \(f)%")) }
@@ -4127,11 +4410,12 @@ struct UsageRowView: View {
                 }
             }
             .frame(height: 5)
-            if !b.resets.isEmpty {
-                if b.resets.hasSuffix("回補") {
-                    Text(b.resets).font(InterfaceFont.swiftUIFont(size: 11 * s)).foregroundStyle(UsageHighlightColor.color)
+            let resets = UsageMonitor.displayResetText(for: b)
+            if !resets.isEmpty {
+                if resets.hasSuffix("回補") {
+                    Text(resets).font(InterfaceFont.swiftUIFont(size: 11 * s)).foregroundStyle(UsageHighlightColor.color)
                 } else {
-                    Text(L("\(b.resets) 重置")).font(InterfaceFont.swiftUIFont(size: 11 * s)).foregroundStyle(UsageHighlightColor.color)
+                    Text(L("\(resets) 重置")).font(InterfaceFont.swiftUIFont(size: 11 * s)).foregroundStyle(UsageHighlightColor.color)
                 }
             }
         }
@@ -4218,18 +4502,17 @@ struct UsagePanel: View {
             }
             // 只列目前這個分頁裡每一格用到的額度池（換模型、換分頁就跟著變）；.claudeAgy 併入 .gemini 分段顯示
             let windowPools = store.usagePoolsInCurrentWindow
-            let hasGemini = windowPools.contains { $0.pool == .gemini }
-            let hasClaudeAgy = windowPools.contains { $0.pool == .claudeAgy }
-            let geminiArgon = windowPools.first { $0.pool == .gemini }?.argon ?? false
-            let panelPools = windowPools.reduce(into: [(pool: UsagePool, argon: Bool)]()) { out, item in
-                if item.pool == .gemini || item.pool == .claudeAgy {
-                    if !out.contains(where: { $0.pool == .gemini }) { out.append((.gemini, geminiArgon)) }
+            let hasGemini = windowPools.contains(.gemini)
+            let hasClaudeAgy = windowPools.contains(.claudeAgy)
+            let panelPools = windowPools.reduce(into: [UsagePool]()) { out, pool in
+                if pool == .gemini || pool == .claudeAgy {
+                    if !out.contains(.gemini) { out.append(.gemini) }
                 } else {
-                    out.append(item)
+                    out.append(pool)
                 }
             }
-            ForEach(panelPools, id: \.pool) { p in
-                if p.pool == .gemini {
+            ForEach(panelPools, id: \.self) { p in
+                if p == .gemini {
                     let agyPanel = m.agyPanelPresentation()
                     if agyPanel.showSwapHeader {
                         if let accountName = agyPanel.accountName {
@@ -4260,7 +4543,7 @@ struct UsagePanel: View {
                         }
                     }
                     if hasGemini {
-                        ForEach(m.rows(.gemini, argon: p.argon)) { r in UsageRowView(row: r) }
+                        ForEach(m.rows(.gemini)) { r in UsageRowView(row: r) }
                         ActiveUsageModelsView(models: store.modelsInCurrentWindow(.gemini))
                     }
                     if hasClaudeAgy {
@@ -4276,10 +4559,10 @@ struct UsagePanel: View {
                     }
                     PoolNote(m: m, pool: .gemini)
                 } else {
-                    ForEach(m.rows(p.pool, argon: p.argon)) { r in UsageRowView(row: r) }
+                    ForEach(m.rows(p)) { r in UsageRowView(row: r) }
                     // 這個池是哪些格、哪個模型在用
-                    ActiveUsageModelsView(models: store.modelsInCurrentWindow(p.pool))
-                    PoolNote(m: m, pool: p.pool)
+                    ActiveUsageModelsView(models: store.modelsInCurrentWindow(p))
+                    PoolNote(m: m, pool: p)
                 }
             }
             ForEach(m.extraKeyPools) { extra in
@@ -4335,7 +4618,10 @@ struct PoolNote: View {
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(.plain).foregroundStyle(.secondary).disabled(m.codexResetBusy)
-                        .help(L("用掉 1 次免費全部重置（會先問你）") + (m.codexResetExpiries.isEmpty ? "" : "\n" + L("各張過期時間：") + m.codexResetExpiries.map { UsageMonitor.when($0) }.joined(separator: "、")))
+                        .help(L("用掉 1 次免費全部重置（會先問你）") + {
+                            let valid = m.codexResetExpiries.compactMap(UsageMonitor.validResetDate)
+                            return valid.isEmpty ? "" : "\n" + L("各張過期時間：") + valid.map { UsageMonitor.when($0) }.joined(separator: "、")
+                        }())
                     }
                 }
             }
@@ -4404,14 +4690,81 @@ private struct UsageMasonryLayout: Layout {
     }
 }
 
+/// 固定欄排版：有固定欄存檔時照各欄由上到下擺放，無存檔時依最接近欄數推導或退回瀑布流。
+private struct UsageFixedColumnsLayout: Layout {
+    let cardWidth: CGFloat
+    let gap: CGFloat
+    let keys: [String]
+    let savedColumnsByCount: [Int: [[String]]]
+    let legacySavedOrder: [String]
+
+    private func placements(width: CGFloat, subviews: Subviews) -> (framesByIndex: [CGRect], height: CGFloat) {
+        let count = UsageMasonryLayout.columnCount(width: width, cardWidth: cardWidth, gap: gap)
+        let itemCount = min(subviews.count, keys.count)
+        var heights: [String: CGFloat] = [:]
+        var indexByKey: [String: Int] = [:]
+        heights.reserveCapacity(itemCount)
+        indexByKey.reserveCapacity(itemCount)
+        for i in 0..<itemCount {
+            let size = subviews[i].sizeThatFits(ProposedViewSize(width: cardWidth, height: nil))
+            heights[keys[i]] = size.height
+            indexByKey[keys[i]] = i
+        }
+
+        let visibleKeys = Array(keys.prefix(itemCount))
+        let visibleColumns = UsageCardOrder.resolveVisibleColumns(
+            columnCount: count,
+            visibleKeys: visibleKeys,
+            cardHeights: heights,
+            gap: gap,
+            savedColumnsByCount: savedColumnsByCount,
+            legacySavedOrder: legacySavedOrder
+        )
+
+        var framesByIndex = Array(repeating: CGRect.zero, count: subviews.count)
+        var maxHeight: CGFloat = 0
+        for (colIdx, colKeys) in visibleColumns.enumerated() {
+            let x = CGFloat(colIdx) * (cardWidth + gap)
+            var y: CGFloat = 0
+            for key in colKeys {
+                guard let idx = indexByKey[key] else { continue }
+                let h = heights[key] ?? 0
+                framesByIndex[idx] = CGRect(x: x, y: y, width: cardWidth, height: h)
+                y += h + gap
+            }
+            if !colKeys.isEmpty {
+                maxHeight = max(maxHeight, y - gap)
+            }
+        }
+        return (framesByIndex, max(0, maxHeight))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = max(cardWidth, proposal.width ?? cardWidth)
+        return CGSize(width: width, height: placements(width: width, subviews: subviews).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = placements(width: bounds.width, subviews: subviews)
+        for index in 0..<min(subviews.count, layout.framesByIndex.count) {
+            let frame = layout.framesByIndex[index]
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                  anchor: .topLeading,
+                                  proposal: ProposedViewSize(width: cardWidth, height: frame.height))
+        }
+    }
+}
+
 enum UsageCardItem: Identifiable {
     case pool(UsagePool)
     case extra(ExtraKeyPool)
+    case colab
 
     var key: String {
         switch self {
         case .pool(let p): return UsageCardOrder.poolKey(p)
         case .extra(let e): return UsageCardOrder.extraKey(e)
+        case .colab: return UsageCardOrder.colabKey
         }
     }
 
@@ -4447,6 +4800,8 @@ final class UsageCardDragState: ObservableObject {
         startLocation: CGPoint,
         location: CGPoint,
         gridSize: CGSize,
+        columnGeometries: [UsageCardOrder.ColumnGeometry],
+        visibleColumns: [[String]],
         cardFrames: [String: CGRect],
         visibleKeys: [String],
         bottomMargin: CGFloat
@@ -4480,8 +4835,9 @@ final class UsageCardDragState: ObservableObject {
         dropTarget = UsageCardOrder.dropTarget(
             at: location,
             gridSize: gridSize,
+            columnGeometries: columnGeometries,
+            visibleColumns: visibleColumns,
             cardFrames: cardFrames,
-            visibleOrder: visibleKeys,
             bottomMargin: bottomMargin
         )
     }
@@ -4490,6 +4846,8 @@ final class UsageCardDragState: ObservableObject {
         key: String,
         location: CGPoint,
         gridSize: CGSize,
+        columnGeometries: [UsageCardOrder.ColumnGeometry],
+        visibleColumns: [[String]],
         cardFrames: [String: CGRect],
         visibleKeys: [String],
         bottomMargin: CGFloat
@@ -4506,8 +4864,9 @@ final class UsageCardDragState: ObservableObject {
               let target = UsageCardOrder.dropTarget(
                 at: location,
                 gridSize: gridSize,
+                columnGeometries: columnGeometries,
+                visibleColumns: visibleColumns,
                 cardFrames: cardFrames,
-                visibleOrder: visibleKeys,
                 bottomMargin: bottomMargin
               ) else {
             return nil
@@ -4552,6 +4911,7 @@ struct UsageFullPage: View {
     @State private var gridSize: CGSize = .zero
     @State private var cardFrames: [String: CGRect] = [:]
     @State private var agyCollapseRevision = 0
+    @State private var agyPlanRevision = 0
 
     static let cardWidth: CGFloat = 300
     static let gap: CGFloat = 12
@@ -4576,6 +4936,7 @@ struct UsageFullPage: View {
         if onlyPool == nil {
             defaultItems.append(contentsOf: m.extraKeyPools.map { .extra($0) })
             defaultItems.append(contentsOf: m.localExtraPools.map { .extra($0) })
+            defaultItems.append(.colab)
         }
         guard onlyPool == nil else { return defaultItems }
 
@@ -4616,7 +4977,7 @@ struct UsageFullPage: View {
                 && (onlyPool == nil || onlyPool == pool)
                 && (!m.rows(pool).isEmpty
                     || (pool == .cc && m.claudeLoginExpiry != nil)
-                    || (pool == .gemini && (!m.rows(.claudeAgy).isEmpty || m.usesSwapAccountDisplay || !m.magpieAccounts.isEmpty || m.agy2Status != nil))
+                    || (pool == .gemini && (!m.rows(.claudeAgy).isEmpty || m.usesSwapAccountDisplay || !m.magpieAccounts.isEmpty))
                     || (pool == .codex && !m.codexAccounts.isEmpty)
                     || (pool == .copilot && !(m.copilotFootnote?.isEmpty ?? true)))
         }
@@ -4641,7 +5002,13 @@ struct UsageFullPage: View {
                         .buttonStyle(.plain).foregroundStyle(.secondary).help(L("現在重新查"))
                 }
             }
-            UsageMasonryLayout(cardWidth: Self.cardWidth * s, gap: Self.gap * s) {
+            UsageFixedColumnsLayout(
+                cardWidth: Self.cardWidth * s,
+                gap: Self.gap * s,
+                keys: visibleKeys,
+                savedColumnsByCount: onlyPool == nil ? cardOrderStore.savedColumnsByCount : [:],
+                legacySavedOrder: onlyPool == nil ? cardOrderStore.savedOrder : []
+            ) {
                 ForEach(items) { item in
                     draggableCard(for: item, dragEnabled: dragActive, visibleKeys: visibleKeys)
                         .background(cardFrame(item.key))
@@ -4683,6 +5050,8 @@ struct UsageFullPage: View {
             card(pool)
         case .extra(let extra):
             extraCard(extra)
+        case .colab:
+            ColabUsageCard()
         }
     }
 
@@ -4700,32 +5069,66 @@ struct UsageFullPage: View {
         }
     }
 
+    private func currentColumnContext(visibleKeys: [String]) -> (
+        columnCount: Int,
+        geometries: [UsageCardOrder.ColumnGeometry],
+        visibleColumns: [[String]],
+        cardHeights: [String: CGFloat]
+    ) {
+        let cardW = Self.cardWidth * s
+        let gap = Self.gap * s
+        let colCount = UsageMasonryLayout.columnCount(width: gridSize.width, cardWidth: cardW, gap: gap)
+        let geometries = UsageCardOrder.columnGeometries(
+            columnCount: colCount,
+            cardWidth: cardW,
+            gap: gap,
+            gridWidth: gridSize.width
+        )
+        let heights = cardFrames.mapValues(\.height)
+        let visibleCols = cardOrderStore.resolveVisibleColumns(
+            columnCount: colCount,
+            visibleKeys: visibleKeys,
+            cardHeights: heights,
+            gap: gap
+        )
+        return (colCount, geometries, visibleCols, heights)
+    }
+
     private func cardDragGesture(for key: String, visibleKeys: [String]) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named("usage-card-grid"))
             .onChanged { value in
+                let ctx = currentColumnContext(visibleKeys: visibleKeys)
                 dragState.updateDrag(
                     key: key,
                     startLocation: value.startLocation,
                     location: value.location,
                     gridSize: gridSize,
+                    columnGeometries: ctx.geometries,
+                    visibleColumns: ctx.visibleColumns,
                     cardFrames: cardFrames,
                     visibleKeys: visibleKeys,
                     bottomMargin: Self.pad * s
                 )
             }
             .onEnded { value in
+                let ctx = currentColumnContext(visibleKeys: visibleKeys)
                 guard let commit = dragState.finishDrag(
                     key: key,
                     location: value.location,
                     gridSize: gridSize,
+                    columnGeometries: ctx.geometries,
+                    visibleColumns: ctx.visibleColumns,
                     cardFrames: cardFrames,
                     visibleKeys: visibleKeys,
                     bottomMargin: Self.pad * s
                 ) else { return }
-                cardOrderStore.moveCard(
+                cardOrderStore.moveCardInColumns(
                     sourceKey: commit.sourceKey,
                     target: commit.target,
-                    visibleKeys: visibleKeys
+                    columnCount: ctx.columnCount,
+                    visibleKeys: visibleKeys,
+                    cardHeights: ctx.cardHeights,
+                    gap: Self.gap * s
                 )
             }
     }
@@ -4733,9 +5136,17 @@ struct UsageFullPage: View {
     @ViewBuilder
     private func dragOverlay(items: [UsageCardItem]) -> some View {
         let visibleKeys = items.map(\.key)
+        let ctx = currentColumnContext(visibleKeys: visibleKeys)
         ZStack(alignment: .topLeading) {
             if let activeKey = dragState.activeKey,
-               let indicator = insertionIndicator(for: dragState.dropTarget, activeKey: activeKey, visibleKeys: visibleKeys) {
+               let indicator = UsageCardOrder.insertionIndicator(
+                for: dragState.dropTarget,
+                activeKey: activeKey,
+                columnGeometries: ctx.geometries,
+                visibleColumns: ctx.visibleColumns,
+                cardFrames: cardFrames,
+                gap: Self.gap * s
+               ) {
                 Capsule().fill(Color.accentColor.opacity(0.95))
                     .frame(width: indicator.width, height: indicator.height)
                     .offset(x: indicator.minX, y: indicator.minY)
@@ -4753,30 +5164,6 @@ struct UsageFullPage: View {
             }
         }
         .allowsHitTesting(false)
-    }
-
-    private func insertionIndicator(for target: UsageCardOrder.DropTarget?, activeKey: String, visibleKeys: [String]) -> CGRect? {
-        guard let target else { return nil }
-        if target == .end {
-            guard gridSize.width > 0 else { return nil }
-            return CGRect(x: 0, y: gridSize.height + 3, width: gridSize.width, height: 3)
-        }
-        let key: String
-        let after: Bool
-        switch target {
-        case .before(let value): key = value; after = false
-        case .after(let value): key = value; after = true
-        case .end: return nil
-        }
-        guard key != activeKey, let frame = cardFrames[key] else { return nil }
-        let visibleCardFrames = visibleKeys.compactMap { cardFrames[$0] }
-        let distinctColumns = Set(visibleCardFrames.map { Int(($0.minX * 100).rounded()) }).count
-        if distinctColumns > 1 {
-            return CGRect(x: after ? frame.maxX - 1.5 : frame.minX - 1.5,
-                          y: frame.minY, width: 3, height: frame.height)
-        }
-        return CGRect(x: frame.minX, y: after ? frame.maxY - 1.5 : frame.minY - 1.5,
-                      width: frame.width, height: 3)
     }
 
     private func cardFrame(_ key: String) -> some View {
@@ -4826,9 +5213,6 @@ struct UsageFullPage: View {
                     ClaudeAgyUsageSection(rows: claudeAgyRows, topPadding: 2)
                 }
             }
-            if p == .gemini, !m.agySwapMode, let agy2Status = m.agy2Status {
-                agy2Section(agy2Status)
-            }
             PoolNote(m: m, pool: p)
         }
         .padding(12 * s)
@@ -4836,10 +5220,17 @@ struct UsageFullPage: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
     }
 
-    /// 換帳號模式（≥2 帳號）的 Gemini（agy）多帳號卡片：最上方為合計列（有資料才顯示），下方僅顯示有數字的帳號且可收合，不顯示舊 agy2。
+    /// 換帳號模式（≥2 帳號）的 Gemini（agy）多帳號卡片：最上方為合計列（有資料才顯示），下方僅顯示有數字的帳號且可收合；登入失效帳號顯示灰字提示；Syrtis 過舊時角落顯示灰字。
     private func agyAccountsCard() -> some View {
-        let totalSummary = AgyContainerUsage.computeTotalSummary(accounts: m.agySwapAccounts)
+        _ = agyPlanRevision
+        let planMultipliers = AgyPlanMultipliers.load(from: appDefaults)
+        let totalSummary = AgyTotalSummary.computeTotalSummary(
+            accounts: m.agySwapAccounts,
+            syrtisStale: m.syrtisReadResult.stale,
+            planMultipliers: planMultipliers
+        )
         let displayedAccounts = AgyAccountSectionPresentation.displayedAccounts(m.agySwapAccounts)
+        let invalidAccounts = m.agySwapAccounts.filter { $0.state == .invalid }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 if let gl = UsagePool.gemini.glyph {
@@ -4853,7 +5244,7 @@ struct UsageFullPage: View {
             }
             if let totalSummary {
                 agyTotalSection(totalSummary)
-                if !displayedAccounts.isEmpty {
+                if !displayedAccounts.isEmpty || !invalidAccounts.isEmpty {
                     Divider().opacity(0.35)
                 }
             }
@@ -4863,15 +5254,37 @@ struct UsageFullPage: View {
                 }
                 agySwapAccountSection(account)
             }
+            if !invalidAccounts.isEmpty {
+                if !displayedAccounts.isEmpty {
+                    Divider().opacity(0.25)
+                }
+                VStack(alignment: .leading, spacing: 4 * s) {
+                    ForEach(invalidAccounts) { account in
+                        Text(L("\(account.name) 登入失效"))
+                            .font(InterfaceFont.swiftUIFont(size: 11 * s))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .contextMenu { agyPlanContextMenu(for: account.name) }
+                    }
+                }
+            }
+            if let staleHint = m.syrtisReadResult.staleHint {
+                HStack {
+                    Spacer(minLength: 4)
+                    Text(staleHint)
+                        .font(InterfaceFont.swiftUIFont(size: 10 * s))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
+                }
+            }
         }
         .padding(12 * s)
         .frame(width: Self.cardWidth * s, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
     }
 
-    /// 合計區塊（規格 8.2）：使用獨立的簡單列畫面，不複用 `UsageRowView`、不顯示重置時間。
+    /// 合計區塊：使用獨立的簡單列畫面，不複用 `UsageRowView`、不顯示重置時間。
     private func agyTotalSection(_ summary: AgyTotalSummary) -> some View {
-        let now = Date()
         return VStack(alignment: .leading, spacing: 7 * s) {
             Text(summary.title)
                 .font(InterfaceFont.swiftUIFont(size: 12 * s, weight: .semibold))
@@ -4899,7 +5312,7 @@ struct UsageFullPage: View {
                         }
                     }
                     .frame(height: 5)
-                    if let footnote = row.footnoteText(now: now) {
+                    if let footnote = row.footnoteText() {
                         Text(footnote)
                             .font(InterfaceFont.swiftUIFont(size: 10.5 * s))
                             .foregroundStyle(.tertiary)
@@ -4913,10 +5326,13 @@ struct UsageFullPage: View {
 
     private func agySwapAccountSection(_ account: AgySwapAccountDisplay) -> some View {
         _ = agyCollapseRevision
+        _ = agyPlanRevision
         let collapsed = AgyAccountSectionPresentation.isCollapsed(accountKey: account.name)
+        let planMultiplier = AgyPlanMultipliers.multiplier(for: account.name, defaults: appDefaults)
+        let planBadge = AgyPlanMultipliers.badgeText(for: planMultiplier)
         let summary = AgyAccountSectionPresentation.collapsedSummaryPercents(for: account)
         let geminiRows = account.buckets
-            .filter { !$0.label.hasPrefix("Claude") }
+            .filter { !$0.label.hasPrefix("Claude") && !$0.label.lowercased().contains("argon") }
             .map { UsageRow(pool: .gemini, label: $0.label.replacingOccurrences(of: "Gemini ", with: ""), bucket: $0) }
         let claudeAgyRows = account.buckets
             .filter { $0.label.hasPrefix("Claude") }
@@ -4931,6 +5347,13 @@ struct UsageFullPage: View {
                 Text(account.name)
                     .font(InterfaceFont.swiftUIFont(size: 12 * s, weight: .semibold))
                     .lineLimit(1)
+                if let planBadge {
+                    Text(planBadge)
+                        .font(InterfaceFont.swiftUIFont(size: 9.5 * s, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
                 if account.isActive {
                     Text(L("使用中"))
                         .font(InterfaceFont.swiftUIFont(size: 9.5 * s, weight: .medium))
@@ -4971,7 +5394,7 @@ struct UsageFullPage: View {
             }
 
             if !collapsed {
-                if let sourceLabel = AgyContainerUsage.sourceDisplayLabel(account.source) {
+                if let sourceLabel = SyrtisQuotaReader.sourceDisplayLabel(account.source) {
                     Text(sourceLabel)
                         .font(InterfaceFont.swiftUIFont(size: 10 * s))
                         .foregroundStyle(.tertiary)
@@ -4986,6 +5409,25 @@ struct UsageFullPage: View {
             }
         }
         .padding(.vertical, 2)
+        .contextMenu { agyPlanContextMenu(for: account.name) }
+    }
+
+    @ViewBuilder
+    private func agyPlanContextMenu(for accountName: String) -> some View {
+        let current = AgyPlanMultipliers.multiplier(for: accountName, defaults: appDefaults)
+        Menu(L("方案")) {
+            ForEach(AgyPlanOption.allCases) { option in
+                Toggle(option.displayLabel, isOn: Binding(
+                    get: { current == option.multiplier },
+                    set: { _ in
+                        AgyPlanMultipliers.setMultiplier(option.multiplier, for: accountName, defaults: appDefaults)
+                        agyPlanRevision &+= 1
+                        m.writeUsageCardDumpIfNeeded()
+                        m.notifySnapshotChanged()
+                    }
+                ))
+            }
+        }
     }
 
     /// 保留給既有 `--agy-usage-card-probe`（Magpie 測試輸入）相容；日常與換帳號模式不走這裡。
@@ -5016,9 +5458,6 @@ struct UsageFullPage: View {
             if !claudeAgyRows.isEmpty {
                 ClaudeAgyUsageSection(rows: claudeAgyRows, topPadding: 2)
             }
-            if let agy2Status = m.agy2Status {
-                agy2Section(agy2Status)
-            }
         }
         .padding(12 * s)
         .frame(width: Self.cardWidth * s, alignment: .topLeading)
@@ -5033,36 +5472,11 @@ struct UsageFullPage: View {
         }
     }
 
-    @ViewBuilder
-    private func agy2Section(_ status: Agy2QuotaStatus) -> some View {
-        VStack(alignment: .leading, spacing: 6 * s) {
-            Divider().opacity(0.25)
-            Text(L("agy2（第二個帳號）"))
-                .font(InterfaceFont.swiftUIFont(size: 11.5 * s, weight: .semibold))
-                .foregroundStyle(.secondary)
-            switch status {
-            case .down:
-                Text(L("agy2 未啟動"))
-                    .font(InterfaceFont.swiftUIFont(size: 11 * s))
-                    .foregroundStyle(.tertiary)
-            case .unreadable:
-                Text(L("agy2 讀不到"))
-                    .font(InterfaceFont.swiftUIFont(size: 11 * s))
-                    .foregroundStyle(.secondary)
-            case .available(let buckets):
-                ForEach(buckets) { bucket in
-                    UsageRowView(row: UsageRow(pool: .gemini, label: bucket.label, bucket: bucket))
-                }
-            }
-        }
-        .padding(.top, 2 * s)
-    }
-
     private func agyAccountRow(_ account: MagpieAccountQuota, rows: [UsageRow]) -> some View {
-        let short = ["Gemini 5 小時": "5h", "Gemini 每週": "週", "Argon 每週": "Argon", "agy Claude 每週": "Claude"]
-        let cells = ["Gemini 5 小時", "Gemini 每週", "Argon 每週", "agy Claude 每週"]
+        let short = ["Gemini 5 小時": "5h", "Gemini 每週": "週", "agy Claude 每週": "Claude"]
+        let cells = ["Gemini 5 小時", "Gemini 每週", "agy Claude 每週"]
         let resets = rows.compactMap { row in
-            row.bucket.resetAt.map { "\(row.label)：\(UsageMonitor.refillText($0))" }
+            UsageMonitor.validResetDate(row.bucket.resetAt).map { "\(row.label)：\(UsageMonitor.refillText($0))" }
         }.joined(separator: "\n")
         return HStack(spacing: 7 * s) {
             Text(account.maskedName).font(InterfaceFont.swiftUIFont(size: 9.5 * s, design: .monospaced))
@@ -5099,7 +5513,7 @@ struct UsageFullPage: View {
         }
         var lines = ["card=Gemini（agy）", "accounts=\(accounts.count)"]
         for row in summaryRows {
-            lines.append("summary=\(row.bucket.label) remaining=\(row.bucket.remaining)% reset=\(row.bucket.resets)")
+            lines.append("summary=\(row.bucket.label) remaining=\(row.bucket.remaining)% reset=\(UsageMonitor.displayResetText(for: row.bucket))")
         }
         for account in accounts {
             let rows = summaryRows.compactMap { summary -> UsageRow? in
@@ -5110,7 +5524,7 @@ struct UsageFullPage: View {
             guard !rows.isEmpty else { continue }
             lines.append("account=\(account.maskedName)")
             for row in rows {
-                lines.append("window account=\(account.maskedName) name=\(row.bucket.label) remaining=\(row.bucket.remaining)% reset=\(row.bucket.resets)")
+                lines.append("window account=\(account.maskedName) name=\(row.bucket.label) remaining=\(row.bucket.remaining)% reset=\(UsageMonitor.displayResetText(for: row.bucket))")
             }
         }
         return lines
@@ -5165,8 +5579,9 @@ struct UsageFullPage: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L("另有 \(account.resetCredits) 次免費全部重置"))
                             .font(InterfaceFont.swiftUIFont(size: 10.5 * s)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
-                        if !account.resetExpiries.isEmpty {
-                            Text(L("過期：") + account.resetExpiries.map { UsageMonitor.when($0) }.joined(separator: L("、")))
+                        let expiryTexts = account.resetExpiries.map { UsageMonitor.when($0) }.filter { !$0.isEmpty }
+                        if !expiryTexts.isEmpty {
+                            Text(L("過期：") + expiryTexts.joined(separator: L("、")))
                                 .font(InterfaceFont.swiftUIFont(size: 9.5 * s)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                         }
                         if account.active, let status = m.codexResetStatus {
@@ -5236,7 +5651,10 @@ struct UsageFullPage: View {
             }
         }
         .frame(minHeight: 18 * s)
-        .help(quota?.resets.isEmpty == false ? L("30 天額度，\(quota!.resets) 重置") : L("30 天額度"))
+        .help({
+            let r = quota.map(UsageMonitor.displayResetText(for:)) ?? ""
+            return !r.isEmpty ? L("30 天額度，\(r) 重置") : L("30 天額度")
+        }())
         .background(cardFrame("codex:free-row:\(account.id)"))
     }
 
@@ -5336,11 +5754,12 @@ struct ExtraKeyPoolCard: View {
         }
         for bucket in pool.buckets {
             lines.append("\(bucket.label) \(bucket.remaining)%")
-            if !bucket.resets.isEmpty {
-                if bucket.resets.hasSuffix("回補") {
-                    lines.append(bucket.resets)
+            let resets = UsageMonitor.displayResetText(for: bucket)
+            if !resets.isEmpty {
+                if resets.hasSuffix("回補") {
+                    lines.append(resets)
                 } else {
-                    lines.append(L("\(bucket.resets) 重置"))
+                    lines.append(L("\(resets) 重置"))
                 }
             }
         }
@@ -5391,6 +5810,101 @@ struct ExtraKeyPoolCard: View {
         .padding((compact ? 0 : 12) * s)
         .frame(width: compact ? nil : UsageFullPage.cardWidth * s, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(compact ? 0 : 0.05)))
+    }
+}
+
+/// F12 額度面板中 Colab 卡片的純邏輯呈現模型（畫面與 `--usage-panel-dump` 共用單一文字來源）。
+struct ColabCardModel: Equatable {
+    let title: String
+    let balanceText: String
+    let rateText: String
+    let machinesText: String
+    let highlightMachinesOrange: Bool
+    let sourceText: String
+
+    var displayLines: [String] {
+        [balanceText, rateText, machinesText, sourceText]
+    }
+
+    static func make(balance: Double?, rate: Double?, machineCount: Int) -> ColabCardModel {
+        let posix = Locale(identifier: "en_US_POSIX")
+        let validBalance: Double? = balance.flatMap { $0.isFinite ? $0 : nil }
+        let validRate: Double? = rate.flatMap { $0.isFinite ? $0 : nil }
+        let count = max(0, machineCount)
+
+        let balanceText: String
+        if let b = validBalance {
+            let formatted = String(format: "%.1f", locale: posix, b)
+            balanceText = L("剩餘 \(formatted) 單位")
+        } else {
+            balanceText = L("剩餘：查不到")
+        }
+
+        let rateText: String
+        if let r = validRate {
+            let formatted = String(format: "%.2f", locale: posix, r)
+            rateText = L("消耗 \(formatted)/hr")
+        } else {
+            rateText = L("消耗：查不到")
+        }
+
+        let machinesText: String
+        let highlightOrange: Bool
+        if count > 0 {
+            machinesText = L("\(count) 台開著")
+            highlightOrange = true
+        } else {
+            machinesText = L("沒有開著的機器")
+            highlightOrange = false
+        }
+
+        return ColabCardModel(
+            title: "Colab",
+            balanceText: balanceText,
+            rateText: rateText,
+            machinesText: machinesText,
+            highlightMachinesOrange: highlightOrange,
+            sourceText: "Colab CLI"
+        )
+    }
+}
+
+/// F12 額度面板中的 Colab 卡片：直接觀察 `ColabMonitor`，隨 `@Published` 狀態即時更新。
+struct ColabUsageCard: View {
+    @Environment(\.uiScale) private var s
+    @ObservedObject var colab: ColabMonitor = .shared
+
+    var body: some View {
+        let model = ColabCardModel.make(
+            balance: colab.balance,
+            rate: colab.ratePerHour,
+            machineCount: colab.machines.count
+        )
+        let titleSize = 13.0 * s
+        let bodySize = 10.5 * s
+        VStack(alignment: .leading, spacing: 8) {
+            Text(model.title)
+                .font(InterfaceFont.swiftUIFont(size: titleSize, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(model.balanceText)
+                .font(InterfaceFont.swiftUIFont(size: bodySize))
+                .foregroundStyle(colab.balance != nil ? Color.primary : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(model.rateText)
+                .font(InterfaceFont.swiftUIFont(size: bodySize))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(model.machinesText)
+                .font(InterfaceFont.swiftUIFont(size: bodySize))
+                .foregroundStyle(model.highlightMachinesOrange ? Color.orange : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(model.sourceText)
+                .font(InterfaceFont.swiftUIFont(size: bodySize))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(12 * s)
+        .frame(width: UsageFullPage.cardWidth * s, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
     }
 }
 
@@ -5477,6 +5991,7 @@ enum UsageSheet {
     private static var dragState: UsageCardDragState?
     private static var currentGeometry: GeometrySnapshot?
     private static var lastMeasuredGridSize: CGSize = .zero
+    private static var lastMeasuredCardFrames: [String: CGRect] = [:]
     private static var hasMeasuredCurrentLayout = false
     private static var pendingTestMoves: [UsagePanelMoveSpec] = []
     private static var pendingTestMovesCompleted = false
@@ -5503,7 +6018,7 @@ enum UsageSheet {
         return fallback
     }
 
-    /// 判斷是否已滿足寫出 `--usage-panel-dump` 的全部條件（版面尚未量測完成或移動未完成時絕不寫檔，不得猜值）。
+    /// 判斷是否已滿足寫出 `--usage-panel-dump`／`--usage-panel-shot` 的全部條件（版面尚未量測完成或移動未完成時絕不寫檔，不得猜值）。
     static func isDumpReady(
         config: UsagePanelDumpConfig,
         panelVisible: Bool,
@@ -5515,7 +6030,7 @@ enum UsageSheet {
         pendingMovesCount: Int,
         pendingMovesCompleted: Bool
     ) -> Bool {
-        guard config.isTestInstance, config.dumpURL != nil else { return false }
+        guard config.isTestInstance, config.dumpURL != nil || config.shotURL != nil else { return false }
         guard panelVisible, extraLoaded, !extraRefreshInFlight else { return false }
         guard pendingMovesCount == 0 || pendingMovesCompleted else { return false }
         guard geometry != nil, hasMeasuredLayout, measuredGridSize.width > 0 else { return false }
@@ -5595,6 +6110,7 @@ enum UsageSheet {
             visibleFrame: visibleFrame
         )
         lastMeasuredGridSize = .zero
+        lastMeasuredCardFrames = [:]
         hasMeasuredCurrentLayout = false
         pendingTestMoves = config.isTestInstance ? config.moves : []
         pendingTestMovesCompleted = pendingTestMoves.isEmpty
@@ -5606,6 +6122,7 @@ enum UsageSheet {
             onLayout: { size, frames in
                 if size.width > 0 {
                     lastMeasuredGridSize = size
+                    lastMeasuredCardFrames = frames
                     hasMeasuredCurrentLayout = true
                 }
                 layoutObserver?(size, frames)
@@ -5647,6 +6164,7 @@ enum UsageSheet {
             parentWindow = nil
             currentGeometry = nil
             lastMeasuredGridSize = .zero
+            lastMeasuredCardFrames = [:]
             hasMeasuredCurrentLayout = false
             pendingTestMoves = []
             pendingTestMovesCompleted = false
@@ -5789,11 +6307,14 @@ enum UsageSheet {
         schedulePanelDumpIfNeeded()
     }
 
-    /// 與拖曳手勢共用同一個 `UsageCardOrderStore.moveCard` 入口，供 `--usage-panel-move` 依序移動並存檔。
+    /// 與拖曳手勢共用同一個 `UsageCardOrderStore.moveCardInColumns` 入口，供 `--usage-panel-move` 依序移動並存檔。
     @discardableResult
     static func moveCard(
         sourceKey: String,
         target: UsageCardOrder.DropTarget,
+        columnCount: Int? = nil,
+        cardHeights: [String: CGFloat] = [:],
+        gap: CGFloat = UsageFullPage.gap,
         monitor: UsageMonitor = .shared,
         orderStore: UsageCardOrderStore = .shared
     ) -> Bool {
@@ -5802,7 +6323,15 @@ enum UsageSheet {
             onlyPool: nil,
             savedOrder: orderStore.savedOrder
         ).map(\.key)
-        return orderStore.moveCard(sourceKey: sourceKey, target: target, visibleKeys: visibleKeys)
+        let cols = columnCount ?? currentGeometry?.columns ?? 4
+        return orderStore.moveCardInColumns(
+            sourceKey: sourceKey,
+            target: target,
+            columnCount: cols,
+            visibleKeys: visibleKeys,
+            cardHeights: cardHeights,
+            gap: gap
+        )
     }
 
     @discardableResult
@@ -5810,11 +6339,22 @@ enum UsageSheet {
         from sourceKey: String,
         to targetKey: String,
         after: Bool = false,
+        columnCount: Int? = nil,
+        cardHeights: [String: CGFloat] = [:],
+        gap: CGFloat = UsageFullPage.gap,
         monitor: UsageMonitor = .shared,
         orderStore: UsageCardOrderStore = .shared
     ) -> Bool {
         let target: UsageCardOrder.DropTarget = targetKey.isEmpty ? .end : (after ? .after(targetKey) : .before(targetKey))
-        return moveCard(sourceKey: sourceKey, target: target, monitor: monitor, orderStore: orderStore)
+        return moveCard(
+            sourceKey: sourceKey,
+            target: target,
+            columnCount: columnCount,
+            cardHeights: cardHeights,
+            gap: gap,
+            monitor: monitor,
+            orderStore: orderStore
+        )
     }
 
     private static func restoreFocus(panelWasKey: Bool) {
@@ -5841,10 +6381,10 @@ enum UsageSheet {
         }
     }
 
-    /// 測試實例帶 `--usage-panel-dump <檔>` 或 `--usage-panel-move` 時，合併於下一個主佇列週期檢查並處理。
+    /// 測試實例帶 `--usage-panel-dump <檔>`、`--usage-panel-shot <檔案.png>` 或 `--usage-panel-move` 時，合併於下一個主佇列週期檢查並處理。
     static func schedulePanelDumpIfNeeded(config: UsagePanelDumpConfig = UsagePanelDumpConfig.current()) {
         guard config.isTestInstance,
-              config.dumpURL != nil || (!pendingTestMoves.isEmpty && !pendingTestMovesCompleted) else { return }
+              config.dumpURL != nil || config.shotURL != nil || (!pendingTestMoves.isEmpty && !pendingTestMovesCompleted) else { return }
         guard let p = panel, p.isVisible else { return }
         let monitor = UsageMonitor.shared
         guard monitor.extraLoadedAt != nil, !monitor.isExtraRefreshInFlight else { return }
@@ -5875,17 +6415,39 @@ enum UsageSheet {
         // 等所有要移的卡都出現，或主查詢已結束（避免不存在的 key 卡死）
         guard allTargetsVisible || !monitor.loading else { return false }
 
-        let orderBefore = visibleKeys
+        let scale = currentGeometry?.panelScale ?? 1.0
+        let gap = UsageFullPage.gap * scale
+        let cols = UsageMasonryLayout.columnCount(
+            width: lastMeasuredGridSize.width,
+            cardWidth: UsageFullPage.cardWidth * scale,
+            gap: gap
+        )
+        let heights = lastMeasuredCardFrames.mapValues(\.height)
+        let colsBefore = UsageCardOrderStore.shared.resolveVisibleColumns(
+            columnCount: cols,
+            visibleKeys: visibleKeys,
+            cardHeights: heights,
+            gap: gap
+        )
         for spec in pendingTestMoves {
-            _ = moveCard(sourceKey: spec.sourceKey, target: spec.dropTarget, monitor: monitor, orderStore: .shared)
+            _ = moveCard(
+                sourceKey: spec.sourceKey,
+                target: spec.dropTarget,
+                columnCount: cols,
+                cardHeights: heights,
+                gap: gap,
+                monitor: monitor,
+                orderStore: .shared
+            )
         }
         pendingTestMovesCompleted = true
-        let orderAfter = UsageFullPage.orderedItems(
-            for: monitor,
-            onlyPool: nil,
-            savedOrder: UsageCardOrderStore.shared.savedOrder
-        ).map(\.key)
-        if orderAfter != orderBefore {
+        let colsAfter = UsageCardOrderStore.shared.resolveVisibleColumns(
+            columnCount: cols,
+            visibleKeys: visibleKeys,
+            cardHeights: heights,
+            gap: gap
+        )
+        if colsAfter != colsBefore {
             hasMeasuredCurrentLayout = false
             p.contentView?.layoutSubtreeIfNeeded()
             return true
@@ -5906,7 +6468,7 @@ enum UsageSheet {
             return
         }
 
-        guard let dumpURL = config.dumpURL,
+        guard config.dumpURL != nil || config.shotURL != nil,
               isDumpReady(
                 config: config,
                 panelVisible: p.isVisible,
@@ -5922,22 +6484,48 @@ enum UsageSheet {
             return
         }
 
-        let scale = geometry.panelScale
-        let columns = UsageMasonryLayout.columnCount(
-            width: lastMeasuredGridSize.width,
-            cardWidth: UsageFullPage.cardWidth * scale,
-            gap: UsageFullPage.gap * scale
-        )
-        let payload = monitor.buildUsagePanelDumpPayload(
-            panelFrame: p.frame,
-            screenVisibleFrame: geometry.visibleFrame,
-            columns: columns,
-            panelScale: scale,
-            savedOrder: UsageCardOrderStore.shared.savedOrder
-        )
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .prettyPrinted]) else { return }
-        try? FileManager.default.createDirectory(at: dumpURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: dumpURL, options: .atomic)
+        if let dumpURL = config.dumpURL {
+            let scale = geometry.panelScale
+            let gap = UsageFullPage.gap * scale
+            let columns = UsageMasonryLayout.columnCount(
+                width: lastMeasuredGridSize.width,
+                cardWidth: UsageFullPage.cardWidth * scale,
+                gap: gap
+            )
+            let payload = monitor.buildUsagePanelDumpPayload(
+                panelFrame: p.frame,
+                screenVisibleFrame: geometry.visibleFrame,
+                columns: columns,
+                panelScale: scale,
+                savedOrder: UsageCardOrderStore.shared.savedOrder,
+                savedColumnsByCount: UsageCardOrderStore.shared.savedColumnsByCount,
+                cardHeights: lastMeasuredCardFrames.mapValues(\.height),
+                cardFrames: lastMeasuredCardFrames,
+                gap: gap
+            )
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .prettyPrinted]) {
+                try? FileManager.default.createDirectory(at: dumpURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: dumpURL, options: .atomic)
+            }
+        }
+
+        if let shotURL = config.shotURL {
+            writePanelShot(panel: p, to: shotURL)
+        }
+    }
+
+    /// 把已開啟且完成排版的 F12 面板內容畫成 PNG 寫到指定檔（限 `--state-dir` 且通過白名單檢查，不用 screencapture）。
+    private static func writePanelShot(panel p: FloatingPanel, to url: URL) {
+        guard UsagePanelDumpConfig.isAllowedShotOutput(url),
+              let view = p.contentView,
+              view.bounds.width > 0,
+              view.bounds.height > 0 else { return }
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? png.write(to: url, options: .atomic)
     }
 
     /// 測試用：現在開著的那個
@@ -5945,15 +6533,15 @@ enum UsageSheet {
     static func owns(_ window: NSWindow?) -> Bool { window === panel }
 }
 
-/// 一眼看完的用量
+/// 一眼看完的用量（三家各一行，兩個數字：每週、5 小時）：
 /// 每家一組，輸入框下面那條（UsageGlanceStrip）和左下角（SidebarFooter）共用。
-/// agy 實際只有 Gemini 5 小時／Gemini 每週／Argon 每週（Argon 沒有自己的 5 小時），所以 agy 是「5 小時 · 週 · 阿公 週」三個數字。
+/// agy 顯示 Gemini 每週與 Gemini 5 小時兩個數字，與 Claude、Codex 對齊。
 struct UsageGlanceItem {
-    let tag: String?          // 數字前面的小字（只有「阿公」）
+    let tag: String?          // 數字前面的小字（選用）
     let what: String          // 滑過說明用的全名
     let bucket: UsageBucket?  // nil＝查不到，顯示「—」
     var detail: String? = nil
-    var short: String? = nil  // 輸入框下面那條上行的小字（week／5h／argon）
+    var short: String? = nil  // 輸入框下面那條上行的小字（week／5h）
 }
 
 struct UsageGlanceGroup {
@@ -5966,7 +6554,7 @@ struct UsageGlanceGroup {
     var statusText: String? = nil
     var othersText: String? = nil
 
-    /// 「64% · 90%」「94% · 98% · 阿公 100%」，每一段標好要不要紅
+    /// 「64% · 90%」，每一段標好要不要紅
     /// compact＝左下角窄欄用：分隔不留空格、標籤貼著數字
     func parts(compact: Bool = false, tight: Bool = false) -> [(text: String, low: Bool)] {
         var out: [(String, Bool)] = []
@@ -6003,8 +6591,9 @@ struct UsageGlanceGroup {
         let lines = items.map { it in
             guard let b = it.bucket else { return it.what + L("：查不到") }
             var t = it.what + L("：剩 \(b.remaining)%")
-            if let c = SidebarFooter.countdown(b.resets) { t += L("，\(c) 後重置（\(b.resets)）") }
-            else if !b.resets.isEmpty { t += L("，\(b.resets) 重置") }
+            let resets = UsageMonitor.displayResetText(for: b)
+            if let c = SidebarFooter.countdown(resets) { t += L("，\(c) 後重置（\(resets)）") }
+            else if !resets.isEmpty { t += L("，\(resets) 重置") }
             if let detail = it.detail { t += "\n" + detail }
             return t
         }.joined(separator: "\n")
@@ -6017,7 +6606,7 @@ struct UsageGlanceGroup {
 
 extension UsageMonitor {
     /// Claude 一定列；Codex、agy 有裝（或已經有資料）才列。
-    /// 輸入框下面那條（UsageGlanceStrip）每組都是「每週、5 小時」，agy 再多 Argon；agy 的 Claude 總池只留在用量大卡片，不放這裡（11/10）。
+    /// 輸入框下面那條（UsageGlanceStrip）每組都是「每週、5 小時」；agy 的 Claude 總池只留在用量大卡片，不放這裡（11/10）。
     var glance: [UsageGlanceGroup] {
         let five = L("5 小時"), week = L("每週")
         var out = [UsageGlanceGroup(key: "cc", name: "Claude", symbol: "asterisk",

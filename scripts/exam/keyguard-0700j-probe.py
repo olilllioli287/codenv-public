@@ -17,6 +17,7 @@ from typing import Any
 import pathlib as _pl, sys as _sys
 _sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
 import psread  # noqa: E402（共用 ps 讀取，見 psread.py）
+import prod_state_guard as psg  # noqa: E402
 
 
 SAFE_STRING_KEYS = {"rule", "strength", "type", "reason", "status", "source", "label", "kind"}
@@ -130,6 +131,7 @@ def make_synthetic_inputs() -> tuple[dict[str, dict[str, Any]], list[str], list[
 
 
 def stat_item(path: pathlib.Path) -> Any:
+    """保留供 rc0700s-probe.py 匯入使用；C183 本身已改用 prod_state_guard 隨機標記守門。"""
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -312,7 +314,8 @@ def run(app_arg: str, temp_arg: str) -> int:
     FAILURES.clear()
     app = pathlib.Path(app_arg).resolve()
     temp = pathlib.Path(temp_arg).resolve()
-    base = temp / "keyguard-c183"
+    marker = psg.new_marker()
+    base = temp / f"keyguard-c183-{marker}"
     base.mkdir(parents=True, exist_ok=True)
     noop_engine = base / "noop-engine"
     noop_log = base / "noop-engine.log"
@@ -323,9 +326,8 @@ def run(app_arg: str, temp_arg: str) -> int:
     noop_engine.chmod(0o700)
 
     formal_root = pathlib.Path.home() / "Library/Application Support/codenv"
-    before = protected_snapshot(formal_root)
     agy_before = agy_pids()
-    print(f"正式保護檔 metadata 已拍快照；測前 agy PID={agy_before}。")
+    print(f"已產生隨機隔離標記；測前 agy PID={agy_before}。")
     env = os.environ.copy()
     inputs, originals, source_texts = make_synthetic_inputs()
     test_agy_pids: set[int] = set()
@@ -462,9 +464,20 @@ def run(app_arg: str, temp_arg: str) -> int:
               str(hard_learning_path.relative_to(hard_state))
               if hard_learning_path.is_relative_to(hard_state) else "路徑超出暫存")
 
-    after = protected_snapshot(formal_root)
     agy_after = agy_pids()
-    check("正式保護檔 metadata 前後一致", before == after)
+    # 不比正式保護檔 mtime／size：正式 codenv 隨時會更新這些檔。改驗隨機標記未進入正式檔（含對照組）
+    psg.check_real_paths_marker_free(
+        check,
+        "[C183]",
+        [
+            (formal_root / "collab.json", "content"),
+            (formal_root / "compact-state", "content"),
+            (formal_root / "pool-usage.json", "content"),
+            (formal_root / "keyguard-false-positives.jsonl", "content"),
+            (formal_root / "state.json", "content"),
+        ],
+        marker,
+    )
     check("假 agy 未被呼叫", not noop_log.exists())
     check("測試實例沒有啟動 agy 子程序", not test_agy_pids, f"測試子孫 PID 數={len(test_agy_pids)}")
     check("測試實例沒有啟動真 security/keychain 程序", not test_security_pids,

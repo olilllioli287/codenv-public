@@ -30,10 +30,279 @@ extension MainWindowController {
     }
 }
 
+/// wake --commander 專用的總指揮歸屬解析結果：不改變 teamInfo／commanderSessionID 對既有呼叫者的行為；
+/// 只接受真的被某總指揮 session 明確涵蓋（不兜底到第一個總指揮），同深度歧義 fail-closed。
+enum WakeCommanderSessionResolution: Equatable {
+    case matched(SessionLayout)
+    case ambiguous([SessionLayout])
+    case none
+}
+
+/// codenv-todo wake --commander 的目標解析結果（純邏輯，供 MainWindowController 與單測共用）
+enum WakeCommanderResolution: Equatable {
+    /// 呼叫者本身就是其所屬 team 的總指揮聊天室
+    case alreadySelf(caller: Conversation, session: SessionLayout)
+    /// 解析出呼叫者所屬 team 的上層總指揮聊天室
+    case target(caller: Conversation, session: SessionLayout, chief: Conversation)
+    /// 找不到呼叫者、不屬於任何 team，或上層總指揮無法喚醒
+    case failure(String)
+}
+
+/// 總指揮聊天室的執行狀態快照（純資料，供 MainWindowController 組裝與單測驗證）
+struct WakeCommanderProcessSnapshot: Equatable {
+    /// 總指揮聊天室設定的 model（nil 或不含 ":" 為 Claude；含 ":" 為非 Claude 引擎）
+    var model: String?
+    /// workspace.panes[chief.id] 是否存在對應的 ChatPane
+    var hasPane: Bool
+    /// 該 ChatPane 的 session.isRunning 是否為 true
+    var paneIsRunning: Bool
+    /// 該 ChatPane 目前持有的程序 PID（若有）
+    var panePID: Int32?
+    /// Claude 登錄檔（sessions/<pid>.json，沿用 ClaudeSessions 現有行為，與 wakeStart／liveElsewhere 一致）查到的存活程序
+    var liveRegistrationPID: Int32?
+    /// 登錄檔裡的名字（ListAgents 看到的名稱）
+    var liveRegistrationName: String?
+}
+
+/// 總指揮喚醒前的狀態判斷結果（純邏輯）
+enum WakeCommanderRunningDecision: Equatable {
+    /// 非 Claude 總指揮，不需要喚醒
+    case nonClaude(engine: String)
+    /// 程序已在線（含 workspace.panes 內執行中，或 pane 不在 workspace.panes 但登錄檔仍有存活程序），不得重開
+    case alreadyOnline(pid: Int32?, registeredName: String?, paneInWorkspace: Bool)
+    /// 確認未在線，需要啟動喚醒
+    case needsWake
+}
+
+/// codenv-todo wake --commander 的執行環境依賴（便於隔離測試「已在線不重開」等邏輯，不碰真實程序）
+struct WakeCommanderRuntime {
+    var processSnapshot: (Conversation) -> WakeCommanderProcessSnapshot
+    var isPlaced: (UUID) -> Bool
+    var startWake: (Conversation, @escaping ([String: Any]) -> Void) -> Void
+}
+
+extension Store {
+    static let wakeRefHint = "喚醒後一律重新 ListAgents 取 ref，不要沿用舊的"
+
+    /// 純函式判斷總指揮是否已在線或不需要喚醒（MainWindowController 與單測共用）：
+    /// - 非 Claude（model 含 ":"）→ `.nonClaude`
+    /// - pane 在 workspace.panes 且 `paneIsRunning == true` → `.alreadyOnline(paneInWorkspace: true)`
+    /// - 程序在跑（登錄檔查得到存活 PID）但 pane 不在 workspace.panes（或 pane 未跑）→ `.alreadyOnline(paneInWorkspace: false)`，不得誤判離線而重開（與既有 wakeStart/liveElsewhere 防重開邏輯一致）
+    /// - 真的沒開 → `.needsWake`
+    static func evaluateWakeCommanderState(_ snapshot: WakeCommanderProcessSnapshot) -> WakeCommanderRunningDecision {
+        if let model = snapshot.model, model.contains(":"),
+           let engine = model.split(separator: ":", maxSplits: 1).first {
+            return .nonClaude(engine: String(engine))
+        }
+        if snapshot.hasPane, snapshot.paneIsRunning {
+            let pid = snapshot.panePID
+            let regName: String?
+            if let livePID = snapshot.liveRegistrationPID, let pid, livePID == pid,
+               let name = snapshot.liveRegistrationName, !name.isEmpty {
+                regName = name
+            } else {
+                regName = nil
+            }
+            return .alreadyOnline(pid: pid, registeredName: regName, paneInWorkspace: true)
+        }
+        if let livePID = snapshot.liveRegistrationPID {
+            let regName = (snapshot.liveRegistrationName?.isEmpty == false) ? snapshot.liveRegistrationName : nil
+            return .alreadyOnline(pid: livePID, registeredName: regName, paneInWorkspace: false)
+        }
+        return .needsWake
+    }
+
+    /// 聊天室明確隸屬的分組（不採用 fallbackGroupID 誤撿最後一個無關分組；僅在存在頂層「其他」組時落到「其他」）。
+    private func explicitWakeGroup(of c: Conversation) -> UUID? {
+        guard !groups.isEmpty else { return nil }
+        if let g = c.groupID, group(g) != nil { return g }
+        if let g = project(c.projectID)?.groupID, group(g) != nil { return g }
+        return groups.first { $0.name == Store.otherGroupName && $0.parentID == nil }?.id
+    }
+
+    private func wakeGroupDepth(_ id: UUID) -> Int {
+        var depth = 0
+        var cur: UUID? = id
+        var seen = Set<UUID>()
+        while let gid = cur, let grp = group(gid), seen.insert(gid).inserted {
+            cur = grp.parentID
+            depth += 1
+        }
+        return depth
+    }
+
+    /// wake --commander 專用歸屬解析（不影響既有 teamInfo／commanderSessionID）：
+    /// - 僅依聊天室明確分組（`c.groupID` → `project.groupID` → 頂層「其他」組）與總指揮 session 的 `groups` 涵蓋關係解析（最深涵蓋勝出）；
+    ///   同深度符合多個總指揮回 `.ambiguous`（fail-closed）；孤立分組／完全未歸組／程式碼學習專區回 `.none`（不兜底到第一個總指揮）。
+    /// - 不以 `session.chief == c.id` 短路，確保 chief 被搬離原分組範圍（但 `session.chief` 尚未清除）時仍依實際分組判定。
+    func resolveWakeCommanderSession(of conversationID: UUID) -> WakeCommanderSessionResolution {
+        guard let c = conversation(conversationID), !c.isGadget else { return .none }
+        guard let g = explicitWakeGroup(of: c) else { return .none }
+        if let lab = groups.first(where: { $0.name == Store.codeLabGroupName && $0.parentID == nil }),
+           isGroup(g, within: lab.id) {
+            return .none
+        }
+        var bestDepth = -1
+        var matched: [SessionLayout] = []
+        for s in sessions where s.area == nil && s.groups != nil {
+            for r in s.groups ?? [] where isGroup(g, within: r) {
+                let d = wakeGroupDepth(r)
+                if d > bestDepth {
+                    bestDepth = d
+                    matched = [s]
+                } else if d == bestDepth, !matched.contains(where: { $0.id == s.id }) {
+                    matched.append(s)
+                }
+            }
+        }
+        if matched.count > 1 { return .ambiguous(matched) }
+        if let only = matched.first { return .matched(only) }
+        return .none
+    }
+
+    /// 依呼叫者 conv（CODENV_CONVERSATION）與 team 結構解析應喚醒的上層總指揮聊天室；不接受任何外部對象名。
+    /// 僅對真的被某總指揮明確涵蓋的聊天室放行，孤立組／未歸組／同深度歧義皆 fail-closed（不改動既有 teamInfo／commanderSessionID）。
+    func resolveWakeCommander(caller rawCaller: String?) -> WakeCommanderResolution {
+        guard let caller = conversation(callerPrefix: rawCaller) else {
+            return .failure("找不到呼叫者聊天室（要在 codenv 的聊天室裡跑）")
+        }
+        guard Store.isChat(caller) else {
+            return .failure("目前呼叫者不是可喚醒總指揮的聊天室")
+        }
+        guard !isArchived(caller) else {
+            return .failure("已封存的聊天室不能喚醒總指揮")
+        }
+        let session: SessionLayout
+        switch resolveWakeCommanderSession(of: caller.id) {
+        case .matched(let matched):
+            session = matched
+        case .ambiguous(let candidates):
+            let names = candidates.map(\.name).joined(separator: "、")
+            return .failure("team 歸屬不明確（同時符合：\(names)）")
+        case .none:
+            return .failure("找不到你所屬的總指揮（你不屬於任何總指揮 team）")
+        }
+        guard let chiefID = session.chief else {
+            return .failure("所屬總指揮「\(session.name)」尚未指定總指揮聊天室")
+        }
+        if chiefID == caller.id {
+            return .alreadySelf(caller: caller, session: session)
+        }
+        guard let chief = conversation(chiefID) else {
+            return .failure("找不到所屬總指揮「\(session.name)」的總指揮聊天室")
+        }
+        guard case .matched(let chiefSession) = resolveWakeCommanderSession(of: chief.id),
+              chiefSession.id == session.id else {
+            return .failure("總指揮聊天室已不在此 team 範圍內")
+        }
+        guard Store.isChat(chief) else {
+            return .failure("總指揮「\(chief.title)」是終端機、瀏覽器或草稿，無法喚醒")
+        }
+        guard !isArchived(chief) else {
+            return .failure("總指揮「\(chief.title)」已經封存，無法喚醒")
+        }
+        return .target(caller: caller, session: session, chief: chief)
+    }
+
+    /// 執行 wake --commander：驗證身分 → 若自己就是總指揮回「你就是總指揮」→ 以純函式判斷非 Claude／已在線不重開 → 否則啟動喚醒。
+    func executeWakeCommander(
+        caller rawCaller: String?,
+        runtime: WakeCommanderRuntime,
+        done: @escaping ([String: Any]) -> Void
+    ) {
+        switch resolveWakeCommander(caller: rawCaller) {
+        case .failure(let error):
+            done(["ok": false, "error": error])
+        case .alreadySelf(let caller, let session):
+            done([
+                "ok": true,
+                "selfCommander": true,
+                "alreadyRunning": true,
+                "name": caller.title,
+                "commander": session.name,
+                "id": String(caller.id.uuidString.prefix(8)).lowercased(),
+                "placed": runtime.isPlaced(caller.id),
+                "note": "你就是總指揮"
+            ])
+        case .target(_, let session, let chief):
+            let shortID = String(chief.id.uuidString.prefix(8)).lowercased()
+            let decision = Self.evaluateWakeCommanderState(runtime.processSnapshot(chief))
+            switch decision {
+            case .nonClaude(let engine):
+                return done([
+                    "ok": true,
+                    "name": chief.title,
+                    "commander": session.name,
+                    "id": shortID,
+                    "engine": engine,
+                    "note": "非 Claude 聊天室不需要喚醒，用 codenv-todo send"
+                ])
+            case .alreadyOnline(let pid, let registeredName, _):
+                let placed = runtime.isPlaced(chief.id)
+                let displayName = (registeredName?.isEmpty == false ? registeredName! : chief.title)
+                var reply: [String: Any] = [
+                    "ok": true,
+                    "alreadyRunning": true,
+                    "name": displayName,
+                    "commander": session.name,
+                    "id": shortID,
+                    "placed": placed,
+                    "note": pid.map { "已在線（程序 \($0)\(placed ? "" : "，不在版面上")），不重開" } ?? "已在線，不重開",
+                    "refHint": Self.wakeRefHint
+                ]
+                if let pid { reply["pid"] = Int(pid) }
+                return done(reply)
+            case .needsWake:
+                runtime.startWake(chief) { result in
+                    guard result["ok"] as? Bool == true else { return done(result) }
+                    var out = result
+                    out["alreadyRunning"] = (out["alreadyRunning"] as? Bool) ?? false
+                    out["commander"] = session.name
+                    out["id"] = shortID
+                    out["refHint"] = Self.wakeRefHint
+                    if (out["name"] as? String ?? "").isEmpty {
+                        out["name"] = chief.title
+                    }
+                    done(out)
+                }
+            }
+        }
+    }
+}
+
 extension MainWindowController {
+    /// codenv-todo wake --commander：只喚醒呼叫者所屬 team 的上層總指揮（不收名字參數；已在線直接回「已在線」不重開）。
+    func wakeCommander(caller: String?, done: @escaping ([String: Any]) -> Void) {
+        let runtime = WakeCommanderRuntime(
+            processSnapshot: { [weak self] chief in
+                let isNonClaude = chief.model?.contains(":") == true
+                let pane = isNonClaude ? nil : (self?.workspace.panes[chief.id] as? ChatPane)
+                let registration = isNonClaude ? nil : ClaudeSessions.registration(of: chief.claudeSession)
+                return WakeCommanderProcessSnapshot(
+                    model: chief.model,
+                    hasPane: pane != nil,
+                    paneIsRunning: pane?.session.isRunning == true,
+                    panePID: pane?.session.pid,
+                    liveRegistrationPID: registration?.pid,
+                    liveRegistrationName: registration?.name
+                )
+            },
+            isPlaced: { [weak self] id in self?.store.locate(id) != nil },
+            startWake: { [weak self] chief, finish in
+                guard let self else { return finish(["ok": false, "error": "codenv 關閉中"]) }
+                self.wakeConversation(chief, done: finish)
+            }
+        )
+        store.executeWakeCommander(caller: caller, runtime: runtime, done: done)
+    }
+
     /// codenv-todo wake <名字>：把那段聊天室的 claude 開起來（不送訊息），等到登錄檔（sessions/<pid>.json）出現、名字對了才回成功；最多等 20 秒。
     /// 不在版面上的也開，但不擺進版面（Workspace.woken 讓它不被 releaseUnplaced 收掉）；終端機、瀏覽器、草稿、封存的不開
     func wake(name raw: String, caller: String? = nil, done: @escaping ([String: Any]) -> Void) {
+        wake(name: raw, caller: caller, watchRequest: AutoWatchRequest(mode: .off), scoped: false, done: done)
+    }
+
+    func wake(name raw: String, caller: String? = nil, watchRequest: AutoWatchRequest, scoped: Bool = false, done: @escaping ([String: Any]) -> Void) {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return done(["ok": false, "error": "要寫聊天室的名字（側欄上的名字）"]) }
         var hits: [Conversation]
@@ -59,6 +328,85 @@ extension MainWindowController {
         }
         guard Store.isChat(c) else { return done(["ok": false, "error": "「\(name)」是終端機、瀏覽器或草稿，不喚醒"]) }
         guard !store.isArchived(c) else { return done(["ok": false, "error": "「\(name)」已經封存，不喚醒"]) }
+
+        let isNonClaude = c.model?.contains(":") == true
+        let callerConv = store.conversation(callerPrefix: caller)
+        let isolatedTestState = AutoWatchPolicy.isIsolatedTestState()
+        let targetWorkDir = c.worktreePath ?? store.project(c.projectID)?.path
+        var pendingWatchPlan: (assigner: Conversation, params: ResolvedAutoWatchParams)? = nil
+
+        switch watchRequest.mode {
+        case .off:
+            break
+        case .explicit:
+            if scoped {
+                return done(["ok": false, "error": "沙盒聊天室不能建立或操作派工監看"])
+            }
+            if isNonClaude {
+                return done(["ok": false, "error": "非 Claude 聊天室不需要喚醒，請改用 codenv-todo send --watch"])
+            }
+            guard let assigner = store.resolveAutoWatchAssigner(caller: callerConv, target: c) else {
+                return done(["ok": false, "error": "只有所屬總指揮或區長能對同組管理範圍內的下層建立派工監看"])
+            }
+            switch AutoWatchPolicy.validateParams(watchRequest, isWake: true, targetWorkDir: targetWorkDir, isolated: isolatedTestState) {
+            case .success(let resolved):
+                pendingWatchPlan = (assigner, resolved)
+            case .failure(let err):
+                return done(["ok": false, "error": err.message])
+            }
+        case .default:
+            if !scoped && !isNonClaude,
+               let assigner = store.resolveAutoWatchAssigner(caller: callerConv, target: c),
+               case .success(let resolved) = AutoWatchPolicy.validateParams(watchRequest, isWake: true, targetWorkDir: targetWorkDir, isolated: isolatedTestState) {
+                pendingWatchPlan = (assigner, resolved)
+            }
+        }
+
+        let canRevokeOldWatch = !scoped && !isNonClaude && watchRequest.mode == .off
+            && store.resolveAutoWatchAssigner(caller: callerConv, target: c) != nil
+
+        wakeConversation(c) { reply in
+            var out = reply
+            if out["ok"] as? Bool == true, out["engine"] == nil {
+                if let plan = pendingWatchPlan {
+                    if let entry = BrowserServer.shared.watchTokens.issue(
+                        assignerID: plan.assigner.id,
+                        targetID: c.id,
+                        targetTitle: c.title,
+                        ttl: plan.params.ttl,
+                        grace: plan.params.grace,
+                        startGrace: plan.params.startGrace,
+                        interval: plan.params.interval,
+                        watchFile: plan.params.watchFile
+                    ) {
+                        out["targetID"] = c.id.uuidString.lowercased()
+                        out["assignerID"] = plan.assigner.id.uuidString.lowercased()
+                        out["watchID"] = entry.watchID
+                        out["watchToken"] = entry.token
+                        out["appInstanceID"] = BrowserServer.shared.appInstanceID
+                        out["isolatedTestState"] = isolatedTestState
+                        out["watchTTL"] = Int(plan.params.ttl)
+                        out["watchGrace"] = Int(plan.params.grace)
+                        out["watchStartGrace"] = Int(plan.params.startGrace)
+                        out["watchInterval"] = Int(plan.params.interval)
+                        if let wf = plan.params.watchFile { out["watchFile"] = wf }
+                        if let root = targetWorkDir, !root.isEmpty { out["watchAllowedRoot"] = root }
+                    } else {
+                        EventLog.log("自動監看", "無法核發監看權杖（target=\(c.title)），本次喚醒未掛上自動監看")
+                        out["watchError"] = "無法產生監看權杖，本次喚醒未掛上自動監看"
+                    }
+                } else if canRevokeOldWatch {
+                    let revoked = BrowserServer.shared.watchTokens.revokeAll(forTarget: c.id)
+                    if !revoked.isEmpty {
+                        out["revokedWatchIDs"] = revoked.map(\.watchID)
+                    }
+                }
+            }
+            done(out)
+        }
+    }
+
+    private func wakeConversation(_ c: Conversation, done: @escaping ([String: Any]) -> Void) {
         guard let p = workspace.pane(for: c) as? ChatPane else { return done(["ok": false, "error": "開不出這格"]) }
         if let model = c.model, model.contains(":"), let engine = model.split(separator: ":", maxSplits: 1).first {
             return done(["ok": true, "name": c.title, "id": String(c.id.uuidString.prefix(8)).lowercased(), "engine": String(engine), "note": "非 Claude 聊天室不需要喚醒，用 codenv-todo send"])

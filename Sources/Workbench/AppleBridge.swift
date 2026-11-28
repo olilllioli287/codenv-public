@@ -198,6 +198,10 @@ final class AppleBridge {
         今天：\(df.string(from: Date()))
         不確定的事實直接說不確定，不要編造。
         """ + nameLine()
+        let unattendedCtrl = UnattendedModeController.shared
+        if unattendedCtrl.mode == .unattended {
+            s += "\n" + UnattendedModeStore.startupSystemPromptNote(mode: unattendedCtrl.mode, stateFilePath: unattendedCtrl.stateFile.path)
+        }
         guard !past.isEmpty else { return s }
         s += "\n\n以下是你跟使用者到目前為止的對話，回答時接著這段脈絡：\n"
         s += past.map { ($0.user ? "使用者：" : "你：") + ($0.text.count > 1200 ? $0.text.prefix(1200) + "…（後面省略）" : $0.text) }.joined(separator: "\n")

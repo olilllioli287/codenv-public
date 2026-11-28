@@ -772,7 +772,8 @@
       "scripts/exam/screen-watch.swift",
       "scripts/exam/native.sh",
       "scripts/exam/logic.mjs"
-    ]
+    ],
+    "serialReason": "視窗取樣會受其他題的視窗影響（已知）"
   },
   {
     "id": "C141",
@@ -799,7 +800,8 @@
       "scripts/exam/dev/cases.json",
       "scripts/exam/native.sh",
       "scripts/exam/logic.mjs"
-    ]
+    ],
+    "serialReason": "有競態，與其他題並行時不穩（已知）"
   },
   {
     "id": "C150",
@@ -901,7 +903,8 @@
       "Sources/Workbench/TestHarness.swift",
       "scripts/exam/native.sh",
       "scripts/exam/dev/cases.json"
-    ]
+    ],
+    "serialReason": "逾時看門狗計時題，必須在其他題跑完後獨佔執行（重驗 3 輪中 1 輪失敗）"
   },
   {
     "id": "C170",
@@ -919,7 +922,6 @@
     "id": "C171",
     "name": "封存 README 預設本機優先並允許 Hydrogen fallback，關閉可停用",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 240000,
     "files": [
       "Sources/Workbench/Archive.swift",
@@ -936,7 +938,6 @@
     "id": "C172",
     "name": "區長收到完成通知並限制施工聊天室回報範圍",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/CommanderEngine.swift",
@@ -952,7 +953,6 @@
     "id": "C173",
     "name": "send --steer 依引擎支援度不中斷插話或排隊",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/CommanderEngine.swift",
@@ -997,7 +997,6 @@
     "name": "派工 worktree 建立、重用與不合併預檢",
     "description": "隔離 repo 驗證衝突檔、乾淨可合併、未提交修改、既有 worktree 重用及既有 Claude 拒絕保護；main、HEAD、主 worktree 與 transcript 均不得改變。只做 merge-check，不執行合併。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/CommanderEngine.swift",
@@ -1015,7 +1014,6 @@
     "name": "主視窗內浮動終端機視窗數、位置與 frame 保護",
     "description": "以 --float-view-probe 驗證浮動 view 不新增 NSWindow、位置讀回、最大化／還原及主視窗縮小後可視範圍；以暫時 NSArgumentDomain 注入舊 floatingTerminal.normalFrame 資料確認啟動不崩潰。要求 probe 有獨立驗證放開滑鼠才存的時序欄位；缺少該證據即判失敗。不考拖曳效能量測或使用者驗收。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/FloatingTerminal.swift",
@@ -1772,7 +1770,6 @@
     "name": "07-37 send 客戶端逾時：exit 1、附「訊息可能已送達，不要重送」；連不上不附",
     "description": "假慢伺服器（8 秒）＋CODENV_SEND_CLIENT_TIMEOUT=2：exit 1、約 2 秒放棄、stderr 兩行含 codenv-todo last 提示、不印已送出；時限內回覆印已送出；socket 不存在或沒有 token／socket 檔時不附不要重送。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 60000,
     "files": [
       "scripts/exam/native.sh",
@@ -1786,7 +1783,6 @@
     "name": "07-37 send 預設客戶端逾時 45→90 秒",
     "description": "不設環境變數、假伺服器 50 秒才回：exit 0、印已送出、約 50 秒、伺服器只收到一次請求（舊 45 秒會逾時失敗）。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "scripts/exam/native.sh",
@@ -1813,7 +1809,6 @@
     "name": "07-41 codenv-todo perm_display 把 agy／copilot 的 auto 顯示成全都不問",
     "description": "直接載入 scripts/codenv-todo 呼叫 perm_display：agy／copilot＋auto 含全都不問、所有指令、專案外；claude／codex 與其他模式原樣回傳。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 60000,
     "files": [
       "scripts/exam/native.sh",
@@ -1983,7 +1978,6 @@
     "name": "11-13 Claude --steer 不中斷目前這輪",
     "description": "施工聊天室在版面上、工作中被 steer 補充：沒有 interrupt／send_now、這輪自然完成、補充內容之後送達、只通知一次、回覆為排隊語意。依 07規格 00.07.01 第 3 項。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 200000,
     "files": [
       "Sources/Workbench/CommanderEngine.swift",
@@ -2044,7 +2038,6 @@
     "name": "11-13 設定頁卡住分鐘標籤不含「(p.」字面（靜態）",
     "description": "靜態檢查測試包執行檔字串表與 i18n 資源沒有未插值的「(p.欄位名)」字面。依 07規格 00.07.01 第 7 項；設定頁畫面文字無探針可讀（缺口）。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 60000,
     "files": [
       "Sources/Workbench/SettingsPages.swift",
@@ -2116,7 +2109,6 @@
     "name": "11-13 設定字型選單：--dump-font-list 欄位與清單含香菜碼、逆雨",
     "description": "--dump-font-list 輸出 interfaceCount／terminalCount／containsCilantro／containsNiYu／currentSelectionShown；預設目前值顯示。依 rc0705規格 §1。隔離 state-dir、假 agy。 另驗 systemOptionPresent、terminalAllMonospaced 為 true。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/FontSelectionPicker.swift",
@@ -2132,7 +2124,6 @@
     "name": "11-13 設定字型選單：目前值沒裝或空白仍顯示",
     "description": "-interfaceFont 設成沒裝的名稱、或空白（系統字型）時 currentSelectionShown=true，清單仍含香菜碼與逆雨，終端機清單不變。依 rc0705規格 §1。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/FontSelectionPicker.swift",
@@ -2148,7 +2139,6 @@
     "name": "11-13 輸入框垂直置中：香菜碼／系統字型／更紗黑體",
     "description": "--dump-input-metrics 三種字型下單行文字、placeholder、游標上下留白差 ≤1pt 且在框內；換字型 lineHeight 不同。Sarasa 找不到標 SKIP。依 rc0705規格 §2。 另以 container* 基準欄位驗（差 ≤2pt）。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/FontSelectionPicker.swift",
@@ -2164,7 +2154,6 @@
     "name": "11-13 輸入框多行增高與上限（真驗）",
     "description": "--dump-input-metrics --input-lines N（1、3、30、60）：lineCount=N、boxHeight 單調增、3 行約多 2 行高、30 行起 capped=true 且不再增。依 rc0705規格 §3。隔離 state-dir、假 agy。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/FontSelectionPicker.swift",
@@ -2180,7 +2169,6 @@
     "name": "11-13 字型偏好值格式不變（PostScript 名稱）",
     "description": "--dump-interface-font 以 PostScript 名稱覆寫後原樣回讀、沒裝名稱不被改寫、預設為 PostScript 格式；選單選取寫入偏好值無探針，標缺口。依 rc0705規格 §1。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/FontSelectionPicker.swift",
@@ -2196,7 +2184,6 @@
     "name": "11-13 輸入框附圖狀態垂直置中",
     "description": "--dump-input-metrics 加 --input-attach-image：香菜碼／系統字型／更紗黑體，有附圖與沒附圖在可見容器（container* 欄位，並以 frame 重算）內單行文字／placeholder／游標上下留白差 ≤2pt；附圖後容器變高。使用者原始場景（文字貼下緣、上方空一行高）。依 rc0705規格 §3。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/FontSelectionPicker.swift",
@@ -2212,7 +2199,6 @@
     "name": "11-14 進度句：最後一個工具呼叫",
     "description": "jsonl 最後是 tool_use（Read file_path／Bash command／Edit file_path）→ kind=tool，line 含工具名與關鍵參數、不含較早的工具；tool_use 後接 tool_result 仍取該 tool_use。子代理檔名／taskID 配對與右欄顯示無探針，標缺口。依 rc0706規格 §行為 1。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/RunningActivityProgress.swift",
@@ -2227,7 +2213,6 @@
     "name": "11-14 進度句：輸出檔最後一行與祕密遮罩",
     "description": "純文字輸出檔 → kind=output、line 是最後一行（略過結尾空行）；Bearer／token=／password=／key=／sk- 於 output 與 tool(Bash) 兩路原值都不出現在 JSON，普通字保留。依 rc0706規格 §行為 3。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/RunningActivityProgress.swift",
@@ -2242,7 +2227,6 @@
     "name": "11-14 進度句：長行截短與只讀檔尾",
     "description": "長行與超長 Bash 指令 ≤ 80 字；> 64KB 純文字與 jsonl 取結尾、不含檔頭標記、探針 < 20 秒；單行 70KB 後接最後一行。依 rc0706規格 §行為 2。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/RunningActivityProgress.swift",
@@ -2257,7 +2241,6 @@
     "name": "11-14 進度句：壞輸入不當掉",
     "description": "不存在／空檔／亂碼／壞 jsonl／純空白行／資料夾 → 退出碼 0、不報錯，空與不存在與空白 kind=none。依 rc0706規格 §行為 6。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/RunningActivityProgress.swift",
@@ -2272,7 +2255,6 @@
     "name": "11-14 進度句：5 分鐘 stale",
     "description": "mtime 10 分鐘前 stale=true（staleMinutes 約 10）；剛寫與 3 分鐘前 stale=false；輸出檔 6 分鐘前 stale=true；純時間計算。畫面字樣與設定開關預設關閉標缺口。依 rc0706規格 §行為 8。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/RunningActivityProgress.swift",
@@ -2287,7 +2269,6 @@
     "name": "11-14 進度句：不改動輸入檔",
     "description": "探針前後輸入檔 hash／大小／mtime 相同、祕密原文仍在檔內、資料夾無新檔；不寫共用檔標缺口。依 rc0706規格 §行為 10。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/RunningActivityProgress.swift",
@@ -2302,7 +2283,6 @@
     "name": "11-14 進度句：路徑白名單與 --progress-allow-root",
     "description": "夾具在白名單外且沒給 --progress-allow-root 回 none；給別的目錄仍 none；給夾具目錄才讀得到；放行目錄內 symlink 指到外面不跟隨。沒 --state-dir 時旗標不生效標缺口（讀碼）。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/RunningActivityProgress.swift",
@@ -2421,7 +2401,6 @@
     "name": "輸入框注音 baselineOffset：跨行、刪回與 corrupt 自我修正",
     "description": "隔離 zhuyin-baseline probe 驗單行、多行、組字跨行、unmark、刪回單行與延後修復。綠燈：單行 visualLineCount=1 且 runs offset 為 null/0；多行 visualLineCount=2、inputBaselineOffset 非零且每個 run 都相同；組字 mark 跨至少 2 個視覺行時 inputBaselineOffset 與所有 runs 都為 null/0；一般 mark→unmark 結束組字，不要求 EventLog。組字中 corrupt 對 UTF-16 range [4,2] 注入 offset=13，corrupt 快照須保持 hasMarkedText=true、baselineMismatchInjected=true、awaitingUnmark=true，並由 intentionallyCorruptSnapshots 精確標記；rawAllSnapshotsUniform=false，但排除該筆後 allRunsUniform=true。緊接 unmark 後，compositionRepair 須有 repairWasNeeded=true、wasComposing=true、afterRunsMatchInputBaseline=true，afterOffsets 全等於 inputBaselineOffset；EventLog 檔案存在且在隔離 state-dir，eventLogWritten=true、eventLogTextFree=true、eventLogContainsText=false，且讀回項目為「輸入框」類別自我修正，僅含段數、offset、行數、wasComposing=true，不含文字。unmark 後所有 runs 統一成 centered inputBaselineOffset；刪回單行後 runs 回 null/0。c24d594 基線在此組字中 corrupt→unmark 情境必須為紅。斷言不輸出或比對輸入文字；輸入、輸出、EventLog 與 state-dir 均限每次新建的暫存資料，無正式資料或模型請求。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/ChatInputBar.swift",
@@ -2449,7 +2428,6 @@
     "name": "長輪詢但沒有睡眠不誤報闔蓋補送通知",
     "description": "Claude 工作中、蓋子開啟，執行 0.5:jumpnosleep=30；notifications 為空且 notice 不存在，codenv-lid.log 恰有一行以「輪詢間隔 X 秒但系統沒睡過」開頭的診斷日誌，不依賴括號內補充文字。紅燈做法：在 main 3bf7ca6 複本用 0.5:jump=30 模擬長間隔但沒有真實睡眠證據；舊版只看輪詢間隔，會誤送通知。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2465,7 +2443,6 @@
     "name": "真實睡眠證據仍送闔蓋補送通知",
     "description": "Claude 工作中、蓋子開啟，執行 0.5:jump=30；睡眠證據改變且間隔超過 wakeGap 時，仍恰送一則含『闔蓋時來不及完成中斷』的補送通知。紅燈說明：這是防止修法永久抑制通知的反向回歸護欄；main 3bf7ca6 基底預期原本會通過，無法在未修改基底上做紅燈，若錯誤修法把所有長間隔都抑制則本題會紅。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2481,7 +2458,6 @@
     "name": "連續四次無睡眠長間隔不通知且日誌不洗版",
     "description": "Claude 工作中、蓋子開啟，連續四次執行 jumpnosleep=12；四次合計 48 秒，小於 logEvery 的 60 秒節流週期，因此同一節流週期最多一行以「輪詢間隔 X 秒但系統沒睡過」開頭的診斷日誌；通知與 notice 均不存在，不依賴括號內補充文字。紅燈做法：在 main 3bf7ca6 複本將四次 jumpnosleep=12 換成四次 jump=12（舊基底沒有 jumpnosleep，jump 只撥時間、無真實睡眠證據）；舊版以長輪詢間隔誤判，至少會產生補送通知。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2497,7 +2473,6 @@
     "name": "外接螢幕闔蓋無睡眠證據不套醒來寬限",
     "description": "外接螢幕仍連接、闔蓋後執行 jumpnosleep=30；日誌恰有一行以「輪詢間隔 X 秒但系統沒睡過」開頭的診斷，但不得出現「剛從睡眠醒來，外接螢幕給」寬限，不依賴括號內補充文字。紅燈做法：在 main 3bf7ca6 複本以 jump=30 模擬長輪詢且無系統睡眠證據；舊版只看間隔，會誤走外接螢幕醒來寬限。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2513,7 +2488,6 @@
     "name": "牆鐘向前校時不誤報闔蓋補送通知",
     "description": "Claude 工作中且蓋子開啟，執行 0.5:clockfwd=30（只把牆鐘往前撥，兩個單調時鐘不動）；不得送「闔蓋時來不及完成中斷」通知，codenv-lid.log 不得出現「剛從睡眠醒來」。基底複本應失敗：舊版用牆鐘間隔，clockfwd 會誤送、clockback 會漏送。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2529,7 +2503,6 @@
     "name": "睡眠後牆鐘回撥仍送恰一則補送通知",
     "description": "Claude 工作中且蓋子開啟，於同一時間點依參數順序執行 0.5:jump=20（睡眠證據改變、牆鐘及含睡眠單調時鐘前進）與 0.5:clockback=30（只將牆鐘往回撥）；仍須恰送一則「闔蓋時來不及完成中斷」補送通知。基底複本應失敗：舊版用牆鐘間隔，clockfwd 會誤送、clockback 會漏送。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2543,9 +2516,8 @@
   {
     "id": "C348",
     "name": "Codex／agy 模型選單、強度清單與預設值",
-    "description": "驗 Codex 十個模型 id／顯示名的順序、各自 levels 與預設強度；驗 agy 新增 gemini-pro-orchestrator-g1-pro／Orchestrator (Argon) 與 gpt-oss-120b-medium／GPT-OSS 120B、兩者 levels 空且拉桿隱藏、七項中仍有五項既有選擇；並驗 Claude 拉桿不顯示未由該模型宣告的 ultra。舊版紅燈預期：兩個新增 agy id／顯示名缺席。此題 pending，待 TestHarness 掛鉤交付或確認符合契約；規格未列五個既有 agy 模型的精確 id／顯示名，故只驗仍有五個既有項目，不猜值。",
+    "description": "驗 Codex 十個模型 id／顯示名的順序、各自 levels 與預設強度；驗 agy 選單含 Gemini 4 Carbon（gemini-4-carbon-high）與 gpt-oss-120b-medium／GPT-OSS 120B，且不含任何 Argon（Orchestrator (Argon) 與 gemini-4-argon 已於 11/28 移除）、兩者 levels 空且拉桿隱藏、七項中仍有五項既有選擇；並驗 Claude 拉桿不顯示未由該模型宣告的 ultra。舊版紅燈預期：兩個新增 agy id／顯示名缺席。此題 pending，待 TestHarness 掛鉤交付或確認符合契約；規格未列五個既有 agy 模型的精確 id／顯示名，故只驗仍有五個既有項目，不猜值。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/TestHarness.swift",
@@ -2559,7 +2531,6 @@
     "name": "模型選單 id 與 Codex／agy 實際送出 id 一致",
     "description": "驗十個 Codex 選單 id 各自出現在 turn/start 的 model，支援的 high／ultra 原值送出；Luna 遇到舊存 ultra 不送 effort；兩個新 agy 模型啟動參數 --model 必須與所選 id 完全相同、不生成 high／low 變體；保留 Hydrogen high＋effort low → gemini-4-hydrogen-low。舊版紅燈預期：新增 agy 選項無法選取並送出指定 id。此題 pending，待 TestHarness 掛鉤交付或確認符合契約。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/TestHarness.swift",
@@ -2571,9 +2542,8 @@
   {
     "id": "C350",
     "name": "新模型 CLI 拒絕不支援的 effort",
-    "description": "使用 CLI 驗 Codex gpt-6-luna + ultra，以及兩個新 agy 模型各自傳 high／low：模型先被辨識，無效 effort 必須非零拒絕、不建聊天室且不啟動引擎。舊版紅燈預期：新增 agy id／能力資料未完整，不能在辨識新模型後證明 effort 被拒；此題 pending，待 TestHarness 掛鉤交付或確認符合契約。",
+    "description": "使用 CLI 驗 Codex gpt-6-luna + ultra，以及新 agy 模型（Carbon、GPT-OSS）各自傳 high／low：模型先被辨識，無效 effort 必須非零拒絕、不建聊天室且不啟動引擎。舊版紅燈預期：新增 agy id／能力資料未完整，不能在辨識新模型後證明 effort 被拒；此題 pending，待 TestHarness 掛鉤交付或確認符合契約。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/TestHarness.swift",
@@ -2587,7 +2557,6 @@
     "name": "按 / 不跳回輸入框：六種情境同步編輯旗標",
     "description": "一支 slash-focus probe 分六組斷言。綠：removal.result=pass、before=true、after=false、removalClearedState/activeFieldSlashJumped/slashJumped/responderIsInput/firstCharPreserved=true、firstChar=x；appBlur.result=pass、before=true、after=false；pageReload.result=pass、before=true、after=false、reloadCompleted/reloadClearedState/slashJumped/firstCharPreserved=true、firstChar=x；chatSwitch.result=pass、before=true、afterSwitchAway=false、頁面仍編輯時 expectedAfterReturn/afterReturn/synchronizedAfterReturn=true、secondChatCreated/otherChatShown/originalChatRestored/switchAwayCompleted/switchBackCompleted=true；blurThenMutation.result=pass、before=true、documentHasFocusAfterBlur=false、mutationInserted=true、webEditingAfterMutation=false、slashJumped/responderIsInput/firstCharPreserved=true、firstChar=x；readonlyInput.result=pass、readOnlyFieldFocused=true、jsExpectedEditing/webEditingAfterReadOnlyFocus=false。舊行為紅：removal.after=true、removalClearedState/slashJumped/firstCharPreserved=false；appBlur.after=true；pageReload.after=true、slashJumped/firstCharPreserved=false；chatSwitch 頁面仍編輯時 expectedAfterReturn=true，但 afterReturn=false、synchronizedAfterReturn=false；blurThenMutation.webEditingAfterMutation=true、slashJumped/firstCharPreserved=false；readonlyInput.jsExpectedEditing/webEditingAfterReadOnlyFocus=true；受影響情境 result=fail。掛鉤只定義 readonlyInput，沒有獨立 disabled 欄位輸入／輸出欄位，因此 disabled 行為列為缺口不猜。聊天室草稿只留在每次新建的可丟棄 state-dir。探針不合成真實 / 鍵盤事件，事件監視器與輸入法仍需人工驗收。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Resources/chat/chat.js",
@@ -2604,7 +2573,6 @@
     "name": "按 / 不跳回輸入框：重載後接受新頁編輯回報（docId）",
     "description": "docId 設計：探針情境先累積舊頁編輯回報（目標序號 >10）再重載同一聊天室。依派工指定的 pageReloadResync.webEditingAfterNewPageFocus=true、slashJumped=false、responderPreserved=true 驗證新頁回報被接受且焦點與輸入保留。舊行為紅燈步驟：在 d2ef312 基底複本只套用考題後跑 C345，預期舊序號門檻拒收新頁回報，webEditingAfterNewPageFocus=false、slashJumped=true，題目失敗。掛鉤文件目前未列新舊 docId／舊序號輸出欄位，無法直接斷言 ID 不同或舊序號大於 10；此欄位缺口已記錄於考題驗證輸出與結果檔。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Resources/chat/chat.js",
@@ -2637,7 +2605,6 @@
     "name": "使用者換模型提示恰一次、同模型與還原不提示",
     "description": "依追加規格 1–5 驗 Codex 同引擎換模型、跨引擎轉 Codex、agy／Copilot 閒置與忙碌換模型均恰一則「下一則訊息起改用 X（會重開）」；三引擎同模型與載入還原均零提示。修前預期 agy／Copilot 換模型缺提示，或還原誤發提示而紅；未實跑。掛鉤待交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/TestHarness.swift",
@@ -2653,7 +2620,6 @@
     "name": "休眠未完成燈號：中斷記錄標記與琥珀環",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2670,7 +2636,6 @@
     "name": "休眠未完成燈號：使用者選取清除並存檔",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2687,7 +2652,6 @@
     "name": "休眠未完成燈號：重新工作清除並存檔",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2704,7 +2668,6 @@
     "name": "休眠未完成燈號：退出重開仍保留旗標",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2721,7 +2684,6 @@
     "name": "休眠未完成燈號：長間隔無睡眠不誤標",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2738,7 +2700,6 @@
     "name": "休眠未完成燈號：總指揮聚合子旗標與清除",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2755,7 +2716,6 @@
     "name": "休眠未完成燈號：舊存檔缺欄位仍可讀",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2772,7 +2732,6 @@
     "name": "休眠未完成燈號：關閉主動中斷不亮",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2789,7 +2748,6 @@
     "name": "休眠未完成燈號：三處清單環與右側標示共存",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2806,7 +2764,6 @@
     "name": "休眠未完成燈號：總指揮自己標記與優先序封存排除",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2823,7 +2780,6 @@
     "name": "休眠未完成燈號：仍工作與僅背景記錄不設旗標",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2840,7 +2796,6 @@
     "name": "休眠未完成燈號：啟動選取不清與同列點選清除",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2857,7 +2812,6 @@
     "name": "休眠未完成燈號：彙總代收只標組員並過濾無效記錄",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2874,7 +2828,6 @@
     "name": "休眠未完成燈號：Codable 往返與封存清除",
     "description": "規格 §5／§8，詳 interrupted-indicator-contract.json。修前沒有 interruptedAt 專屬燈號與生命週期，新增功能的正向欄位預期失敗；負向情境是回歸保護，不宣稱基底必紅。掛鉤未交付，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -2891,7 +2844,6 @@
     "name": "闔蓋保持醒著：闔蓋中斷後保持醒著、風扇交回系統",
     "description": "模擬：{\"lid\":[\"close\"],\"sessions\":[\"working-terminable\"],\"external\":false}；斷言：{\"state\":\"awakeClosed\",\"terminatedCount\":1,\"nosleepOn\":true,\"sleepNowCount\":0,\"setFanAutoCount\":1}。修前預期：舊闔蓋中斷流程會在清理後睡眠，沒有 awakeClosed 保持醒著。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2910,7 +2862,6 @@
     "name": "闔蓋保持醒著：闔蓋時沒有工作交回系統睡眠",
     "description": "模擬：{\"lid\":[\"close\"],\"sessions\":[],\"preheld\":true}；斷言：{\"state\":\"open\",\"nosleepOffCount\":1,\"sleepNowCount\":1}。修前預期：依 §11.3 這是回歸護欄：曾成功預擋、工作在闔蓋前結束時，應解除預擋並 sleepNow；不宣稱基底必紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2929,7 +2880,6 @@
     "name": "闔蓋保持醒著：滿 30 分鐘單調計時後睡眠",
     "description": "模擬：{\"lid\":[\"close\",\"continuous+1800\"],\"wallClockJumps\":[7200,-3600],\"sessions\":[\"working-terminable\"]}；斷言：{\"sleepNowCount\":1,\"sleptByAwakeClosed\":true,\"sleepNowElapsedSecondsFromAwakeClosedEntry\":1800}。修前預期：舊流程沒有 awakeClosed 的單調 30 分鐘等待；會較早睡，elapsed 時間斷言應紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2948,7 +2898,6 @@
     "name": "闔蓋保持醒著：低於 20% 且未插電立刻睡",
     "description": "模擬：{\"lid\":[\"close\"],\"sessions\":[\"working-terminable\"],\"battery\":19,\"onAC\":false}；斷言：{\"sleepNowCount\":1,\"sleepReason\":\"lowBattery\",\"sleepNowElapsedSecondsFromAwakeClosedEntry\":0}。修前預期：舊流程沒有規格新增的 awakeClosed 低電量分支；基底紅燈仍需以掛鉤實跑確認。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2967,7 +2916,6 @@
     "name": "闔蓋保持醒著：低電量插電不立即睡",
     "description": "模擬：{\"lid\":[\"close\"],\"sessions\":[\"working-terminable\"],\"battery\":10,\"onAC\":true}；斷言：{\"sleepNowCount\":0,\"state\":\"awakeClosed\"}。修前預期：舊流程不會保留 awakeClosed 至開蓋；正向 state=awakeClosed 斷言應紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -2986,7 +2934,6 @@
     "name": "闔蓋保持醒著：電量 20% 邊界不當低電量",
     "description": "模擬：{\"lid\":[\"close\"],\"sessions\":[\"working-terminable\"],\"battery\":20,\"onAC\":false}；斷言：{\"sleepNowCount\":0,\"state\":\"awakeClosed\"}。修前預期：舊流程不會保留 awakeClosed 至開蓋；正向 state=awakeClosed 斷言應紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3005,7 +2952,6 @@
     "name": "闔蓋保持醒著：開蓋自動繼續只送被中斷者一次",
     "description": "模擬：{\"lid\":[\"close\",\"open<1800\"],\"sessions\":[\"terminated-foreground\",\"idle\"],\"queue\":[{\"session\":\"terminated-foreground\",\"text\":\"QUEUE_RESUME_TEXT\",\"image\":false}]}；斷言：{\"resumeById\":{\"terminated-foreground\":1,\"idle\":0},\"noticeById\":{\"terminated-foreground\":0},\"resumeContainsSafetyText\":true,\"resumeContainsOriginalQueueText\":true,\"queuePendingClearedAfterSuccess\":true}。修前預期：舊流程闔蓋後即睡，開蓋走補送通知而非本題要求的短時間自動繼續。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3024,7 +2970,6 @@
     "name": "闔蓋保持醒著：工作中、封存或草稿聊天室略過繼續",
     "description": "模擬：{\"lid\":[\"close\",\"open<1800\"],\"sessions\":[\"working\",\"archived\",\"draft\"]}；斷言：{\"resumeById\":{\"working\":0,\"archived\":0,\"draft\":0},\"amberById\":{\"draft\":true}}。修前預期：這是工作中／封存／草稿篩選回歸護欄；目前沒有已實跑的基底紅燈證據。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3043,7 +2988,6 @@
     "name": "闔蓋保持醒著：30 分鐘睡過後開蓋只補送通知",
     "description": "模擬：{\"lid\":[\"close\",\"continuous+1800\",\"open\"],\"sessions\":[\"working-terminable\"]}；斷言：{\"resumeCount\":0,\"noticeCount\":1,\"amberFlag\":true,\"sleepNowCount\":1,\"sleepNowElapsedSecondsFromAwakeClosedEntry\":1800}。修前預期：舊流程不會等滿 30 分鐘才睡；sleepNow 相對 awakeClosed 起點的時間斷言應紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3062,7 +3006,6 @@
     "name": "闔蓋保持醒著：繼續送失敗改走通知並標記",
     "description": "模擬：{\"lid\":[\"close\",\"open<1800\"],\"sessions\":[\"terminated-pane-send-fails\"]}；斷言：{\"resumeCount\":1,\"resumeSucceeded\":false,\"noticeCount\":1,\"amberFlag\":true}。修前預期：舊流程不會在短時間開蓋時嘗試自動繼續，缺少送失敗轉通知路徑。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3081,7 +3024,6 @@
     "name": "闔蓋保持醒著：同週期 tick 重入及開蓋抖動不重複",
     "description": "模擬：{\"lid\":[\"close\",\"tick\",\"tick\",\"open\",\"open\"],\"sessions\":[\"terminated-foreground\"]}；斷言：{\"resumeCount\":1,\"recordCount\":1}。修前預期：這是同週期 tick／開蓋抖動去重護欄；目前沒有已實跑的基底紅燈證據。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3100,7 +3042,6 @@
     "name": "闔蓋保持醒著：不同闔蓋週期五秒內各送一次",
     "description": "模擬：{\"lid\":[\"close\",\"open\",\"close\",\"open\"],\"gapBetweenCycles\":2,\"sessions\":[\"terminated-foreground\"]}；斷言：{\"resumeCount\":2,\"recordsByCycle\":[1,1]}。修前預期：5 秒內不同週期仍要各送一次；舊去重器可能吞掉第二次，需基底單題確認。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3119,7 +3060,6 @@
     "name": "闔蓋保持醒著：遠端連線暫停計時、斷線後重計三十分鐘",
     "description": "模擬：{\"lid\":[\"close\",\"remote=1\",\"continuous+2400\",\"remote=0\",\"continuous+1799\",\"continuous+1\"],\"sessions\":[\"working-terminable\"],\"remote\":[false,true,true,false,false,false]}；斷言：{\"sleepBeforeDisconnect\":false,\"sleepAfterRestarted30m\":true,\"awakeClosedSinceReset\":true}。修前預期：舊流程沒有遠端暫停與斷線重計 30 分鐘，會在連線期間照常到期。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3138,7 +3078,6 @@
     "name": "闔蓋保持醒著：遠端期間低電量與過熱保護仍睡",
     "description": "模擬：{\"scenarios\":[{\"id\":\"lowBatteryDuringRemote\",\"lid\":[\"close\",\"remote=1\"],\"sessions\":[\"working-terminable\"],\"battery\":10,\"onAC\":false},{\"id\":\"overheatDuringRemote\",\"lid\":[\"close\",\"remote=1\",\"temperature=95\",\"continuous+60\"],\"sessions\":[\"working-terminable\"],\"battery\":80,\"onAC\":false,\"temperatureSequence\":[95]}]}；斷言：{\"lowBatteryDuringRemote\":{\"sleepNowCount\":1,\"sleepReason\":\"lowBattery\",\"sleepNowElapsedSecondsFromAwakeClosedEntry\":0},\"overheatDuringRemote\":{\"sleepNowCount\":1,\"sleepReason\":\"overheat\",\"sleepNowElapsedSecondsFromAwakeClosedEntry\":60}}。修前預期：遠端不豁免低電量／過熱是安全回歸護欄；兩個獨立子情境的基底紅燈需實跑確認。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3157,7 +3096,6 @@
     "name": "闔蓋保持醒著：外接螢幕闔蓋三十分鐘後睡",
     "description": "模擬：{\"lid\":[\"close\",\"continuous+1800\"],\"external\":true,\"sessions\":[\"working-terminable\"]}；斷言：{\"terminatedCount\":1,\"sleepNowCount\":1,\"sleepNowElapsedSecondsFromAwakeClosedEntry\":1800}。修前預期：舊流程外接闔蓋會較早睡；本題要求相對 awakeClosed 起點滿 30 分鐘才睡。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3176,7 +3114,6 @@
     "name": "闔蓋保持醒著：沒有工作不進 awakeClosed",
     "description": "模擬：{\"lid\":[\"close\"],\"sessions\":[]}；斷言：{\"state\":\"systemDefault\",\"nosleepOnCount\":0,\"sleepNowCount\":0}。修前預期：依 §11.3 沒有工作且沒有預擋應交系統處理；這是回歸護欄，不宣稱基底必紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3195,7 +3132,6 @@
     "name": "闔蓋保持醒著：過熱連續六十秒睡眠",
     "description": "模擬：{\"lid\":[\"close\",\"temperature=95\",\"continuous+60\"],\"sessions\":[\"working-terminable\"],\"temperature\":95}；斷言：{\"sleepNowCount\":1,\"sleepReason\":\"overheat\",\"sleepNowElapsedSecondsFromAwakeClosedEntry\":60}。修前預期：若舊路徑沒有 awakeClosed 內的 95°C 連續 60 秒處理，睡眠原因／時間斷言會紅；需基底確認。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3214,7 +3150,6 @@
     "name": "闔蓋保持醒著：短睡或 DarkWake 後開蓋不自動繼續",
     "description": "模擬：{\"scenarios\":[{\"id\":\"shortSleep\",\"lid\":[\"close\",\"sleepEvidence<10\",\"open\"],\"sessions\":[\"terminated-foreground\"]},{\"id\":\"darkWake\",\"lid\":[\"close\",\"darkWake\",\"open\"],\"sessions\":[\"terminated-foreground\"]}]}；斷言：{\"shortSleep\":{\"resumeCount\":0,\"noticeCount\":1,\"amberFlag\":true},\"darkWake\":{\"resumeCount\":0,\"noticeCount\":1,\"amberFlag\":true}}。修前預期：這是短睡與 DarkWake 開蓋只通知、不續送的回歸護欄；目前沒有已實跑基底紅燈證據。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3233,7 +3168,6 @@
     "name": "闔蓋保持醒著：十秒 draining 中開蓋等程序清理",
     "description": "模擬：{\"lid\":[\"close\",\"open@5\",\"terminationCompletes@8\"],\"session\":\"ignoresTerm\"}；斷言：{\"resumeAt\":8,\"resumeBeforeTermination\":false,\"sleepNowCount\":0}。修前預期：舊開蓋路徑可能在終止程序收乾淨前就續送；resumeAt=8 且不早於 termination 是紅燈條件。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3252,7 +3186,6 @@
     "name": "闔蓋保持醒著：開蓋三秒內重闔不混合週期記錄",
     "description": "模擬：{\"lid\":[\"close(A)\",\"open@1\",\"close@2(B)\",\"open@5\"],\"sessions\":[\"A\",\"B\"],\"queue\":[{\"session\":\"A\",\"text\":\"QUEUE_CYCLE_A\"},{\"session\":\"B\",\"text\":\"QUEUE_CYCLE_B\"}]}；斷言：{\"recordsByCycle\":[{\"A\":1,\"B\":0},{\"A\":0,\"B\":1}],\"resumeById\":{\"A\":1,\"B\":1},\"queueContentPreservedByCycle\":{\"A\":true,\"B\":true}}。修前預期：舊週期合併若混合 A、B 記錄或排隊原文，週期與 queue 保留斷言會紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3271,7 +3204,6 @@
     "name": "闔蓋保持醒著：team 成員彙總一則、總指揮本人合併",
     "description": "模擬：{\"lid\":[\"close\",\"open\"],\"team\":[\"memberA\",\"memberB\"],\"commander\":\"chief\",\"sessions\":[\"memberA\",\"memberB\",\"chief\"]}；斷言：{\"commanderAggregateCount\":1,\"memberResumeCount\":0,\"commanderSelfResumeSeparateCount\":0,\"memberAmberFlags\":true,\"commanderSelfResumeIncludedInAggregate\":true}。修前預期：舊路徑不符合 §11.1 成員不續送、總指揮彙總一則及本人續送合併的定案。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3290,7 +3222,6 @@
     "name": "闔蓋保持醒著：總指揮封存或無 pane 時成員不各自繼續",
     "description": "模擬：{\"scenarios\":[{\"id\":\"commanderArchived\",\"lid\":[\"close\",\"open\"],\"commander\":{\"archived\":true,\"paneAvailable\":true},\"team\":[\"memberA\"],\"sessions\":[\"memberA\"],\"queue\":[{\"session\":\"memberA\",\"text\":\"QUEUE_ARCHIVED_COMMANDER_TEXT\"}]},{\"id\":\"commanderNoPane\",\"lid\":[\"close\",\"open\"],\"commander\":{\"archived\":false,\"paneAvailable\":false},\"team\":[\"memberA\"],\"sessions\":[\"memberA\"],\"queue\":[{\"session\":\"memberA\",\"text\":\"QUEUE_NO_PANE_COMMANDER_TEXT\"}]}]}；斷言：{\"commanderArchived\":{\"memberResumeCount\":0,\"memberNoticeCount\":1,\"memberAmberFlag\":true,\"memberNoticeContainsOriginalQueueText\":true,\"queueDeletedOnlyAfterNoticeSuccess\":true},\"commanderNoPane\":{\"memberResumeCount\":0,\"memberNoticeCount\":1,\"memberAmberFlag\":true,\"memberNoticeContainsOriginalQueueText\":true,\"queueDeletedOnlyAfterNoticeSuccess\":true}}。修前預期：舊路徑沒有總指揮封存及無 pane 兩種情況下轉通知、不續送成員的回退行為。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3309,7 +3240,6 @@
     "name": "闔蓋保持醒著：排隊文字與圖片附件跨續送保留原文",
     "description": "模擬：{\"queue\":[{\"session\":\"terminated-foreground\",\"text\":\"QUEUE_TEST_TEXT\",\"image\":true}],\"sessions\":[\"terminated-foreground\"],\"path\":\"resume-success\",\"outboxReadFails\":true}；斷言：{\"messageContainsOriginal\":true,\"imageMarker\":\"（含圖片附件）\",\"outboxReadFailed\":true,\"resumeWarning\":\"寄件匣讀取失敗，可能有沒送出的訊息\",\"queueContentPreservedInResumeText\":true,\"queuePendingClearedAfterSuccess\":true}。修前預期：舊路徑若漏掉 outboxReadFailed 警語、排隊原文或圖片標記，精確字串斷言會紅。 掛鉤會只保留本題 layout，使這個獨立聊天室不會被預設總指揮視為成員；待隔離 runtime 驗證。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3329,7 +3259,6 @@
     "name": "闔蓋保持醒著：草稿略過時排隊訊息仍保留",
     "description": "模擬：{\"queue\":[{\"session\":\"terminated-draft-with-draft\",\"text\":\"QUEUE_DRAFT_TEXT\",\"image\":true}],\"sessions\":[\"terminated-draft-with-draft\"],\"draft\":\"DRAFT_TEST\",\"path\":\"draft-skip\"}；斷言：{\"resumeCount\":0,\"amberFlag\":true,\"queueStillInOutboxOrRescue\":true}。修前預期：舊路徑若草稿略過時清掉寄件匣內容，queuePreserved 會紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3348,7 +3277,6 @@
     "name": "闔蓋保持醒著：送失敗與通知失敗時排隊訊息持久保留",
     "description": "模擬：{\"queue\":[{\"session\":\"terminated-foreground\",\"text\":\"QUEUE_FAIL_TEXT\",\"image\":true}],\"sessions\":[\"terminated-foreground\"],\"path\":\"resume-and-notice-fail\"}；斷言：{\"rescueRecordPresent\":true,\"queueDeleted\":false,\"queueStillInRescue\":true}。修前預期：舊路徑若續送與通知都失敗仍刪除救援資料，rescueRecordPresent／queueDeleted 斷言會紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3367,7 +3295,6 @@
     "name": "闔蓋保持醒著：已轉 working 略過時排隊訊息不丟",
     "description": "模擬：{\"queue\":[{\"session\":\"already-working\",\"text\":\"QUEUE_WORKING_TEXT\"}],\"sessions\":[\"already-working\"],\"path\":\"already-working\"}；斷言：{\"resumeCount\":0,\"queueStillInOutbox\":true}。修前預期：舊路徑若對已轉 working 的聊天室清掉排隊原文，queuePreserved 會紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3386,7 +3313,6 @@
     "name": "闔蓋保持醒著：總指揮彙總包含成員排隊訊息與圖片標記",
     "description": "模擬：{\"queue\":[{\"session\":\"memberA\",\"member\":\"memberA\",\"text\":\"QUEUE_TEAM_TEXT\",\"image\":true}],\"team\":[\"memberA\"],\"sessions\":[\"memberA\"],\"path\":\"commander-aggregate\"}；斷言：{\"aggregateContainsOriginal\":true,\"imageMarker\":\"（含圖片附件）\",\"queuePreserved\":true,\"queuePendingClearedAfterSuccess\":true}。修前預期：舊路徑若總指揮彙總漏成員排隊原文或圖片標記，內容斷言會紅。 fixture 僅保留本題 layout，避免落入測試 state 的預設總指揮；C406 仍由自己的總指揮 layout 與成員 pane 彙總。待隔離 runtime 驗證。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3406,7 +3332,6 @@
     "name": "闔蓋保持醒著：awakeClosed 寫 rescue 後退出再開 App 補送",
     "description": "模擬：{\"phases\":[\"prepare-write-rescue\",\"terminate-process\",\"restart-same-state-dir\",\"resume-notice\"],\"queue\":[{\"text\":\"QUEUE_RESTART_TEXT\",\"session\":\"terminated-foreground\"}],\"lid\":[\"close\"],\"sessions\":[\"terminated-foreground\"]}；斷言：{\"rescueSurvivesRestart\":true,\"resumeCount\":0,\"noticeCount\":1,\"noticeContainsOriginalQueueText\":true,\"queueDeletedOnlyAfterNoticeSuccess\":true}。修前預期：舊流程沒有跨 App 程序重開的 rescue 記錄補送通知；本題要求重開後只通知、不自動續送。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3425,7 +3350,6 @@
     "name": "闔蓋保持醒著：中途關閉設定清狀態釋放預擋且不睡",
     "description": "模擬：{\"lid\":[\"close\",\"setting=off\"],\"sessions\":[\"working-terminable\"],\"queue\":[{\"session\":\"working-terminable\",\"text\":\"QUEUE_SETTING_TEXT\"}]}；斷言：{\"awakeClosedCleared\":true,\"recordsCleared\":true,\"nosleepReleased\":true,\"sleepNowCount\":0,\"queueStillInOutboxOrRescue\":true}。修前預期：舊流程沒有 awakeClosed 期間改設定後清狀態、交回系統且不 sleepNow 的路徑。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3444,7 +3368,6 @@
     "name": "闔蓋保持醒著：本機模型與背景工作不送續訊、不標旗",
     "description": "模擬：{\"lid\":[\"close\",\"open\"],\"sessions\":[\"local-model\",\"background-only\"]}；斷言：{\"resumeById\":{\"local-model\":0,\"background-only\":0},\"amberById\":{\"local-model\":false,\"background-only\":false}}。修前預期：這是本機模型／背景任務不續送且不標旗標的篩選護欄；目前沒有已實跑基底紅燈證據。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3463,7 +3386,6 @@
     "name": "闔蓋保持醒著：風扇失敗只記錄、電量 nil 不提早睡",
     "description": "模擬：{\"lid\":[\"close\",\"continuous+1799\"],\"sessions\":[\"working-terminable\"],\"setFanAutoSucceeds\":false,\"battery\":null}；斷言：{\"setFanAutoCount\":1,\"fanFailureLogged\":true,\"sleepNowCount\":0,\"state\":\"awakeClosed\",\"awakeClosedElapsedSeconds\":1799}。修前預期：setFanAuto 失敗不阻塞與 battery=nil fail-safe 是護欄；基底紅燈尚未實跑確認。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3482,7 +3404,6 @@
     "name": "闔蓋保持醒著：小幫手斷線重擋重試、設定切換清理",
     "description": "模擬：{\"lid\":[\"close\",\"helper=disconnect\",\"continuous+5\",\"helper=ok\",\"setting=off\"],\"sessions\":[\"working-terminable\"]}；斷言：{\"nosleepRetryCount\":1,\"awakeClosedCleared\":true,\"recordsCleared\":true,\"sleepNowCount\":0}。修前預期：舊流程沒有 awakeClosed 期間的小幫手重擋重試與中途改設定清理組合。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3501,7 +3422,6 @@
     "name": "闔蓋保持醒著：sleepNow 失敗只記錄不崩潰不重複呼叫",
     "description": "模擬：{\"lid\":[\"close\",\"continuous+1800\"],\"sessions\":[\"working-terminable\"],\"sleepNowSucceeds\":false}；斷言：{\"crashed\":false,\"sleepNowCallCount\":1,\"sleepFailureLogged\":true}。修前預期：規格要求 sleepNow 失敗只記錄且不得重複呼叫；基底紅燈需以掛鉤實跑確認。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3520,7 +3440,6 @@
     "name": "闔蓋保持醒著：舊設定遷移並阻止舊撐住路徑",
     "description": "模擬：{\"legacyPrefs\":{\"lidKeepWorking\":true,\"lidExternalIdleSleep\":true,\"lidResumeNotifyEnabled\":true},\"explicitInterruptClose\":null,\"sessions\":[\"working-terminable\"],\"sequence\":[\"close\"]}；斷言：{\"lidKeepWorking\":false,\"lidInterruptOnClose\":true,\"legacyPathEntered\":false,\"legacySettingsVisible\":false}。修前預期：舊設定遷移後仍可進入 keep-working 舊路徑或設定頁保留舊選項時會紅。 掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3539,7 +3458,6 @@
     "name": "舊闔蓋外接撐住路徑不得進入",
     "description": "依規格 §11.2，舊 lidKeepWorking／子選項不可再進入；驗遷移結果及舊路徑不執行。修前若舊模式仍可進入則本題失敗。掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Prefs.swift",
@@ -3556,7 +3474,6 @@
     "name": "舊外接睡醒寬限路徑不得進入",
     "description": "依規格 §11.2，舊 lidKeepWorking／子選項不可再進入；驗遷移結果及舊路徑不執行。修前若舊模式仍可進入則本題失敗。掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Prefs.swift",
@@ -3583,14 +3500,14 @@
       "scripts/exam/awake-closed-probe.py",
       "scripts/exam/awake-closed-contract.json",
       "scripts/exam/dev/cases.json"
-    ]
+    ],
+    "serialReason": "重驗環境下 3 輪全部略過，無法判定可否並行"
   },
   {
     "id": "C415",
     "name": "救援通知刪檔失敗後限制重送次數且只提醒一次",
     "description": "模擬：{\"maxMessageSendAttempts\":3,\"scenarios\":{\"deleteFailure\":{\"phases\":[\"attempt1\",\"attempt2\",\"attempt3\",\"attempt4\",\"attempt5\"],\"sendSucceeds\":true,\"rescueDeleteSucceeds\":false},\"attemptCounterWriteFailure\":{\"phases\":[\"writeFailure1\",\"writeFailure2\"],\"attemptCountWriteSucceeds\":false}}}；斷言：{\"scenarios\":{\"deleteFailure\":{\"phases\":{\"attempt1\":{\"attemptCountPersistedBeforeSend\":1,\"messageSendCountThisLaunch\":1,\"rescueDeleteSucceeded\":false,\"keeperNotifyCallsThisLaunch\":0},\"attempt2\":{\"attemptCountPersistedBeforeSend\":2,\"messageSendCountThisLaunch\":1,\"rescueDeleteSucceeded\":false,\"keeperNotifyCallsThisLaunch\":0},\"attempt3\":{\"attemptCountPersistedBeforeSend\":3,\"messageSendCountThisLaunch\":1,\"rescueDeleteSucceeded\":false,\"keeperNotifyCallsThisLaunch\":0},\"attempt4\":{\"attemptCountPersistedBeforeSend\":3,\"messageSendCountThisLaunch\":0,\"keeperNotifyCallsThisLaunch\":1},\"attempt5\":{\"attemptCountPersistedBeforeSend\":3,\"messageSendCountThisLaunch\":0,\"keeperNotifyCallsThisLaunch\":0,\"cumulativeKeeperNotifyCalls\":1}},\"cumulative\":{\"messageSendCount\":3,\"keeperNotifyCalls\":1,\"rescueFileExists\":true}},\"attemptCounterWriteFailure\":{\"phases\":{\"writeFailure1\":{\"attemptCountWriteSucceeded\":false,\"messageSendCountThisLaunch\":0,\"keeperNotifyCallsThisLaunch\":1},\"writeFailure2\":{\"attemptCountWriteSucceeded\":false,\"messageSendCountThisLaunch\":0,\"keeperNotifyCallsThisLaunch\":0,\"cumulativeKeeperNotifyCalls\":1}},\"cumulative\":{\"messageSendCount\":0,\"keeperNotifyCalls\":1,\"rescueFileExists\":true}}}}。修前若沒有三次上限，刪檔持續失敗時第 4 次仍會送出，messageSendCountThisLaunch=1 而非 0，必須紅；次數寫入失敗也不得送。C415 掛鉤的測試聊天室使用 runner 注入的隔離假 agy，避免測試模式缺少 --codex-bin 而在 ChatSession.start 前拒絕送出。修復後需重跑隔離 runtime 確認；本輪未跑考卷。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 600000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3608,7 +3525,6 @@
     "name": "損壞救援 JSON 依隔離結果限制提醒",
     "description": "總指揮 22:4x 決定：同一進程內同一原始救援檔依原始檔名＋原因只提醒一次；隔離成功時檔案移走，跨重開整體恰提醒一次；隔離失敗時每次啟動最多提醒一次，跨重開不斷言累計為 1。隔離失敗 scenario 的 scan1 模擬搬移失敗、scan2 模擬資料夾不可寫；每次啟動都對同一原始檔重複觸發兩次損壞讀取，並確認來源檔名相同。為避免 runner 未啟動獨立 phase，sameRecordReminderDedupe 嵌入 quarantineSuccess/scan2：同程序內同一記錄先因 attempts 寫入失敗提醒，reminded 寫回也失敗；再透過隔離 persistence 將同一記錄推至 attempts=3 並重走 exhausted 提醒路徑，notify 總數仍須為 1。紅燈 n：移除 remindedInProcessIDs.formUnion 後第二路徑會再通知，總數變 2。保持不自動補送與錯誤隔離記錄；本次契約修改尚未 runtime 驗證。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 240000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3626,7 +3542,6 @@
     "name": "救援記錄重置邊界與提醒去重",
     "description": "C417 覆蓋四個合約情境：newMessageReset（耗盡且已提醒的同聊天室記錄 upsert 新的非空訊息 ID 後，attempts=0/reminded=false，前三次重開補送新訊息，之後只再提醒一次；重複舊 ID 不重置）；emptyIDUpsertNoReset（空 ID 項目增加時 attempts=3/reminded=true 必須維持原值，只有新增原本不存在的非空 ID 才重置）；inProcessReminderDedupe（同進程以 (recordID, reason) 去重，相同鍵只提醒一次、不同記錄或原因各自提醒）；sameSourceCorruptionDedupe（同一原始救援檔在同一進程內損壞、隔離後再次寫壞並隔離，兩次 .bad 路徑不同但只提醒一次，去重依原始檔名＋原因）。紅燈：空 ID 數量若觸發重置，attempts/reminded 斷言失敗；若去重鍵改用每次不同的 .bad 完整路徑，提醒數會是 2 而非 1。掛鉤待施工，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 900000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3643,7 +3558,6 @@
     "name": "開蓋三秒內重闔且同聊天室新工作時保留第一輪排隊訊息",
     "description": "資料保全不變量：0.5 秒 close、2 秒 open、3 秒同聊天室新工作、4.5 秒 reclose、6 秒 open；第二次 close 時 M1 仍須可由 rescue/outbox 恢復。完整循環中 M1 的 ID、原文與圖片標記在所有自動送出中各恰好一次，救援 entry 清空且 outbox 不含 M1。M2 在第二次 close 後才加入；它不得遺失，完整循環結束時可仍在 outbox 或已被自動送出。normalSingleCycleCleanup 驗單輪 M1 恰一次、rescue 清空、重啟不重送。outbox 可含其他自動送出 ID，不要求為空。修前第二輪遞送會刪除整筆 rescue、令 M1 計數為 0；重複送 M1 或殘留 M1 也失敗。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 900000,
     "files": [
       "Sources/Workbench/LidKeeper.swift",
@@ -3661,7 +3575,6 @@
     "name": "視窗透明度診斷完整且唯讀",
     "description": "依 spec-7db8d8-b.md 與 WindowDiag 測試契約：alpha=1 離屏視窗 anomalies 空且 fieldsComplete=true；alpha=0.5 含 alpha-低；兩行 lineLength>0；視窗三組 readOnly 前後值相同；observer 安裝成功、換螢幕後 EventLog 至少三行、低 alpha 後異常標記至少一行；不輸出視窗標題／聊天文字；旗標不存在或未輸出 JSON 時應失敗。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/WindowDiag.swift",
@@ -3677,7 +3590,6 @@
     "name": "視窗明確異常值復原且記錄前後狀態",
     "description": "依 spec-7db8d8-restore.md、task-7db8d8-d-codex2.md 第 2 點及「契約補充」：正常視窗不動且 skip 理由為『無可復原異常』；三種 0.5 異常復原、記前後值及 afterSnapshotLines≥1；alpha=0 隱藏窗不動；rateLimit 總復原 3 次、第 4 次以『頻率上限』略過且 fourthRestored=[]；暫態自行恢復不復原；notVisible／miniaturized 使用固定 skip 理由，miniaturized=null 記為未驗。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/WindowDiagRestore.swift",
@@ -3693,7 +3605,6 @@
     "name": "視窗診斷多視窗、穩定復原與隱私契約",
     "description": "依 spec-7db8d8-r1fix.md 與 task-7db8d8-e-codex2.md 第 3 點：兩個視窗各自持續記錄且序號不同；色域輸出限白名單；內容 view alpha=0.5 被標記並同步復原為 1；動畫變動時不復原並記錄數值仍在變動，穩定低 alpha 恰復原一次；只有不可復原異常時無復原行或『復原前』快照；不得輸出視窗標題或聊天文字。探針尚在施工，保持 pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/WindowDiag.swift",
@@ -3710,7 +3621,6 @@
     "name": "關聯圖 idle 不重畫且低 CPU",
     "description": "idle 20 秒：canAnimate=true、drawCountDelta=0、timerRunning=false、有效負載下 avgCpuPercent<10。基線紅燈：drawCountDelta=25，故 drawCountDelta 斷言失敗；基線 CPU 約 3.8% 不用作紅燈依據。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/ChatGraph.swift",
@@ -3726,7 +3636,6 @@
     "name": "關聯圖 waiting 不持續重畫",
     "description": "waiting 20 秒：canAnimate=true、drawCountDelta=0、timerRunning=false、有效負載下 avgCpuPercent<10。基線紅燈：drawCountDelta=25，故 drawCountDelta 斷言失敗；基線 CPU 約 3.6% 不用作紅燈依據。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/ChatGraph.swift",
@@ -3742,7 +3651,6 @@
     "name": "工作中光圈保留且關聯圖降頻",
     "description": "working 20 秒：canAnimate=true、timerRunning=true、drawCountDelta>0、drawsPerSecond<=20、dirtyRectAreaRatio<0.3、有效負載下 avgCpuPercent<10。基線紅燈：CPU 約 26.5%、約 60.3 draws/s、dirty ratio=1。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 150000,
     "files": [
       "Sources/Workbench/ChatGraph.swift",
@@ -3758,7 +3666,6 @@
     "name": "閒置與工作資料變更均觸發重畫",
     "description": "idle、working、waiting 三情境的 change 階段各要求 changeDrawCountDelta>=1，canAnimate=true；確保狀態變更沒有被閒置最佳化吞掉。基線此相容性檢查預期通過，不是修法紅燈。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 240000,
     "files": [
       "Sources/Workbench/ChatGraph.swift",
@@ -3774,7 +3681,6 @@
     "name": "工作中一分鐘平均 CPU 低於門檻",
     "description": "working 60 秒正式版：canAnimate=true，loadavg 1 分鐘有效時 avgCpuPercent<10；loadavg>=3.5 時只把 CPU 斷言記為量測無效，不算通過或失敗。基線紅燈：平均 CPU 約 26.6%。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/ChatGraph.swift",
@@ -3796,7 +3702,6 @@
       "C470",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Drafts.swift",
@@ -3823,7 +3728,6 @@
     "name": "看板新目標不附驗收且不把驗收列入待你處理",
     "description": "需要原生測試 App，dev 一般組。以暫存 state-dir／collab.json、--usage-fake 與假 agy 執行 --collab-act addgoal／--collab-dump：UI 新目標恰有兩個指定步驟、沒有使用者驗收，waitingOnYou=0 且 inbox=0；舊目標的使用者驗收步驟仍原樣存在且為 todo，可由使用者勾選，但 waitingOnYou=0 且 inbox=0；另一舊目標的「決定：…@你」維持 waitingOnYou=1、inbox=1。修前基線會在 UI addGoal 自動附使用者驗收，或把舊驗收列入待處理而紅；決定步驟不得被一併排除。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/CollabBoard.swift",
@@ -3860,7 +3764,6 @@
       "C474",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/CodexBridge.swift",
@@ -3877,7 +3780,6 @@
     "name": "G1：大附件掃描不中斷主執行緒",
     "description": "執行時呼叫 keyguard-async-fixtures.py 產生 20 MiB 單行合成 HTML（多個 meta／hex／高熵／非 ASCII／無效 UTF-8）與 5 MiB 假 PDF。綠燈：mainRunLoop 最大無回應 <500 ms、掃描完成 ≤10,000 ms；不得跳過大檔或只掃前段後照常送。紅燈：未修改 07.11 同路徑預期主執行緒卡住（規格預期至少數秒）。TestHarness 掛鉤 TODO：等 result-e74b99-codex.md 對齊參數／輸出；目前 pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -3904,14 +3806,14 @@
       "scripts/exam/native.sh",
       "scripts/exam/keyguard-async-fixtures.py",
       "scripts/exam/dev/cases.json"
-    ]
+    ],
+    "serialReason": "大檔金鑰掃描對拍有時限，並行負載下逾時（重驗 3 輪中 1 輪「測試逾時」）"
   },
   {
     "id": "C421",
     "name": "G3：8 MiB 後金鑰、雙確認順序與送出決策",
     "description": "G3 分兩類合成附件：只有 8 MiB 後假強金鑰時，僅出現 askBigFiles；取消不送且附件保留，選「照樣送出」才送。另一份同檔在前 8 MiB 與 8 MiB 後各有隨機假強金鑰，依序出現 askFiles(truncated=true)、askBigFiles；分開覆蓋取消／照樣送出分支。前 8 MiB 放密集合成 meta／hex 以保留未修改版紅燈：舊同步掃描同一附件時 mainRunLoop 預期卡頓 ≥500 ms；綠燈所有路徑 <500 ms 且未掃部分不得默默放行。掛鉤 TODO；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -3928,7 +3830,6 @@
     "name": "G4：完整 KeyScan findings 與 redact 對拍",
     "description": "建立 ≤1 MiB 執行時合成語料（現有 KeyGuard/KeyScan 考卷語料＋長行／hex／多 meta／重疊命中／CRLF、CR、U+0085、U+2028、U+2029／全形與零寬 meta／NFKC 變長字元／無效 UTF-8 的 U+FFFD），並預先注入非空 allowHashes、learnedFeatureCounts。綠燈：同一語料先由未修改 07.11 產生 findings／redact golden，新版逐筆 Equatable 全欄位完全相同（range、text、clean、kind、service、strong、low、excluded、allowlisted、learnedSuppressed、feature、learnedCount），onLearnedSuppression 觸發次數也相同。Hook TODO：需能回傳完整 findings、redact 與 callback 次數；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -3945,7 +3846,6 @@
     "name": "G6：掃描中重複送出、取消保留與重試",
     "description": "同一聊天室同時觸發送出鍵／Enter／⌘Enter／⌃Enter；綠燈為只啟動一次掃描、最多一筆送出。取消掃描後送出數為 0、文字與附件原樣保留；再次送出可完成。busy 時按掃描中按鈕只取消掃描、不呼叫 stopFromInput。紅燈依舊版同步流程無掃描中鎖定／取消語意，重入或取消契約至少一項不符。Hook TODO；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -3962,7 +3862,6 @@
     "name": "G6：掃描世代作廢、入口鎖定與錯誤可見",
     "description": "掃描中關閉／切換聊天室，整次作廢、不送、不彈窗且草稿保留；私有 pasteboard 的圖片貼上在掃描中與輸入鎖定時均拒絕且提示可見；drop／file picker／移除附件等入口不得繞過掃描；另一視窗並行 KeyScan.scan 不閃退；背景失敗與取消提示在非 ! 模式可見；取消不寫 false-positive learning 檔。每個子情境都需獨立輸出結果，不能以合併總旗標代替。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -3979,7 +3878,6 @@
     "name": "G7：附件未掃到時專用確認與使用者決策",
     "description": "執行時建立 chmod 000 檔、目錄、.app／.rtfd 套件、symlink、FIFO。綠燈：每種未掃到都出專用「這個附件沒有檢查金鑰」確認，不可重用「只檢查了前 8 MB」；取消不送且保留附件，確認照樣送出才送。FIFO 不得阻塞。紅燈：未修改版對讀不到檔／目錄等會靜默回 nil 放行，缺少專用確認。Hook TODO；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -3996,7 +3894,6 @@
     "name": "G8：超門檻貼上大文字仍非同步掃描",
     "description": "執行時產生 20 MiB 單行貼上文字，含隨機假 sk-＋40 位英數。綠燈：mainRunLoop 最大無回應 <500 ms；命中仍攔截且 range 對應輸入框原文，內容版本相符才寫回；取消不送並保留原文。紅燈：未修改版大段貼上沿同步 KeyScan 路徑，預期卡頓 ≥500 ms。Hook TODO；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -4013,7 +3910,6 @@
     "name": "G9：掃描中附件非同步回呼改內容必作廢",
     "description": "掃描期間由合成掛鉤模擬 NSFilePromiseReceiver／ImageEditor 回呼改 files／attachments，讓 contentVersion 改變。綠燈：整筆掃描作廢、不送，文字與附件保留並顯示規格提示；不得把未掃內容混入本次送出。紅燈：沒有版本檢查時可能送出掃描快照以外的內容。Hook TODO；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -4030,7 +3926,6 @@
     "name": "G10：確認視窗內內容變更於送出前作廢",
     "description": "在 askFiles 與「附件沒有檢查金鑰」視窗各開啟期間模擬回呼更改內容，另在真實檔案確認 modal 開啟時切換聊天室並選照樣送出。綠燈：前兩種回呼在返回後作廢；切室情境返回後不送、原草稿保留。紅燈：只在背景掃描結束時檢查版本或切室世代的舊流程會在 modal 期間變更後仍送出。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -4047,7 +3942,6 @@
     "name": "G11：背景檔案掃描對無權限、symlink、FIFO fail-closed",
     "description": "執行時建立 chmod 000、symlink、FIFO；由背景掃描核心處理。綠燈：三者均回明確 unscanned（不是 clean），並進入專用確認；FIFO 只做不阻塞的型態判斷，不開啟讀取。紅燈：未修改版把讀檔失敗／symlink／特殊檔案當作 nil 乾淨結果，直接放行。Hook TODO；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -4064,7 +3958,6 @@
     "name": "G12：redact 與 allow／learning 全域狀態併發安全",
     "description": "依規格 v4.1 決定：至少兩個背景執行緒同時反覆呼叫 KeyScan.redact；主執行緒以同步壓力迴圈各執行 allow、reloadLearning、removeLearnedFeature 1,000 次。所有執行緒須完成、不閃退；建議另以 Thread Sanitizer 執行且無資料競爭。輸入為 keyguard-async-fixtures.py 執行時生成的假資料，不印出／保存假憑證原文。舊的未鎖共用狀態預期在 Thread Sanitizer 下有競爭風險或發生閃退；本項規格未要求確定性紅燈。TestHarness 掛鉤 TODO；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -4080,7 +3973,6 @@
     "name": "小草稿同步存檔並可還原",
     "description": "依 11/20 02:0x e74b99b 決定：使用小於 1 MiB 的合成草稿；存檔模式為 synchronous、持久化在返回前完成，重開後內容相同。修前基線沿用 07.11 同步草稿行為，這題是回歸保護，不宣稱基線會紅。TestHarness 掛鉤／參數待施工-codex 提供；pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/ChatPane.swift",
@@ -4098,7 +3990,6 @@
     "name": "大草稿背景存檔未完成時結束 App 仍保全",
     "description": "依 11/20 02:0x e74b99b 決定：使用至少 1 MiB 的合成草稿，背景寫入尚未完成時請求 applicationTermination；結束不可取消。分時點驗收：prepare 輸出是在結束後、下次啟動讀回前取得，檢查遮罩快照已寫入、路徑隔離、內容不含假金鑰原文；inspect 輸出是在下次啟動讀回後取得，只檢查未完成草稿提示，不要求復原檔在讀回後仍存在。掛鉤依 native.sh 的 prepare／inspect 兩階段執行；驗證器分別讀取兩份輸出。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/ChatPane.swift",
@@ -4117,7 +4008,6 @@
     "name": "大草稿背景存檔未完成時關格仍保全",
     "description": "依 11/20 02:0x e74b99b 決定：使用至少 1 MiB 的合成草稿，背景寫入尚未完成時關閉聊天室格；關格不可取消。分時點驗收：prepare 輸出是在關格後、下次啟動讀回前取得，檢查遮罩快照已寫入、路徑隔離、內容不含假金鑰原文；inspect 輸出是在下次啟動讀回後取得，只檢查未完成草稿提示，不要求復原檔在讀回後仍存在。掛鉤依 native.sh 的 prepare／inspect 兩階段執行；驗證器分別讀取兩份輸出。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/ChatPane.swift",
@@ -4135,7 +4025,6 @@
     "name": "大草稿交接最多等待兩秒且逾時保留來源",
     "description": "依 11/20 02:0x e74b99b 決定：大草稿交接在期限內完成時同步等待不超過 2 秒並成功，目的草稿內容吻合；模擬逾時時亦須在 2 秒內回報失敗且來源草稿未變。掛鉤待施工-codex 提供，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/MainWindow.swift",
@@ -4153,7 +4042,6 @@
     "name": "一般草稿交接保留圖片與檔案卡片",
     "description": "一般草稿交接前後，來源與目的兩邊都必須各有圖片及檔案卡片；不額外要求跨聊天室 ID 相同。掛鉤補齊並移除 pending 後，先做修前紅燈：以 /private/tmp/claude-<uid>/e74b99/r8/codenv-test-e74b99-r8-final9-20261119.app 設為 EXAM_APP，使用新隔離 state-dir 與合成圖片／檔案卡片執行 C435，預期至少一側缺附件而失敗；目前掛鉤待施工-codex 提供，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/MainWindow.swift",
@@ -4170,7 +4058,6 @@
     "name": "KeyScan.redact 與 allow／learning 狀態操作併行不閃退",
     "description": "依規格 v4.1 G12：多個工作執行緒同時呼叫 KeyScan.redact；主執行緒執行 1,000 輪，每輪各呼叫 KeyGuard.allow、reloadLearning、removeLearnedFeature 一次。斷言所有操作完成、redact 與狀態操作確有重疊、各操作呼叫數均為 1,000，且程序未閃退。修前若共享狀態仍未同步，Thread Sanitizer 應可抓到競爭；未跑舊版紅燈，普通非 TSan 執行的競態可能非決定性。TestHarness 掛鉤待施工-codex 定義，pending 不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -4186,7 +4073,6 @@
     "name": "儲存金鑰替換占位符後先停下確認",
     "description": "以隔離的合成強金鑰走 ChatInputBar 非同步送出與 KeyGuard 儲存決策。綠燈：隔離儲存入口呼叫一次、輸入文字已換成占位符且不含原始命中、本輪 onSend 呼叫數為 0；須由使用者再次按送出才會送。修前紅燈：替換後同一輪仍呼叫 onSend。輸出不得包含金鑰原文，且不寫入正式鑰匙圈。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/ChatInputBar.swift",
@@ -4203,7 +4089,6 @@
     "name": "大草稿圖片清理限制在本聊天室命名空間",
     "description": "在隔離 --state-dir 內建立 primary／recovery JSON、各一個合法舊圖與 drafts 目錄外標記檔；損壞舊 JSON 引用含路徑穿越的檔名後走 LargeDraftFileWriter 正式清理。綠燈：外部標記檔仍存在，合法且不再引用的本聊天室舊圖正常清掉。所有 fixture 均在 state-dir 內，不碰任何正式檔案。修前紅燈：primary 舊 JSON 可藉 ../ 刪除 drafts 外檔案。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 180000,
     "files": [
       "Sources/Workbench/LargeDraftWriter.swift",
@@ -4236,7 +4121,6 @@
       "C476",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/CollabBoard.swift",
@@ -4256,7 +4140,6 @@
       "C490",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Handoff.swift",
@@ -4276,7 +4159,6 @@
       "C491",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Store.swift",
@@ -4315,7 +4197,6 @@
       "C493",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Usage.swift",
@@ -4339,7 +4220,6 @@
       "C494",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Usage.swift",
@@ -4363,7 +4243,6 @@
       "C495",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Usage.swift",
@@ -4377,7 +4256,7 @@
   {
     "id": "C496",
     "name": "多帳號額度卡顯示矩陣（0／1／2／3／5 帳號、快取、失效、切換）",
-    "description": "以 --usage-card-dump 驗收（預放 <state-dir>/agy-swap/state/usage-<帳號>.json，檔案 mtime 一律設成 90 分鐘前、與 JSON read_at 刻意不同）。0／1 帳號：mode=legacy、fullPage.accounts 只有現用一個，dump 結構與文字（忽略 HH:mm 與 updatedAt）與沒給任何新旗標的基準實例相同、無「另有 N 個帳號」。2／3／5 帳號：mode=swap、依帳號名排序；現用 live；非現用 cached＋「N 分鐘前」（以 read_at 計，不是 mtime；<1 分鐘與未來時間「剛剛」、3 小時顯示小時）；沒快取與損毀快取「還沒讀過」；invalid 帳號即使有舊快取只顯示「登入失效」且舊百分比完全不出現；verify_failures=1 不標失效；現用沒資料但別的帳號有快取仍顯示；單輪內切換（status 第二次回報 active 改為 bravo、gen 變）後新現用沒即時資料不顯示前一帳號數字且不寫舊帳號快取。panelText／glanceText 只含現用帳號名與其三個數字加「另有 N 個帳號」。修前基線預期：舊版 dump 的 mode 恆為 legacy、fullPage.accounts 只有一個、不讀快取、沒有 swap 顯示，≥2 帳號各項斷言 FAIL；若無 dump 掛鉤則全部缺檔 FAIL。",
+    "description": "以 --usage-card-dump 驗收（預放 <state-dir>/agy-swap/state/usage-<帳號>.json，檔案 mtime 一律設成 90 分鐘前、與 JSON read_at 刻意不同）。0／1 帳號：mode=legacy、fullPage.accounts 只有現用一個，dump 結構與文字（忽略 HH:mm 與 updatedAt）與沒給任何新旗標的基準實例相同、無「另有 N 個帳號」。2／3／5 帳號：mode=swap、依帳號名排序；現用 live；非現用 cached＋「N 分鐘前」（以 read_at 計，不是 mtime；<1 分鐘與未來時間「剛剛」、3 小時顯示小時）；沒快取與損毀快取「還沒讀過」；invalid 帳號即使有舊快取只顯示「登入失效」且舊百分比完全不出現；verify_failures=1 不標失效；現用沒資料但別的帳號有快取仍顯示；單輪內切換（status 第二次回報 active 改為 bravo、gen 變）後新現用沒即時資料不顯示前一帳號數字且不寫舊帳號快取。panelText 只含現用帳號名與其三個數字加「另有 N 個帳號」；glanceText 含現用帳號名、合計三格數字（僅單一現用帳號為 live 時等同現用帳號，無合計時退回現用帳號）加「另有 N 個帳號」。修前基線預期：舊版 dump 的 mode 恆為 legacy、fullPage.accounts 只有一個、不讀快取、沒有 swap 顯示，≥2 帳號各項斷言 FAIL；若無 dump 掛鉤則全部缺檔 FAIL。",
     "runner": "native.sh",
     "args": [
       "python3",
@@ -4385,33 +4264,11 @@
       "C496",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Usage.swift",
       "Sources/Workbench/AgySwapClient.swift",
       "Sources/Workbench/AgySwapUsageCache.swift",
-      "Sources/Workbench/TestHarness.swift",
-      "scripts/exam/agyswap-codenv-probe.py",
-      "scripts/exam/dev/cases.agyswap-codenv.json"
-    ]
-  },
-  {
-    "id": "C497",
-    "name": "≥2 帳號隱藏 agy2 且不再啟動 docker",
-    "description": "以 --usage-card-dump 的 agy2Visible 與假 docker 記錄檔驗收（假 docker 放在 PATH 前端並以 CODENV_TEST_DOCKER_BIN 指定）。基準（沒給新旗標）須 agy2Visible=true 且假 docker 被呼叫。agy-swap 檔案不存在、0 帳號、1 帳號：agy2Visible 與基準一致（true）、假 docker 呼叫 ≥1、mode=legacy、無 run。2、3 帳號：mode=swap、agy2Visible=false、假 docker 呼叫記錄為 0、額度仍恰一次 run。修前基線預期：舊版無 dump 掛鉤與 agy-swap 路徑，≥2 帳號情境 agy2Visible 仍為 true 且假 docker 被呼叫，斷言 FAIL。",
-    "runner": "native.sh",
-    "args": [
-      "python3",
-      "scripts/exam/agyswap-codenv-probe.py",
-      "C497",
-      "."
-    ],
-    "serial": true,
-    "timeout": 120000,
-    "files": [
-      "Sources/Workbench/Usage.swift",
-      "Sources/Workbench/AgySwapClient.swift",
       "Sources/Workbench/TestHarness.swift",
       "scripts/exam/agyswap-codenv-probe.py",
       "scripts/exam/dev/cases.agyswap-codenv.json"
@@ -4428,7 +4285,6 @@
       "C498",
       "."
     ],
-    "serial": true,
     "timeout": 90000,
     "files": [
       "Sources/Workbench/WindowHost.swift",
@@ -4449,7 +4305,6 @@
       "C499",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/ExtraKeyPools.swift",
@@ -4462,7 +4317,7 @@
   {
     "id": "C500",
     "name": "F12 額度面板四欄幾何、卡片重排與順序持久化",
-    "description": "以 --usage-panel-open、--usage-panel-dump、--usage-panel-screen、--usage-panel-parent-size、--usage-panel-ui-scale、--usage-panel-move、--test-screen ipad --test-hidden 與離線 CODENV_EXTRA_KEY_FAKE 驗收 F12 第 2 輪（共 11 個獨立暫存 state-dir、18 次實例啟動，4 執行緒並行，總耗時 ≤ 110 秒，不連外網、不碰正式資料）。G 四欄幾何（4 實例）：(a) 螢幕 1512×945、父 1512×982、uiScale 1.15 → columns=4、panelScale=1.15、panelFrame.w≈1481.2；(b) 螢幕 1512×945、窄父 900×700、uiScale 1.0 → columns=4、panelScale=1.0、panelFrame.w≈1288.0；(c) 窄螢幕 1280×800、父 1280×800、uiScale 1.15 → columns=3、panelScale=1.15（不縮）、panelFrame.w≈1122.4；(d) 左側 Dock 可見 1432×945+80、父 1432×945、uiScale 1.15 → columns=4、panelScale∈[1.0,1.15) 且 |panelScale−1408/1288|<0.01、panelFrame.w≈1408.0、screenVisibleFrame.x 相對 (a) 右移 80pt；四組皆驗證 panelFrame 完全落在 screenVisibleFrame 內（x、y、x+w、y+h）且 0 < panelFrame.h ≤ screenVisibleFrame.h。O 順序與持久化（7 組 state-dir、14 次啟動）：O.1 同 state-dir 首次不帶 move 記錄預設基準（主卡 pool:* 在前、額外卡 extra:* 在後，含 pool:cc、extra:DeepSeek、extra:Qwen）；O.2 帶 --usage-panel-move extra:Qwen:pool:cc 驗證 extra:Qwen 移至 pool:cc 原位、pool:cc 緊跟其後、餘卡相對順序不變；O.3 同 state-dir 不帶 move 重開保留 O.2 順序；O.4 拿掉 Qwen 後 order 不含 extra:Qwen 且餘卡順序不變，放回 Qwen 後回到 O.2 位置，另加 3 步情境驗證隱藏 Qwen 期間重排其他卡（寫回）仍保留 Qwen 原槽位；O.5 一次多筆移動（extra:Qwen:pool:cc,pool:cc:extra:DeepSeek）依序執行、相鄰兩張以 after 插入（00.07.21 起為插入語意，舊 A:B 格式等同 before）產生變化非無動，以及來源等於目標／來源不存在／目標不存在三種無效移動皆維持預設順序；O.6 等 A 完成 O.2 移動後再以全新 state-dir B 啟動驗證彼此獨立；O.7 正式偏好設定隔離：探針前後唯讀 `defaults read com.local.aiworkbench usageCardOrder`，值前後相同（測試的重排只寫進隔離 suite；不看 plist 的 mtime，因為使用者正在用的 codenv 本身會寫偏好檔）。S dump 結構：18 份 dump 皆為合法 JSON，order 非 null 且與 cards.map(key) 完全一致無重複，columns(1..4)、panelScale、panelFrame、screenVisibleFrame、extraLoaded/extraLoadedAt 皆非 null 且型別正確。P 時機：每次啟動輪詢至 dump 首次出現立即讀取即為最終版（含移動後順序），且間隔 1 秒再讀一次內容完全相同。修前基線預期：舊版 App（無 r1/r2 測試旗標）不寫出任何 dump，各啟動依 14 秒逾時乾淨收尾（不卡住，總耗時約 70 秒 ≤ 110 秒）且 G/O/S/P 全數 FAIL、結束碼 1；僅有 r1 尚無 r2 時，G(a) 在 1512/1.15 下因父視窗×0.95 掉成 3 欄、G(b) 在窄父 900 下掉成 2 欄、G(d) 不會微縮掉成 3 欄，且忽略 --usage-panel-move 與順序持久化，核心斷言全數 FAIL、結束碼 1。",
+    "description": "以 --usage-panel-open、--usage-panel-dump、--usage-panel-screen、--usage-panel-parent-size、--usage-panel-ui-scale、--usage-panel-move、--test-screen ipad --test-hidden 與離線 CODENV_EXTRA_KEY_FAKE 驗收 F12 第 2 輪（共 11 個獨立暫存 state-dir、18 次實例啟動，4 執行緒並行，總耗時 ≤ 110 秒，不連外網、不碰正式資料）。G 四欄幾何（4 實例）：(a) 螢幕 1512×945、父 1512×982、uiScale 1.15 → columns=4、panelScale=1.15、panelFrame.w≈1481.2；(b) 螢幕 1512×945、窄父 900×700、uiScale 1.0 → columns=4、panelScale=1.0、panelFrame.w≈1288.0；(c) 窄螢幕 1280×800、父 1280×800、uiScale 1.15 → columns=3、panelScale=1.15（不縮）、panelFrame.w≈1122.4；(d) 左側 Dock 可見 1432×945+80、父 1432×945、uiScale 1.15 → columns=4、panelScale∈[1.0,1.15) 且 |panelScale−1408/1288|<0.01、panelFrame.w≈1408.0、screenVisibleFrame.x 相對 (a) 右移 80pt；四組皆驗證 panelFrame 完全落在 screenVisibleFrame 內（x、y、x+w、y+h）且 0 < panelFrame.h ≤ screenVisibleFrame.h。O 順序與持久化（7 組 state-dir、14 次啟動）：O.1 同 state-dir 首次不帶 move 記錄預設基準（主卡 pool:* 在前、額外卡 extra:* 在後，含 pool:cc、extra:DeepSeek、extra:Qwen）；O.2 帶 --usage-panel-move extra:Qwen:pool:cc 驗證 extra:Qwen 移至 pool:cc 原位、pool:cc 緊跟其後、餘卡相對順序不變；O.3 同 state-dir 不帶 move 重開保留 O.2 順序；O.4 拿掉 Qwen 後 order 不含 extra:Qwen 且餘卡順序不變，放回 Qwen 後回到 O.2 位置，另加 3 步情境驗證隱藏 Qwen 期間重排其他卡（寫回）仍保留 Qwen 原槽位；O.5 一次多筆移動（extra:Qwen:pool:cc,pool:cc:extra:DeepSeek）依序執行、相鄰兩張以 after 插入（00.07.21 起為插入語意，舊 A:B 格式等同 before）產生變化非無動，以及來源等於目標／來源不存在／目標不存在三種無效移動皆維持預設順序；O.6 等 A 完成 O.2 移動後再以全新 state-dir B 啟動驗證彼此獨立；O.7 正式偏好設定隔離：探針前後唯讀 `defaults read com.local.aiworkbench usageCardOrder`，值前後相同（測試的重排只寫進隔離 suite；不看 plist 的 mtime，因為使用者正在用的 codenv 本身會寫偏好檔）。S dump 結構：18 份 dump 皆為合法 JSON，order 非 null 且與 cards.map(key) 完全一致無重複，columns(1..4)、panelScale、panelFrame、screenVisibleFrame、extraLoaded/extraLoadedAt 皆非 null 且型別正確。P 時機：每次啟動輪詢至 dump 首次出現立即讀取即為最終版（含移動後順序），且間隔 1 秒再讀一次內容完全相同。修前基線預期：舊版 App（無 r1/r2 測試旗標）不寫出任何 dump，各啟動依 14 秒逾時乾淨收尾（不卡住，總耗時約 70 秒 ≤ 110 秒）且 G/O/S/P 全數 FAIL、結束碼 1；僅有 r1 尚無 r2 時，G(a) 在 1512/1.15 下因父視窗×0.95 掉成 3 欄、G(b) 在窄父 900 下掉成 2 欄、G(d) 不會微縮掉成 3 欄，且忽略 --usage-panel-move 與順序持久化，核心斷言全數 FAIL、結束碼 1。 00.08.02 起固定欄：第一次移動後 dump 的 order 是固定欄攤平順序（欄由左到右、每欄由上到下），以 columnCards 為準；本題原「order 期待舊清單序＋這次移動」的預期已改為依 columnCards 以固定欄插入語意計算（只改被新語意推翻的斷言，其餘不放寬）。",
     "runner": "native.sh",
     "args": [
       "python3",
@@ -4470,7 +4325,6 @@
       "C500",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Usage.swift",
@@ -4482,33 +4336,10 @@
     ]
   },
   {
-    "id": "C501",
-    "name": "F12 agy 非現用帳號容器讀取與三帳號合計列",
-    "description": "以 --usage-card-dump 與假 docker（CODENV_DOCKER_PATH）／假 agy-swap／假 agy（各自獨立 state-dir 與假 HOME，帳號一律 alpha／beta／gamma、容器 agy2／agy3）驗收 17 個獨立情境：(a-all-fresh) 三帳號皆可讀，alpha 走 Mac（source=mac, containerStatus=skipped）、beta/gamma 走容器（source=container:agy2/agy3, containerStatus=fresh），數字等於各自假 /usage 表，fullPage.total 標題「三帳號合計」、5 列依 canonical 固定順序排列、0% 納入平均、percent 完全相等、covered==total==3、oldestReadAt==null，磁碟寫出 0600 快取且右側欄／底列不含合計與非現用數字；(a-two-half) 兩帳號驗證 0.5 進位遠離零（32.5→33、33.5→34、22.5→23）、標題「2 帳號合計」、單邊額度 covered==1/2 與空額度不顯示；(b-no-switch) 讀取前後 agy-swap 無切帳號／修改子指令、run 僅現用帳號 1 次（容器只呼叫 status）、active/gen 不變、假 docker 只出現 context inspect／inspect／exec 三種呼叫且容器 stderr 不外洩；(c-down-cached) beta inspect 回 false 且磁碟有 40 分鐘前舊快取 → containerStatus=down、state=cached、ageText 維持「N 分鐘前」、舊快取不被覆寫、合計 covered==3/3 且 oldestReadAt 等於該快取 read_at；(d-down-nocache) beta inspect 回 false 且無快取 → never／「還沒讀過」／down、合計 covered==2/3 且 oldestReadAt==null；(e-active-container) 現用切到有容器的 beta → 不讀 agy2（containerStatus=skipped, source=mac）、仍讀 gamma、alpha 無容器走無 source 舊快取（source=null）；(f-no-map) 設定檔不存在（假 HOME 放誘餌設定檔確認不誤讀）→ containerStatus 全為 null、假 docker 0 次、total 為 null 或僅含現用帳號、既有 dump 鍵不變；(g-accerr/g-timeout) status 回傳 accounts_error 或逾時（.skipRound）→ 假 docker 0 次且不清舊快取；(h-offline/h-switching/h-recovery/h-mismatch) 前置門檻不符 → 假 docker 0 次、containerStatus=skipped；(h-bad-container/h-empty-map) `-` 開頭等非法容器名忽略、其餘合法項目照讀，全非法視為停用（containerStatus 全為 null）；(h-relaunch) 同 state-dir 設 --agy-container-ttl 3600,3600 重開 App 後節流歸零再讀到新數字；(i-no-docker-env 與隔離) 未設 CODENV_DOCKER_PATH 時假 docker 與 PATH 最前面誘餌 docker 皆 0 次，且探針前後正式 ~/.local/state/agy-swap 與正式 agy-container-map.json 只 stat 不讀、內容與 mtime 不變。修前基線預期：舊版（00.07.17）無容器讀取與合計列，dump 缺少 containerCalls／fullPage.total／source／containerStatus 鍵、假 docker 呼叫 0 次、beta／gamma 皆為「還沒讀過」，對應斷言全部 FAIL、結束碼為 1。",
-    "runner": "native.sh",
-    "args": [
-      "python3",
-      "scripts/exam/f12-agy-total-probe.py",
-      "C501",
-      "."
-    ],
-    "serial": true,
-    "timeout": 120000,
-    "files": [
-      "Sources/Workbench/Usage.swift",
-      "Sources/Workbench/AgyContainerUsage.swift",
-      "Sources/Workbench/AgySwapClient.swift",
-      "Sources/Workbench/AgySwapUsageCache.swift",
-      "scripts/exam/f12-agy-total-probe.py",
-      "scripts/exam/dev/cases.json"
-    ]
-  },
-  {
     "id": "C502",
     "name": "視窗消失診斷加強、現場快照、半透明掃描與點 Dock 救援",
     "description": "依看板 959276 兩輪需求與 contract.md，以獨立 --state-dir 背景測試實例（不碰正式 ~/Library/Logs/codenv）驗證 17 個情境：N1（無 inject 正常啟動 ≥4.5s，無快照／救援／半透明，一般視窗診斷 §4.1 含全部 16 項新欄位且舊欄位 key=/occ=/onscreen= 順序不變、無重複 wsOnscreen=、結尾 cgAll= 未被 400 字截斷）、N2（inject 正常前景不觸發）、A／B1／B2／AB（條件 A、B［含 key+none 與 main+false 且 active=0］、A+B 各自於 ≥1.5s 後恰寫 1 份成對快照，含螢幕／NSApp.windows 全列（≤40、主視窗第一）／環境全螢幕訊號／上層他程式視窗（≤20、無標題欄位），出現後再等 ≥3s 仍僅 1 份）、T1（三段 0.6s 脈衝累計 1.8s 均 <1.5s → 0 快照）、T2（快照寫出後解除再於 60s 冷卻內重觸發 → 仍僅 1 份）、R0／R0_fg（點 Dock 無異常只記 §4.3 診斷、0 救援）、R1～R5（rescue-ok=1/2/3/none 及跳步 space=on,frameout=0：驗每步序、已救回即停、步驟 1 暫加 .moveToActiveSpace(0x2) 與還原回 origBehavior、步驟 2 座標落入 visibleFrame、0.3s 量測間隔、結論假設、冷卻中與進行中略過）、AL1／AL2（半透明掃描含 L:CALayer 路徑與大小寫保留；25 節點截斷為 20 並標截斷=true），及全類別契約正則與無標題隱私檢查。修前基線預期：舊版無 --window-diag-inject／--window-diag-reopen 與新 category，N1 缺新欄位 FAIL，其餘情境因無注入／reopen 與對應 log 行逾時 FAIL。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/WindowDiag.swift",
@@ -4558,7 +4389,6 @@
       "C504",
       "."
     ],
-    "serial": true,
     "timeout": 45000,
     "files": [
       "Sources/Workbench/CommanderTeam.swift",
@@ -4570,7 +4400,7 @@
   {
     "id": "C505",
     "name": "F12 用量面板調整：拖曳插入、紫色色票與 agy 帳號收合隱藏",
-    "description": "以 --usage-panel-open、--usage-panel-dump、--usage-card-dump、--usage-panel-move（<src>:before:<dst>／<src>:after:<dst>）與既有 --agy-swap-bin／--agy-usage-test 掛鉤驗收 F12 調整第 1～3 項需求（全部使用 /private/tmp/claude-<uid>/f12-adjust 下獨立 state-dir 與假帳號 alpha／beta／gamma，不改 HOME、不碰正式資料、不依賴容器讀取）。①拖曳插入：動態取基線前 4 張 [1,2,3,4]，驗證 1:after:3→2,3,1,4（非互換 3,2,1,4）且同 state-dir 重啟不帶 move 順序保留、1:before:3→2,1,3,4、3:before:1→3,1,2,4、相鄰與自己前後（1:before:2／2:after:1／1:before:1／1:after:1）維持原序、相鄰跨界 1:after:2→2,1,3,4。②purpleFields：驗證包含 resetTime／remainingQuota／balance／spentLimit 四類語意（含 extra:DeepSeek 的 balance 與 extra:Qwen 的 spentLimit），淺深色票皆合法、非灰階且互異，且清單不含任何說明灰字欄位或關鍵字。③帳號區塊：三帳號中 alpha（Mac 即時）與 beta（隔離磁碟快取）有數字故 displayed=true、預設 collapsed=true 且收合時 visibleBucketLabels 為空；gamma 無數字故 displayed=false 且不以「還沒讀過」冒充；agyTotalSummary.accountCount 仍為 3；panel-dump 與 card-dump 一致，同 state-dir 重啟後收合狀態保留。全程前後驗證正式 usageCardOrder、agy-container-map.json 與 ~/.local/state/agy-swap 未被觸碰。修前基線預期：舊版不支援 :before:/:after: 插入語意、dump 缺少 purpleFields／agyAccountSections／agyTotalSummary，三項核心斷言全數 FAIL、結束碼為 1。",
+    "description": "以 --usage-panel-open、--usage-panel-dump、--usage-card-dump、--usage-panel-move（<src>:before:<dst>／<src>:after:<dst>）與既有 --agy-swap-bin／--agy-usage-test 掛鉤驗收 F12 調整第 1～3 項需求（全部使用 /private/tmp/claude-<uid>/f12-adjust 下獨立 state-dir 與假帳號 alpha／beta／gamma，不改 HOME、不碰正式資料、不依賴容器讀取）。①拖曳插入：動態取基線前 4 張 [1,2,3,4]，驗證 1:after:3→2,3,1,4（非互換 3,2,1,4）且同 state-dir 重啟不帶 move 順序保留、1:before:3→2,1,3,4、3:before:1→3,1,2,4、相鄰與自己前後（1:before:2／2:after:1／1:before:1／1:after:1）維持原序、相鄰跨界 1:after:2→2,1,3,4。②purpleFields：驗證包含 resetTime／remainingQuota／balance／spentLimit 四類語意（含 extra:DeepSeek 的 balance 與 extra:Qwen 的 spentLimit），淺深色票皆合法、非灰階且互異，且清單不含任何說明灰字欄位或關鍵字。③帳號區塊：三帳號中 alpha（Mac 即時）與 beta（隔離磁碟快取）有數字故 displayed=true、預設 collapsed=true 且收合時 visibleBucketLabels 為空；gamma 無數字故 displayed=false 且不以「還沒讀過」冒充；agyTotalSummary.accountCount 仍為 3；panel-dump 與 card-dump 一致，同 state-dir 重啟後收合狀態保留。全程前後驗證正式 usageCardOrder、agy-container-map.json 與 ~/.local/state/agy-swap 未被觸碰。修前基線預期：舊版不支援 :before:/:after: 插入語意、dump 缺少 purpleFields／agyAccountSections／agyTotalSummary，三項核心斷言全數 FAIL、結束碼為 1。 00.08.02 起固定欄：第一次移動後 dump 的 order 是固定欄攤平順序（欄由左到右、每欄由上到下），以 columnCards 為準；本題原「order 期待舊清單序＋這次移動」的預期已改為依 columnCards 以固定欄插入語意計算（只改被新語意推翻的斷言，其餘不放寬）。",
     "runner": "native.sh",
     "args": [
       "python3",
@@ -4578,7 +4408,6 @@
       "C505",
       "."
     ],
-    "serial": true,
     "timeout": 120000,
     "files": [
       "Sources/Workbench/Usage.swift",
@@ -4599,13 +4428,1392 @@
       "C506",
       "."
     ],
-    "serial": true,
     "timeout": 60000,
     "files": [
       "Sources/Workbench/MainWindow.swift",
       "Sources/Workbench/TestHarness.swift",
       "Tests/WorkbenchTests/ActivationFocusTests.swift",
       "scripts/exam/codelab-activation-focus-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C507",
+    "name": "F12 agy 非現用帳號改讀 Syrtis 歷史檔、嚴格一對一與刪去法防誤配",
+    "description": "以 CODENV_SYRTIS_HISTORY_FILE、CODENV_SYRTIS_MATCH_STATE_FILE、--usage-card-dump、--usage-panel-dump 與既有 --agy-swap-bin／--agy-usage-test 掛鉤驗收 F12 Syrtis 讀取與 00.08.02 刪去法防誤配（全部在 /private/tmp/codenv-test/f12-syrtis 下獨立 state-dir 與假帳號 alpha／beta／gamma，5 執行緒並行共 13 次實例啟動，不改 HOME、不碰正式資料）。S1：三帳號（live_fingerprint／cache_fingerprint）配上並顯示 Syrtis 數字；resetAt 已過→100%、最新樣本四捨五入、略過 3p-5h 與未知 windowKey；agy-swap 快取檔前後 bytes 不變（不寫回）；假 Syrtis 目錄四個誘餌檔（plist／scope／installation-key／Cache.db）atime 不變且內容不外洩；配對狀態檔 0600 只存 scope→帳號名；刪快取重開後仍以 saved 配上、拿掉 scope 後從狀態檔忘掉。S2：撞號兩段皆不顯示（syrtisConflict=true，另附離線對照組證明同資料拿掉嚴格一對一會誤配；App 層對照模式待施工補掛鉤）；僅 1 個週視窗吻合不配。S3：歷史檔 mtime > 30 分→stale、非現用不顯示、panel 出現「Syrtis 沒在更新」、不覆寫配對檔；檔壞→corrupt、不當機、原檔 bytes 不變、invalid 帳號仍顯示「gamma 登入失效」。S4：僅兩帳號有快取→第三個以 elimination 配上且（00.08.02 新語意）不出現在 syrtis-scope-matches.json、不建快取檔；Syrtis 多一個 7 天內舊 scope（共 4 個）→刪去法不啟用、第三個不顯示。S5（00.08.02 新增防誤配）：S5a B 有舊快取且與非 swap 帳號 D 指紋全不符→B 不顯示、不進配對檔、舊快取不變；S5b B 沒快取→照刪去法顯示但配對檔不記住、同 state-dir 重開仍以 elimination（非 saved）重算顯示新數字、Syrtis 移除 D 後 B 立即不顯示。全程前後 stat 證明未碰正式 com.nyanako.tokenbar、~/.local/state/agy-swap 假帳號與 AI 工作台狀態檔。修前基線預期：00.08.01 舊版刪去法會將結果寫入配對檔（S4 與 S5b 首次／重開 FAIL）且不檢查快取指紋（S5a 誤配 D 而 FAIL）；更早無 Syrtis 支援版本則 S1～S5 核心斷言全數 FAIL、結束碼為 1。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/f12-syrtis-probe.py",
+      "C507",
+      "."
+    ],
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/SyrtisQuotaReader.swift",
+      "Sources/Workbench/Usage.swift",
+      "Sources/Workbench/AgySwapUsageCache.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "scripts/exam/f12-syrtis-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C508",
+    "name": "對話框文字欄位打到一半切 App 再切回，游標回到欄位續打",
+    "description": "以獨立暫存 --state-dir 啟動隔離背景測試實例（--background -NSAppSleepDisabled YES，不顯示對話框、不送真鍵盤、不 activate 視窗、不搶焦點），透過 --alert-focus-probe <state-dir 內輸出檔> 驗證共用的 AlertFieldFocus：單行文字欄位（取名）、已有預設文字（改名）、多行 NSTextView（回報說明）在「記下失焦→模擬游標掉了→切回」後游標回到欄位、文字不變、插入點在結尾；欄位隱藏或原本不在欄位上則不搶；對照組（無共用函式）游標掉了不會自己回來。另靜態逐處檢查 CodeLab、ChatGraph、Feedback、KeyGuard、MainWindow 五處走共用函式、SprintWiring 的 accessoryView 為下拉選單、無漏網檔案。修前基線（main 5c99efd）：缺 --alert-focus-probe 掛鉤而無輸出檔，逾時 FAIL（exit 1）。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/alert-field-focus-probe.py",
+      "C508",
+      "."
+    ],
+    "timeout": 60000,
+    "files": [
+      "Sources/Workbench/AlertFieldFocus.swift",
+      "Sources/Workbench/CodeLab.swift",
+      "Sources/Workbench/ChatGraph.swift",
+      "Sources/Workbench/Feedback.swift",
+      "Sources/Workbench/KeyGuard.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/AlertFieldFocusTests.swift",
+      "scripts/exam/alert-field-focus-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C513",
+    "name": "Claude 工作中送出的 queued_command 訊息在聊天紀錄還原、過濾與跨頁去重",
+    "description": "以純邏輯 CLI 探針 `--state-dir <暫存> --dump-history-records <暫存 jsonl>`（不開 GUI、不啟動模型；設 EXAM_APP 時走測試版 Workbench，未設時走 .build/debug/Workbench）驗證：1. 三種 queued_command（使用者無 origin 圖文與純字串、task-notification、origin.kind=peer）＋一般 user/assistant＋queue-operation＋同批 type:user 回送（source_uuid 不分大小寫對照）載入後，使用者圖文與純字串皆還原為 user 泡泡、順序照 timestamp、後兩種與 queue-operation 不變成使用者泡泡、有回送者不重複且保留 user 原筆；2. `--history-limit 2` 與 `--history-limit 2 --paged` 驗證單頁截斷（hasMore=true）與跨頁去重（新頁 user 與舊頁 queued_command 只保留 1 筆、舊頁無重複者保留）；3. 超出 --state-dir 的路徑拒絕執行（exit 2）；4. 全程隔離、前後 stat 正式 AI 工作台與 ~/.claude/projects 不變。對照組（模擬拿掉第 1 點修正）因 hooks.md 無停用開關待施工補掛鉤；即時畫面與正式實例驗證（規格第 3、4 點）待原生／真 Claude 驗收。修前基線預期：舊版無 --dump-history-records 探針會啟動失敗／無合法 JSON（情境 1、2 全 FAIL）；若保留探針但拿掉 queued_command 還原邏輯，情境 1 的 count/UUID 順序/圖文與純字串還原/seenQueuedUUIDs 及情境 2b 的舊頁 queued_command 保留斷言皆會 FAIL。",
+    "runner": "queued-command-history-probe.py",
+    "timeout": 45000,
+    "files": [
+      "Sources/Workbench/ChatPane.swift",
+      "Sources/Workbench/OutboxPersistence.swift",
+      "Sources/Workbench/main.swift",
+      "Tests/WorkbenchTests/QueuedCommandHistoryTests.swift",
+      "scripts/exam/queued-command-history-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C510",
+    "name": "F12 固定欄、隱藏卡保留、欄數推導、壞資料粒度與共用移動入口",
+    "description": "以 --usage-panel-open、--usage-panel-dump（含 columnCards／hasSavedColumns／savedColumns／cardFrames）、--usage-panel-screen／parent-size／ui-scale、--usage-panel-move（含 :before:／:after:／:col:<0..3>）與隔離 UserDefaults suite（<bundleID>.test.<sha256>）驗收 F12 固定欄第 2 版規格（5 執行緒並行、全部暫存於 /private/tmp/codenv-test/f12-fixedcols，不改 HOME、不碰正式偏好與 AI 工作台）。W1（1a/1c/1e/5/6）：4 欄無固定欄基線擺法等於瀑布流且 cardFrames 同欄對齊不重疊；移 extra:DeepSeek 到 pool:gemini 後其他欄不變並寫入 savedColumns[\"4\"]；同 state-dir 重開後擺法與存檔完全保留；extra:DeepSeek:col:0 放到第 0 欄最底。W2（1b）：隱藏 extra:Qwen 時首次移動，savedColumns[\"4\"] 仍保留 extra:Qwen 緊接 pool:cc 後且舊 usageCardOrder 不變；重新顯示後回到原欄原位。W3（1d/1f/1g）：同欄由上往下與由下往上移動皆對；清空第 3 欄後存成 []、重開欄數仍為 4、再 :col:3 放回空欄；無固定欄時無效落點不建 usageCardColumns.v1、已有固定欄時無效落點存檔不變。W4（1i/1j）：只存 4 欄→3 欄推導（第 4 欄接最矮欄底且不自動存 \"3\"）；只存 3 欄→4 欄推導（逐欄攤平後瀑布流且不自動存 \"4\"）；新卡落最矮欄且平手取最左。W5（1h）：5 種壞 \"4\"（字串、[[1]]、同欄重複、跨欄重複、5 欄）皆只忽略 \"4\"、保留合法 \"3\" 與舊 usageCardOrder。另靜態檢查 Usage.swift 拖曳與 --usage-panel-move 共用 moveCardInColumns。落點游標幾何命中／左右半對照組、橫向插入線 frame、拖曳中途取消（拖出／Esc）目前 _task/hooks.md 僅列純函式入口尚無 CLI 掛鉤，列為待施工補掛鉤。修前基線預期：舊版無 usageCardColumns.v1、:col: 格式與 dump 新欄位（columnCards／hasSavedColumns／savedColumns／cardFrames），W1～W5 核心斷言全數 FAIL、結束碼為 1。 隔離：正式 state.json 只檢查沒有出現本考卷的測試路徑標記（不比 mtime，因為使用者的正式 codenv 會自己存檔）；正式偏好 usageCardColumns.v1／usageCardOrder 前後不變。種子偏好 suite 名依 App 的 resolvingSymlinksInPath 規則（/private/tmp 去掉 /private）計算。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/f12-fixedcols-probe.py",
+      "C510",
+      "."
+    ],
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/UsageCardOrder.swift",
+      "Sources/Workbench/Usage.swift",
+      "Tests/WorkbenchTests/F12PanelLayoutTests.swift",
+      "Tests/WorkbenchTests/F12AdjustmentsTests.swift",
+      "scripts/exam/f12-fixedcols-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C511",
+    "name": "CodeLab 縮排兩件（trimAutoWhitespace 關閉與 } 後 Enter 對齊控制標頭）",
+    "description": "純邏輯考卷（Node 直接以 vm.runInNewContext 載入 Resources/codelab/editor.html 內 <script id=\"codelab-logic\">）。驗證主編輯器設定 trimAutoWhitespace: false、保留 tabSize/insertSpaces/既有關閉括號與單行退縮規則、onDidChangeModelContent 掛接 computeCloseBraceEnterIndent；驗證 for/if/while/else 另起一行縮排 { 後於 } 按 Enter 對齊控制標頭（含巢狀、函式內 4 格、Tab 縮排、字串與註解干擾），以及同行 {、int main()、class、同縮排、非單獨 } 等維持不變。修前基線預期：無 <script id=\"codelab-logic\">、無 trimAutoWhitespace: false、無 computeCloseBraceEnterIndent 而 FAIL。",
+    "runner": "codelab-indent-logic.mjs",
+    "files": [
+      "Resources/codelab/editor.html",
+      "scripts/exam/codelab-indent-logic.mjs",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C512",
+    "name": "CodeLab 對照打字＋標出差異（第 2 版）",
+    "description": "整合純邏輯與原生隔離探針。Phase 0（Node 載入 editor.html 內 codelab-logic）驗證 1a 尾端未打不標、對照組 dropTrailingDeletes:false 必失敗、1b 插入行後面對齊、1c 忽略行首行尾空白與少分號落點、CRLF、全空／全空白、10 萬字元效能（三次取最大 < 100 ms）與 editor.html 結構契約。Phase 1～4 以 /private/tmp/codenv-test 獨立 --state-dir 與具名 NSPasteboard(name:) 啟動背景隔離測試實例，驗證防呆 1～5、未存字／token／undo 保護、右邊存檔隔離（範本 bytes/mtime 不變、recovery 無範本檔）、左邊按鍵無效、Alt-Tab 焦點回右邊且 DOM 僅一個可見游標、contextLine 不含範本內容、四版面與窄視窗收合、記憶重開、剪貼簿不保留；全程前後 stat 正式 state.json 與檢查系統剪貼簿 .general changeCount 皆不變。修前基線預期：Phase 0 缺 codelab-logic 與 refEd 契約直接 FAIL，原生無 refopen/refpaste/refstate 掛鉤而 FAIL。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/codelab-ref-probe.py",
+      "C512",
+      "."
+    ],
+    "serial": true,
+    "timeout": 180000,
+    "files": [
+      "Resources/codelab/editor.html",
+      "Sources/Workbench/CodeLab.swift",
+      "Tests/WorkbenchTests/CodeLabRefTypingTests.swift",
+      "scripts/exam/codelab-ref-logic.mjs",
+      "scripts/exam/codelab-ref-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C509",
+    "name": "CodeLab 聊天輸入框與編輯器不會同時顯示游標",
+    "description": "隔離背景測試實例（--background -NSAppSleepDisabled YES，不送真鍵盤、不 activate）經 --focus-dual-probe 跑重現矩陣：點聊天框、點編輯器、切 App 回來、切版面、按 / 後，原生 firstResponder 與編輯器網頁 hasTextFocus 一致；原生在聊天框而編輯器網頁自己 focus 的狀態，診斷紀錄標⚠疑似雙游標並在巡檢後讓編輯器放手。同一探針再用 --no-focus-heal 對照，確認該狀態確實會出現（修前行為）。舊版 main 無掛鉤逾時 FAIL。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/focus-dual-cursor-probe.py",
+      "C509",
+      "."
+    ],
+    "timeout": 180000,
+    "files": [
+      "Sources/Workbench/CodeLabFocusDiag.swift",
+      "Sources/Workbench/CodeLab.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "scripts/exam/focus-dual-cursor-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C515",
+    "name": "F12 agy 合計改用 Syrtis、排除原因灰字、容器移除、歷史快取相容與 NVIDIA 附註",
+    "description": "以隔離 --state-dir、--usage-panel-screen 1920x1200、--usage-card-dump、--usage-panel-dump、CODENV_SYRTIS_HISTORY_FILE、CODENV_SYRTIS_MATCH_STATE_FILE 與新增對照掛鉤 CODENV_TEST_DISABLE_ACTIVE_SYRTIS=1 驗收 00.08.03 第 2 版規格（6 執行緒並行、全部暫存於 /private/tmp/codenv-test/f12-syrtis-total，不改 HOME、不碰正式資料）。S1a/S1b：Syrtis 活著且三／二帳號有數字時，合計無灰字、三處 dump（fullPage.total／card.agyTotalSummary／panel.agyTotalSummary）一致、5 列依 canonical 順序與顯示標題（Claude／GPT 每週與 5 小時）、算術平均採 .toNearestOrAwayFromZero（含 0% 納入與 0.5／32.5／33.5／10.5→1／33／34／11）、輸入與 fullPage.accounts 一致，且附離線混合舊快取對照組。S2：Ultra 帳號無 Argon 每週時該列平均排除它（covered=eligibleTotal=2、無灰字）。S3a/S3b：.invalid 不進平均，排除帳號依名字排序、原因依「登入失效／Syrtis 沒在更新／沒配上」去重排序、超過 2 個帳號截斷為「前 2 個 等 N 個」，絕不出現「k／N 個帳號」或「最舊」。S4a/S4b/S4c：Syrtis mtime > 30 分時現用即時值仍進合計、非現用不混入並寫「Syrtis 沒在更新」；現用無即時時退回舊快取（不顯示「剛剛」）或 never 且合計為 null。S5/S6：現用無即時（--agy-offline）但 Syrtis 活著且配上時優先用 Syrtis（不退回 14 小時前舊快取），並以 CODENV_TEST_DISABLE_ACTIVE_SYRTIS=1 對照組證明第 5 題會失敗退回舊快取。S7：注入 CODENV_DOCKER_PATH／PATH 假 docker／agy-container-map.json／CODENV_USAGE_FAKE_AGY2 仍 0 次 docker 呼叫且無容器 dump 欄位；含 \"source\":\"container:agy2\" 舊快取仍可讀（source=null）；單帳號 legacy live／offline 回歸不卡 loading；NVIDIA 卡片於 --lang zh／en 分別顯示新限速文案並檢核 Resources/i18n/en.json 與 Sources/Workbench 無容器符號殘留。全程以隨機 UUID 標記與對照組驗證正式 state.json、Syrtis、agy-swap 與偏好正規化未受汙染。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/f12-syrtis-total-probe.py",
+      "C515",
+      "."
+    ],
+    "timeout": 180000,
+    "files": [
+      "Sources/Workbench/AgyTotalSummary.swift",
+      "Sources/Workbench/AgySwapUsageCache.swift",
+      "Sources/Workbench/Usage.swift",
+      "Sources/Workbench/SyrtisQuotaReader.swift",
+      "Sources/Workbench/ExtraKeyPools.swift",
+      "Sources/Workbench/AgySwapClient.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Resources/i18n/en.json",
+      "scripts/exam/f12-syrtis-total-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C514",
+    "name": "側欄總指揮列：長名字與窄寬度兩行排版、數量不換行、名稱顏色右鍵選單與持久化、未知色鍵保留",
+    "description": "以獨立暫存 --state-dir（/private/tmp/codenv-test/c514-sidebar-<MARKER>）、--test-screen ipad、--background --test-hidden -NSAppSleepDisabled YES、--usage-fake、假 agy 與 --commander-color-op／--commander-row-probe 驗收側欄總指揮列第 2 版規格：1) 窄側欄（250pt）長名＋長副標＋137 切換 two-line、副標固有寬 ≤ 可用寬不截斷、第二行左緣對齊名稱；短列維持 single-line；400pt 兩列皆 single-line（uiScale 1.0 與 1.15 各驗一次，僅截總指揮區塊 PNG）。2) 數量 137 與 2 在 250/400pt × 1.0/1.15 下高度 ≤ 單行×1.2（修前 250pt 137 會換成「13／7」兩行而 FAIL）。3) 右鍵「名稱顏色 ▸」（紅橘黃綠青藍紫粉＋預設）：設藍後深淺主題皆套用 systemBlue 且燈號／副標／數量／選取底色不變、重開保留、選預設／空字串清掉 JSON nameColor 鍵（不寫 null）；「其他版面」列同樣支援著色且右鍵選單僅含「名稱顏色」（絕不重用 commanderMenu）；另測其餘 6 色系統色查表。4) state 預埋 \"nameColor\":\"magenta-x\" 照預設顯示不當機、設他列觸發存檔後重開仍原樣保留且未修改總指揮資料逐欄位不變。附偏好 suite 雜湊正規化（/private/tmp→/tmp）檢查、判題邏輯壞法對照組，並以 prod_state_guard 隨機 UUID 標記（含假正式檔 hit/miss 對照組）與唯讀檢查正式偏好確保不碰正式資料。修前基線預期：舊版無 --commander-row-probe／--commander-color-op 掛鉤逾時 FAIL，或 250pt 窄欄「137」換行與副標截斷失敗。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/c514-commander-sidebar-probe.py",
+      "C514",
+      "."
+    ],
+    "timeout": 180000,
+    "files": [
+      "Sources/Workbench/Layout.swift",
+      "Sources/Workbench/CommanderNameColor.swift",
+      "Sources/Workbench/Sidebar.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "scripts/exam/c514-commander-sidebar-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C517",
+    "name": "F12 agy 合計依方案加權（Ultra×20 與 Pro 加在一起）：倍率存 agyPlanMultipliers、壞值當 1 不改寫、Argon 只算有數字的帳號",
+    "description": "「Ultra跟aipro加在一起」。A 純邏輯：scripts/swift-test.sh --filter AgyTotalSummaryTests，要求 Executed N≥14 tests、0 failures（0 題算失敗），且 testPlanWeightedAverageFourAccountsUltra20Computes77、testPlanMultipliersAllOneMatchesLegacyExactly、testPlanMultipliersBadValuesFallbackToOneWithoutMutatingStorage、testPlanWeightedAverageArgonOnlyUsesThreeAccountsWithValues、testPlanWeightI18nEntriesExistInEnJson 逐一 passed；靜態檢查 appDefaults key=agyPlanMultipliers 且原始碼不寫死 各個帳號名 的預設倍率。B 探針（沿用 C515 的隔離 --state-dir、--usage-panel-screen 1920x1200、假 agy／agy-swap／Syrtis 歷史檔，倍率以 defaults import 寫入照 App 的 /private/tmp→/tmp 正規化算出的隔離 .test. suite）：四帳號 Gemini 每週剩餘 11／44／46／83、第四個帳號 delta 倍率 20，其餘未設 → agyTotalSummary Gemini 每週 percent=77（=(11+44+46+20×83)/23）、weighted=true、標題「4 帳號合計（依方案加權）」，agyAccountSections 中 delta planMultiplier=20、planBadge 含「Ultra ×20」，其餘 planMultiplier=1、planBadge=null；對照組同資料無倍率 percent=46、weighted=false、標題「4 帳號合計」不含「依方案加權」；壞值 0／-3／'abc' 當 1 且 defaults 讀回原值不被清掉（全壞值＝46；壞值＋delta×20＝77）；Argon 只有三帳號有數字（100／20／10，beta×5、delta×20 無 Argon）→ percent=30、covered=3，同組 Gemini 每週=72。C 守門：prod_state_guard 隨機 UUID 標記＋對照組、隔離 suite 檢查，不碰正式偏好。右鍵「方案」子選單外觀不在本題範圍（未覆蓋）。修前基線預期（8ad336e）：舊版無 planMultiplier／weighted 欄位、無新單測、Gemini 每週列是 46 而非 77 → FAIL（作法見 _task/exam-report.md）。需 EXAM_APP；交件前於正式 codenv 開啟狀態連跑 3 次。"
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/f12-plan-weight-probe.py",
+      "C517",
+      "."
+    ],
+    "timeout": 1200000,
+    "files": [
+      "Sources/Workbench/AgyTotalSummary.swift",
+      "Sources/Workbench/Usage.swift",
+      "Tests/WorkbenchTests/AgyTotalSummaryTests.swift",
+      "Resources/i18n/en.json",
+      "scripts/exam/f12-plan-weight-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C518",
+    "name": "點引用加入後自動聚焦輸入框（取消、chip ×、同步還原、鎖住時焦點不變）",
+    "description": "以獨立暫存 --state-dir（/private/tmp/codenv-test/c518-quotefocus-<MARKER>）、--test-screen ipad、--background --test-hidden、--usage-fake、假 agy 與 --quote-focus-probe 驗收：1) 純邏輯 scripts/swift-test.sh --filter QuoteFocusTests（N≥4、0 failures、4 個指名方法通過）；靜態檢查 ChatPane.swift 的 shouldFocusInputAfterQuoteChange／focusInputAfterQuoteAdd 與 chat.js 的 quotes 訊息帶 source、加入／取消按鈕傳 'user-click'、chip × 傳 'chip-remove'（去註解後比對）。2) 探針：first_responder_after_add=聊天輸入框、after_remove 仍為網頁焦點（加入前焦點非網頁判空轉 FAIL）、after_add_locked 不是輸入框、added_count=1、輸出不含輸入文字；判題對照組（加入後仍在網頁、取消後被聚焦、鎖住仍聚焦、缺 key、空轉、洩漏皆拒收）。3) 探針連跑 3 次各用獨立 state-dir，並以 prod_state_guard 隨機 UUID 標記（含假正式檔 hit/miss 對照組）確保不碰正式 state。不搶焦點、不模擬真滑鼠。修前基線預期：舊版 8ad336e 無 --quote-focus-probe 掛鉤逾時無輸出 FAIL；無 QuoteFocusTests／shouldFocusInputAfterQuoteChange 則 swift test 編譯失敗或 N<4、靜態檢查 FAIL。未覆蓋：真實滑鼠點擊 .quote-toggle 的 DOM 事件鏈與 clickedInside 0.05 秒排程競態，由使用者實機驗。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/c518-quote-focus-probe.py",
+      "C518",
+      "."
+    ],
+    "timeout": 1800000,
+    "files": [
+      "Resources/chat/chat.js",
+      "Sources/Workbench/ChatPane.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/QuoteFocusTests.swift",
+      "scripts/exam/c518-quote-focus-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C516",
+    "name": "聊天輸入框游標殘影修復與診斷：失焦後游標狀態斷言＋聯集重繪／診斷判讀純邏輯（不做像素實證）",
+    "description": "以獨立暫存 --state-dir（/private/tmp/codenv-test/c516-caret-<MARKER>/run{1,2,3}-<MARKER>，探針連跑 3 次各一個）、--background --test-hidden -NSAppSleepDisabled YES、--usage-fake、假 agy、--new-chat 開標題 caret-<MARKER> 的聊天室與 --caret-ghost-probe 驗收：1) 探針兩情境（s1 多行送出清空後失焦、s2 單行中文失焦）失焦後 lastDrawnCaretRect／lastCaretPaintRect 皆為 nil、chat_blinking=false、chat_uncleaned=false；s1_after_clear_height < s1_multiline_height；pre_blur_caret_rect_nil=false（游標真的畫過，否則空轉判 FAIL）；輸出不含探針輸入的中文（隱私）；pixel_clean 等像素欄位只記錄不判定（背景測試視窗非 key window、AppKit 不畫游標，像素層面未實證，也不為測試搶前景）。2) 純邏輯：scripts/swift-test.sh --filter ChatCaretGhostTests 要求 Executed N≥11 且 0 failures（0 題算失敗），並用 --filter 指名單獨跑 expandedCaretDirtyRect 聯集（蓋到偏移後游標 rect 與 lastDrawn、寬度≤6 邊界）＋擦除判定 4 測試，以及 CodeLabFocusDiag.evaluateSnapshot 異常組合／DedupHealState blur 重試上限 3 次與恢復歸零 3 測試。附判題邏輯壞法對照組（殘影／閃爍／空轉／高度未縮／缺 key／error／洩漏文字、swift 0 題或有失敗）與 prod_state_guard 隨機 UUID 標記（含假正式檔 hit/miss 對照組）。本題不涉及版面，不帶 --usage-panel-screen。修前基線預期：修前（8ad336e＝舊版 App）無 --caret-ghost-probe 掛鉤、不輸出檔而逾時 FAIL；且無 ChatTextView.expandedCaretDirtyRect／ChatCaretGhostTests，swift test 找不到測試或編譯失敗 FAIL。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/c516-chat-caret-ghost-probe.py",
+      "C516",
+      "."
+    ],
+    "timeout": 1800000,
+    "files": [
+      "Sources/Workbench/ChatInputBar.swift",
+      "Sources/Workbench/CodeLabFocusDiag.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/ChatCaretGhostTests.swift",
+      "scripts/exam/c516-chat-caret-ghost-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C519",
+    "name": "CodeLab 工具列在各寬度與縮放下的收合級別、按鈕可見與不截斷",
+    "description": "以獨立暫存 --state-dir 啟動隔離背景測試實例（--background -NSAppSleepDisabled YES，不送真鍵盤、不 activate 視窗、不搶焦點；縮放與字型只寫測試專用 suite 並於收尾刪除），用 --codelab \"秒:toolbar=<寬度>:<輸出檔>\" 掛鉤（CodeLab.testAction 的 toolbar=<寬度>，輸出單行 JSON 報告）在 1.0 與 1.55＋Sarasa 兩組縮放下各掃 13 個寬度（1600 到 240）。每個寬度斷言：JSON 可解析且 width 等於要求；barLevel 0..3 且 iconOnly==(barLevel>=1)；hasOverlap／hasOverflow 皆 false、可見控制項寬高>0；執行鈕任何級別都可見且閒置時實心綠；「⋯」只在 barLevel>=2 可見；barLevel>=2 時版面鈕收進「⋯」、>=3 時輸入與對照也收進「⋯」、<2 時三者可見；barLevel>=2 時「⋯」選單非空；檔案下拉含「新檔案…」。整組掃描：寬度越窄 barLevel 不變小、0 與 3 都出現；且 1.55＋Sarasa 起收寬度不小於 1.0。0 個寬度跑成功算失敗。對照組：12 種壞報告（重疊、截斷、寬度不符、iconOnly 不符、執行鈕隱藏／非綠、缺⋯、版面鈕沒收、選單空、缺新檔案、缺執行鈕、控制項寬 0）、級別反向、沒有級別 3 全被判 FAIL。結束後確認正式 state.json 找不到隨機標記。修前基線（main 8ad336e）：舊版 testAction 沒有 toolbar= 掛鉤，輸出檔不會產生，13 個寬度全部逾時 FAIL。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/codelab-toolbar-probe.py",
+      "C519",
+      "."
+    ],
+    "serial": true,
+    "timeout": 240000,
+    "files": [
+      "Sources/Workbench/CodeLab.swift",
+      "Tests/WorkbenchTests/CodeLabToolbarTests.swift",
+      "scripts/exam/codelab-toolbar-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C520",
+    "name": "CodeLab 版面 B：AI 在右預設 below、切換保留未存字與 undo、分隔條雙向拖曳與持久化、focusmove、桌寵讓位與 swap／noAI",
+    "description": "以獨立暫存 --state-dir 啟動隔離背景測試實例（--background -NSAppSleepDisabled YES，不送真鍵盤、不 activate 視窗、不搶焦點；偏好只寫測試專用 suite 並於收尾刪除，覆寫 CODENV_COMPACT_DIR 與 CODENV_POOL_USAGE_FILE），透過 --codelab \"秒:seq:輸出檔\" 與環境變數 CODENV_TEST_CODELAB_SEQ 串跑 layoutb／aipos=／typetext=／undo／dragdiv=／pet=／focusmove=／focus=／mode= 掛鉤驗證 7 個場景：S1 全新 state-dir 預設 mode==1(below)、aiOnRight==true、labFrame.x < chatWebFrame.x、不重疊且 inputFrame 在 chatWebFrame x 範圍內；S2 預存 codeLabLayout=3(popup) 開啟仍為 3；S3 序列 typetext=XYZ未存|layoutb|aipos=left|aipos=right|layoutb|undo 切換兩次前後 text 與 editorToken 相同、aipos=left 符合 8ad336e 公式（splitX=round(w*(1-share)), chatX=0, inputX=0, chatW=max(0,splitX-3)）、undo 後不含 XYZ未存；S4 AI 在右／左分隔條拖曳方向正確、clamp 0.25–0.75、同 state-dir 重開後 codeShare 保留；S5 focusmove 在 AI 在右／左兩種設定下以 firstResponderKind 斷言聊天輸入框↔編輯器雙向切換；S6 pet=360＋右欄最窄(0.75) 時 inputFrame.w >= 0、不超界、不與 labFrame 重疊且扣除桌寵讓位；S7 mode=2(swap 含執行畫面顯示時 hasToolbar==true 且不蓋工具列) ；mode=4(noAI) 驗聊天網頁與輸入框隱藏（chatHidden、寬高為 0）且程式碼區佔滿整格。對照組：35 種壞樣本變異全被判 FAIL；0 個場景跑成功判 FAIL；結束以 prod_state_guard 確認正式 state.json 未受觸碰。修前基線（main 8ad336e）：舊版無 seq 與 layoutb／aipos=／typetext=／dragdiv=／pet=／focusmove= 掛鉤，7 個場景全部無輸出或回未知指令 FAIL。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/codelab-layoutb-probe.py",
+      "C520",
+      "."
+    ],
+    "timeout": 480000,
+    "files": [
+      "Sources/Workbench/Prefs.swift",
+      "Sources/Workbench/SettingsPages.swift",
+      "Sources/Workbench/ChatInputBar.swift",
+      "Sources/Workbench/ChatPane.swift",
+      "Sources/Workbench/CodeLab.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Resources/i18n/en.json",
+      "Tests/WorkbenchTests/CodeLabLayoutBTests.swift",
+      "scripts/exam/codelab-layoutb-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C521",
+    "name": "codenv-todo commander new：總指揮新增總指揮、權限、防呆、並發原子性與 --brief",
+    "description": "端到端原生隔離考卷探針（短路徑 /private/tmp/codenv-test/cn-<MARKER>、--background --test-hidden -NSAppSleepDisabled YES、--usage-fake、假 agy 與假 --chat-claude，不切焦點、不碰正式 state.json）。覆蓋規格完成標準 1～8 與第 3 版 A～E 節全部用例：1) codenv-todo help 列出 commander new、CLI 原始碼掃描確認該路徑無開啟 state.json；2) --state-dir 三格（含 state.json 但無實例拒絕且 state.json 不變、指向正式路徑拒絕、正常回報 App 實例自身 stateDir 且 socket 位於測試資料夾內 <104 bytes）；3) 沙盒偵測拒絕（CODENV_SCOPED_TOKEN／CODENV_SOCKET）與 BrowserServer scopedGate／webDisabled 閘門；4) 身分檢查五格（總指揮／區長／一般聊天室／空 conv／亂 conv）；5) 零分組 state 拒絕且 state.json 逐位元組不變；6) 名字規則拒絕（空、換行、/、:、41 字、「總指揮」結尾、與總指揮／分組／未封存聊天室／<名字>總指揮／保留名「其他」重名＋大小寫與全形半形變體）與已封存聊天室同名放行，拒絕後重開 state 逐筆不變；7) --dir 路徑段邊界（不存在、普通檔、專案根資料夾 根目錄本身、projects-evil 前綴欺騙、符號連結外指、既有 Project 占用拒絕、子／上層資料夾合法）；8) --kind（省略 nil、single、multi、非法拒絕）、--topic（正常與 1025 字拒絕）與模型／Fable 三格（Prefs 含 fable 無參數拒絕、Prefs 含 fable 但 --model sonnet 放行寫 sonnet、--model Fable 拒絕、nil 保持 nil 印「（跟 Claude Code 預設）」）；9) 成功新增恰多 1 分組／1 Project／1 Conversation／1 Session，原有四表逐筆完全不變，不切畫面（selected／currentSession／selectedProject 不變），重開實例後仍在，沒給 --brief 零模型回合（假 claude 0 啟動）；10) 並發兩筆同名請求恰一成功一拒絕；11) --brief 全用例（超大 >100KB、非 UTF-8、空檔、敏感資料夾與符號連結、家目錄外皆在建立前拒絕；合法 --brief 經假 claude 驗證 brief_sent=true、第一則訊息等於固定前綴＋分隔線＋原文且送時不切畫面；送失敗保留建立、exit 0 並印 brief_sent=false 含原因與補送提示）；12) 跑前後以 prod_state_guard 與 grep 正式 state.json 確認無測試名與標記。修前基線預期：舊版無 commander new 子指令與 commander_new socket 指令，核心斷言全 FAIL。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/commander-new-probe.py",
+      "C521",
+      "."
+    ],
+    "timeout": 240000,
+    "files": [
+      "Sources/Workbench/CommanderCreate.swift",
+      "Sources/Workbench/BrowserServer.swift",
+      "scripts/codenv-todo",
+      "Tests/WorkbenchTests/CommanderNewTests.swift",
+      "scripts/exam/commander-new-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C522",
+    "name": "CodeLab 版面 B ②a 檔案欄：清單與 filePopup 一致、快速換檔不丟字與真實 F10、四種反白還原、對照同檔自動關、動態窄收合與持久化、4 Mode×雙縮放不重疊、⌃A moveFocus",
+    "description": "以獨立暫存 --state-dir 與暫存練習資料夾啟動隔離背景測試實例（--background -NSAppSleepDisabled YES，不 activate 視窗、不搶焦點；偏好只寫測試專用 suite 並於收尾刪除，覆寫 CODENV_COMPACT_DIR 與 CODENV_POOL_USAGE_FILE），透過 --codelab \"秒:seq:輸出檔\" 與新增且皆受 layoutBHookAllowed（--state-dir）把關的檔案欄測試掛鉤（含唯讀 fbdisk=<相對檔名> 限 /private/tmp/codenv-test/ 與工作區內回傳內容與 mtime、fbsave 驗證已列檔存檔零重掃、fbclick= 附帶 scanDelta）驗證 7 個場景：S1（A1′/Q2/A5′）全新 state 寬度夠預設展開且不寫 appDefaults、NSOutlineView 實際渲染列集合等於 filePopup 去雜訊後集合、排除 demo.cpp/ 資料夾與工作區外 symlink、NFD 檔名正規化、子資料夾手動收合重掃保留、練習資料夾零額外檔案；S2（A2′）寫字後不等 2 秒復原防抖立刻點檔並緊接著以 fbdisk=a.cpp 即時讀磁碟斷言含未存字與合法 mtime、驗證換檔＋有未存字 scanDelta==1 與 fbsave 存已在清單檔 scanDelta==0、切回字在、點完 firstResponder 在 web 且 edFocus==true 並以真實 F10 NSEvent 執行通過、驗證四種反白還原路徑（點同檔、isSwitchingFile 重入拒絕、>2MB 與二進位 open 失敗、--codelab-conflict-answer cancel 外部修改衝突取消）；S3（A3′）點到對照範本同一檔自動關閉對照且焦點回編輯器；S4（A4′/Q2）全新 state 窄寬自動收合且不寫 appDefaults、展開→縮窄→拉寬與手動收合→縮窄→拉寬正反兩趟不改寫 appDefaults、收合與拖寬 245 重開同 state-dir 保留；S5（A5/A5′）外部新增檔按重新整理與 App 回前景後出現（重整前 UI 列未出現）、外部刪除檔點擊顯示「檔案不見了」並重掃、2005 檔觸發 2000 筆上限截斷與提示列；S6（A6）below／swap（含執行中不蓋檔案欄與工具列）／popup／noAI 四種 Mode×展開／收合×uiScale 1.0 與 1.55＋Sarasa（探針先經 CoreText 偵測本機是否裝有 Sarasa-Term-TC-Regular，有則強制斷言字型相符、無則印 INFO，並強制斷言快照 scale 等於寫入的 uiScale）共 16 張截圖且零重疊；S7（A7）below 與 noAI 下焦點在 files 時 ⌃A+→ 先進 editor 不跳過編輯器。對照組：31 種壞樣本變異全被判 FAIL；結束以 prod_state_guard 確認正式 state.json 未受觸碰。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/codelab-filebar-probe.py",
+      "C522",
+      "."
+    ],
+    "serial": true,
+    "timeout": 480000,
+    "files": [
+      "Sources/Workbench/CodeLabFileBar.swift",
+      "Sources/Workbench/CodeLab.swift",
+      "Tests/WorkbenchTests/CodeLabFileBarTests.swift",
+      "scripts/exam/codelab-filebar-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C523",
+    "name": "CodeLab ②b：F7 開關對照範例、範例欄右上 ×、組字與 Monaco 攔截、重開維持關閉與資料夾／剪貼簿叫回",
+    "description": "以純邏輯單測（CodeLabRefToggleTests，Executed>=12、0 failures，含被動關閉不搶焦點靜態單測）、Node 驗 editor.html 的 shouldInterceptF7Key 純邏輯與真實 capture keydown handler（含 ev.repeat===true 吞掉但不重複 toggleRef）及完整區塊 DOM／事件結構、完整函式範圍靜態檢查 handleRefToggleTestAction 每個寫入動作分支都在 Self.layoutBHookAllowed（--state-dir）與 isRefToggleWriteAction 守門之後、checkRefStillExists 與 handleRightFileOpened 被動關閉明確傳 focusEditor: false，以及 B5（Resources/help/*.md 含 F7 的同一行必須同時出現「範例」，拒收舊版「目前未分配」），搭配獨立暫存 --state-dir（/private/tmp/codenv-test/codelab-f7-<MARKER>、--background -NSAppSleepDisabled YES、覆寫 CODENV_COMPACT_DIR 與 CODENV_POOL_USAGE_FILE、獨立命名 NSPasteboard 不碰 .general）透過 --codelab seq 實測 6 組場景：S1 (B1') F7 收合→叫回，驗證對照文字與實際 diffDecorationCount 一致，且 Swift refFile／refKey／refPopup 邊框與選單勾選和 DOM 同步（CSS 隱藏假實作必 FAIL）；S2 (B2') 組字中（compositionstart＋isComposing/keyCode=229）F7 不攔、auto-repeat（ev.repeat===true）吞掉事件不觸發第二次 toggle 且 Monaco 不收到 F7、refEd 有焦點時 F7 仍收合並回焦 ed，且正反向驗證 capture 攔截讓 Monaco 收不到 F7、撤攔截後同 F7 確實到達 Monaco；S3 (B3) 點範例欄右上 × 走同一關閉路徑，右邊編輯器文字／editorToken／undo 堆疊不受影響且焦點回 ed；S4a (B4') 關閉 ref.cpp 後重開同隔離實例，啟動維持關閉（refActive==false、savedRefKey==null），再按 F7 叫回 ref.cpp；S4b (B4') 剪貼簿範本同行程 F7 收合後可叫回，重開後維持關閉且按 F7 顯示「沒有範例可叫回」；S5 關閉資料夾範本後由探針刪除隔離暫存專案內的 ref.cpp 再按 F7，狀態列顯示「找不到範本檔，無法開啟對照」、lastRefKey 被清且 refActive 仍 false，再按一次 F7 顯示「沒有範例可叫回」。附完整壞樣本對照組（含 B5 舊檔、S2 repeat、S5 刪檔叫回、守門順序、被動關閉焦點與 editor.html 區塊變異）與 prod_state_guard 隨機 UUID 標記守門。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/codelab-f7-probe.py",
+      "C523",
+      "."
+    ],
+    "serial": true,
+    "timeout": 420000,
+    "files": [
+      "Resources/codelab/editor.html",
+      "Sources/Workbench/CodeLab.swift",
+      "Tests/WorkbenchTests/CodeLabRefToggleTests.swift",
+      "scripts/exam/codelab-f7-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C524",
+    "name": "CodeLab ②c：檔案欄拖曳設範例、原生覆蓋層生命週期、A3 同檔防呆與落點偏出不動編輯器",
+    "description": "以純邏輯與 AppKit 層單測（CodeLabDragRefTests，Executed>=18、0 failures，含檔案欄拖曳結束反白還原、控制器收尾主動結束回焦與被動收起 resign／leave／showingRun／file nil 不搶焦點且 drop 成功只呼叫 1 次、前景判斷策略、隱藏覆蓋層阻斷活 controller 放置、建立 CodeLabView 驗證執行期 web／host registeredDraggedTypes 不含自訂型別與四種 Mode 覆蓋層幾何）、靜態守門檢查（handleDragRefTestAction 全數受 layoutBHookAllowed 把關且 dragref-drop 走 performDragRefDropViaOverlay、dragref-dropoff 走 handleOutlineDragEnded、evaluatePrepareForDrag／evaluatePerformDrag 具 !isHidden 守門、web 未呼叫 registerForDraggedTypes、editor.html 不含拖曳型別、自訂 pasteboard item 不寫入 .fileURL／.string）與隔離背景測試實例（/private/tmp/codenv-test/codelab-dragref-<MARKER>、--state-dir、--background -NSAppSleepDisabled YES、覆寫 CODENV_COMPACT_DIR 與 CODENV_POOL_USAGE_FILE、獨立命名 NSPasteboard 不碰 .general 剪貼簿）透過 --codelab seq 實測 6 組場景與反白還原：S1 拖曳前覆蓋層隱藏→dragref-begin 顯示（不與 fileBar 重疊且落在 split 內）→dragref-end 隱藏、焦點回編輯器（firstResponderInWeb=true、edFocus=true）且 web hitTest 正常→覆蓋層未顯示時 dragref-drop 經獨立命名 NSPasteboard 與 evaluatePrepareForDrag／evaluatePerformDrag 被拒（dropAccepted=false）且全部狀態不變，並斷言執行期 webRegisteredDraggedTypes／hostRegisteredDraggedTypes 不含自訂型別；S2 放置區 drop 設為對照範例（dropAccepted=true／refActive／domActive／savedRefKey／lastRefKey／diffDecorations==diffDecorationCount>0）、編輯器文字／editorToken／dirty／altVersionId 不變且焦點回編輯器；S3 同一檔放置被 A3 擋下（dropAccepted=false）、對照與 altVersionId／dirty／diffDecorationCount 不變且狀態列有說明；S4 取消／resign／leave／swap (mode=2) + runstart showingRun／空資料夾 file==nil 後覆蓋層皆隱藏且狀態（含 altVersionId／dirty）與拖曳前逐項相同，並驗主動取消（end）焦點回編輯器、被動收起（resign／leave）焦點不變不搶焦點；S5 落點偏出（dragref-dropoff，走真實 endedAt 共用函式 operation=[]）不動編輯器未存字、editorToken、isDirty／dirty、altVersionId、diffDecorationCount、undo 堆疊與 appDefaults 且結束後焦點回編輯器（firstResponderInWeb=true、edFocus=true），drop 成功亦保留未存字、editorToken、dirty、altVersionId、焦點回編輯器與 undo 堆疊（並驗 undo 後 altVersionId 變動）；檔案欄拖曳結束反白還原（dragref-begin 以 prepareSimulatedClick 模擬 mouseDown 選到 ref.cpp 後，經 end／dropoff／drop 三種結束，selectedFile 與 selectedRow 皆回到目前編輯檔 main.cpp）；S6 拖曳中 web 區域 hitTest 不被覆蓋層吃掉，且 below(1)／swap(2)／popup(3)／noAI(4) 四種版面覆蓋層皆落在 split 內不與 fileBar 重疊。附 50 種壞樣本變異對照組（含結束後焦點仍在檔案欄、resign／leave 被動收起誤搶焦點、反白未還原、隱藏覆蓋層放行 drop、移除 evaluatePerformDrag 的 !isHidden、執行期 web／host 註冊自訂型別、altVersionId／dirty／diffDecorationCount 變動、swap 幾何重疊等）與 prod_state_guard 隨機 UUID 標記守門。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/codelab-dragref-probe.py",
+      "C524",
+      "."
+    ],
+    "serial": true,
+    "timeout": 420000,
+    "files": [
+      "Sources/Workbench/CodeLab.swift",
+      "Sources/Workbench/CodeLabFileBar.swift",
+      "Tests/WorkbenchTests/CodeLabDragRefTests.swift",
+      "scripts/exam/codelab-dragref-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C525",
+    "name": "F12 額度面板 Colab 卡片：從左下角移除、右欄保留 Colab (N)、未登入顯示查不到不跑 colab、可重排持久化",
+    "description": "端到端原生隔離考卷探針（/private/tmp/codenv-test/f12-colab-card 隔離 --state-dir 與獨立 .test. UserDefaults suite，不改 HOME、不碰正式 state.json 與正式偏好；--background --test-screen ipad --test-hidden --usage-fake --agy-bin <假 agy> -NSAppSleepDisabled YES，覆寫 CODENV_COMPACT_DIR／CODENV_POOL_USAGE_FILE／CODENV_COLAB_DIR），搭配唯讀 --colab-ui-dump、--usage-panel-dump 與 --usage-panel-shot 驗證：(a) CODENV_COLAB_FAKE_USAGE=\"12.34,1.76,1\" 配暫存 sessions.json（1 台開著機器）→ F12 面板含 extra:Colab（標題 Colab、整行比對「剩餘 12.3 單位」／「消耗 1.76/hr」／「1 台開著」／「Colab CLI」、highlightMachinesOrange 為 true、預設排最後、不誤入 purpleFields）、--usage-panel-shot 輸出合法 PNG 且寬高均 > 200，且左下角 SidebarFooter 實際渲染與原始碼均無 Colab 字樣；(b) 有機器開著時右欄「Colab (1)」按鈕與 ColabPopover() 仍在；(c) CODENV_COLAB_DIR 指向無 token.json 的空資料夾且不設假用量 → Colab 卡整行顯示「剩餘：查不到」／「消耗：查不到」／「沒有開著的機器」／「Colab CLI」且絕不含 0、highlightMachinesOrange 為 false，且 --colab-bin 標記檔不存在（未觸發 colab 指令），並補一格正向對照（另一隔離實例在暫存 CODENV_COLAB_DIR 放空 JSON 假 token.json 配同套假 --colab-bin，驗證標記檔確實現身含 invoked usage 且卡片更新為 77.8 單位／2.22/hr，評分器同時吃正負兩組實測）；(iso) 未設 CODENV_COLAB_DIR 與假用量的預設隔離實例間隔約 2 秒雙讀 dump 內容一致、整行顯示「查不到」、不含真實餘額格式且不呼叫 colab；(d) 同 state-dir 透過 --usage-panel-move extra:Colab:before:pool:cc 重排並重開驗證順序與固定欄持久化；(upgrade) 隔離 suite 預種不含 extra:Colab 的 usageCardColumns.v1（4 欄）與舊 usageCardOrder，驗證 columnCards 攤平含 extra:Colab 恰 1 次、舊卡全在且各欄相對順序不變並落最矮欄底部；附 19 種壞樣本變異對照組（卡片缺、數字不一致、未登入顯示 0、機器欄夾帶 0、footer 仍有 Colab、右欄按鈕消失、正負標記檔實測互換、重排未保留、預設隔離雙讀不同、預設隔離含真實餘額格式、shot 檔不存在、shot 尺寸過小或非 PNG、開著 1 台橘色旗標為 false、小數位數錯 12.340／12.30／1.760、單位字樣錯、加多餘後綴、升級路徑 Colab 重複／舊卡消失／舊卡順序被洗）全判 FAIL 及 prod_state_guard 隨機標記守門。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/f12-colab-card-probe.py",
+      "C525",
+      "."
+    ],
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/ColabMonitor.swift",
+      "Sources/Workbench/SidebarFooter.swift",
+      "Sources/Workbench/Usage.swift",
+      "Sources/Workbench/UsageCardOrder.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/F12ColabCardTests.swift",
+      "Tests/WorkbenchTests/F12ExtraCardsTests.swift",
+      "Tests/WorkbenchTests/F12PanelLayoutTests.swift",
+      "scripts/exam/f12-fixedcols-probe.py",
+      "scripts/exam/f12-colab-card-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "A24",
+    "name": "剪貼簿單一入口與考卷禁寫 .general 靜態把關（含白名單與壞樣本變異）",
+    "runner": "logic.mjs",
+    "files": [
+      "Sources/Workbench/AppPasteboard.swift",
+      "Sources/Workbench/AboutChat.swift",
+      "Sources/Workbench/CollabBoard.swift",
+      "Sources/Workbench/EventLog.swift",
+      "Sources/Workbench/ChatInputBar.swift",
+      "Sources/Workbench/CodeLab.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "scripts/exam/logic.mjs",
+      "scripts/exam/clipboard-check-allowlist.json",
+      "scripts/exam/dev/cases.json",
+      "scripts/exam/release-required.txt",
+      "scripts/ci-checks.sh"
+    ]
+  },
+  {
+    "id": "C526",
+    "name": "各引擎新聊天室預設權限、同名與交接沿用舊格、紅線 1 白名單與靜態安全檢查",
+    "description": "無頭純邏輯與紅線考卷：掃描整個 Sources/Workbench 驗證 4 個預設權限 key 為 private(set) 且只允許 SettingsPages 與 --state-dir 閘控的 TestHarness 寫入、Prefs 正式模式讀 persistentDomain 忽略 NSArgumentDomain、BrowserServer 四個建格指令實施嚴格請求鍵白名單、SettingsPages 以 isFullBypass 把關四引擎全部放行值（含 Copilot／agy auto）、CommanderEngine 單點建立無雙寫、Archive 以 lastTouched 取最近封存格；附 6 組靜態壞樣本與 2 組邏輯壞樣本變異對照（皆必紅）；並以 /tmp 隔離假 Unix socket 實測 scripts/codenv-todo new／handoff／commander new 對所有未知與權限旗標非零拒絕且零請求、正向終端輸出確實顯示有效權限與 permissionSource。搭配 XCTest CommanderPermissionTests 覆蓋四引擎完整矩陣、同引擎 rank 不放寬不變式、遷移矩陣、NSArgumentDomain 注入、設定頁取消還原與四引擎啟動參數驗證。",
+    "runner": "perm-defaults-probe.py",
+    "files": [
+      "Sources/Workbench/Prefs.swift",
+      "Sources/Workbench/SettingsPages.swift",
+      "Sources/Workbench/ChatSession.swift",
+      "Sources/Workbench/Archive.swift",
+      "Sources/Workbench/CommanderTeam.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "scripts/codenv-todo",
+      "Tests/WorkbenchTests/CommanderPermissionTests.swift",
+      "scripts/exam/perm-defaults-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C527",
+    "name": "F12 額度快照唯讀輸出：靜態紅線、產品原始碼真變異守門與掃描器自測（純邏輯）",
+    "description": "驗證 UsageSnapshotWriter.swift 與 Usage.swift／ColabMonitor.swift／ExtraKeyPools.swift 的靜態紅線與產品原始碼真變異守門：(1) Writer 不含任何讀檔 API 且不存取 magpieAccounts／magpieQuotaTips；(2) Sources/ 其餘檔與 agy-swap 原始碼皆不含 usage-snapshot 字串，且無對 Edition.supportDir 根目錄做目錄列舉；(3) Usage.swift 的 magpie 呼叫仍在 resolveCodexUsage 之前；(4) 產品契約檢查涵蓋 0600 原子寫檔（O_EXCL|O_NOFOLLOW + fchmod 0600 + writeAllBytes + fsync + close + rename）、XCTest 隔離、--state-dir 正式目錄與 symlink 拒寫（Darwin.realpath + isInsideFormalSupportDir）、label 路徑／網址阻擋與半形 / 僅限數字間、Claude／Codex／Copilot 失敗優先標 error、Syrtis 來源保持原值、首次寫檔僅由主流程首輪收尾解鎖、trailing debounce 與 willTerminate flush、cacheStateDir 重疊守門、Colab lastReadAt 與倍率／重置觸發；(5) 產品原始碼真變異對照（實際修改 Writer／Usage 原始碼關鍵一行後重跑掃描，12 項變異必紅）；(6) 隱私正則＋哨兵掃描器（scanPrivacy）為「僅掃描器自測」，產品端實際序列化隱私、--state-dir symlink、三池失敗矩陣、1 秒首次寫檔守門、0600 壓測換 inode、10 次 debounce 終態與動態哨兵不讀回皆由 Swift 單測 UsageSnapshotTests 覆蓋。",
+    "runner": "usage-snapshot-logic.mjs",
+    "files": [
+      "Sources/Workbench/UsageSnapshotWriter.swift",
+      "Sources/Workbench/Usage.swift",
+      "Sources/Workbench/ColabMonitor.swift",
+      "Sources/Workbench/ExtraKeyPools.swift",
+      "Tests/WorkbenchTests/UsageSnapshotTests.swift",
+      "scripts/exam/usage-snapshot-logic.mjs",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C540",
+    "name": "考卷斷點續跑核心：中斷續跑、指紋／OS／24 小時作廢、壞行、平行寫入與變異檢查",
+    "description": "無頭純邏輯與隔離暫存 repo 驗收：覆蓋驗收 1～7、v1.1 macOS buildVersion 與 24 小時過期、補格 e（EXAM_JOBS=2 平行不交錯＋中途 kill -9）、補格 f（0 題通過超 24h、中間壞行、headerSha 不符、未來時間戳）以及 5 項指紋／有效期變異檢查（拿掉任一項即變紅）。全程隔離於 /private/tmp 暫存 repo 與假 HOME，絕不碰正式快取或偏好。",
+    "runner": "release-resume-probe.mjs",
+    "timeout": 120000,
+    "files": [
+      "release.sh",
+      "scripts/exam.sh",
+      "scripts/exam/run.mjs",
+      "scripts/exam/resume.mjs",
+      "scripts/exam/resume-lock.py",
+      "scripts/release-sleep.py",
+      "scripts/release-resume.sh",
+      "scripts/exam/release-resume-probe.mjs",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C541",
+    "name": "考卷斷點續跑把關（一）：三態睡眠、log 輪替、結束回滾與 prefs-sweep 作廢",
+    "description": "無頭純邏輯與隔離暫存 repo 驗收：覆蓋驗收 8（睡眠落在 T03 中間 → exit 3 與單題重跑）、補格 i（醒後題自身未跨睡眠可沿用）、補格 j（pmset 格式錯誤／log 輪替未涵蓋 ERROR／結束後 pmset ERROR 回滾）與補格 a（主輪／偶發合併／--only 單題重跑 prefs-sweep 失敗回滾並作廢存檔）。",
+    "runner": "release-resume-probe.mjs",
+    "timeout": 120000,
+    "files": [
+      "release.sh",
+      "scripts/exam.sh",
+      "scripts/exam/run.mjs",
+      "scripts/exam/resume.mjs",
+      "scripts/exam/resume-lock.py",
+      "scripts/release-sleep.py",
+      "scripts/release-resume.sh",
+      "scripts/exam/release-resume-probe.mjs",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C542",
+    "name": "考卷斷點續跑把關（二）：偶發重跑、全部沿用、必跑檢查、FRESH／clean 與目錄鎖隔離",
+    "description": "無頭純邏輯與隔離暫存 repo 驗收：覆蓋驗收 9～10、補格 b（偶發題 fail→--only 重跑 pass→中斷後沿用）、補格 c（沿用必跑題通過 --require、必跑略過失敗）、補格 d（FRESH=1 與 release-resume.sh status/clean）、補格 g（成功才刪存檔、失敗保留、換版本不讀舊快取）、補格 h（全部沿用實跑 0 題過 verdict、log 與 last-run.txt 逐題含原始通過時間）、補格 k（TEST_ONLY 與假 pmset 不寫正式快取）與目錄鎖互斥。",
+    "runner": "release-resume-probe.mjs",
+    "timeout": 120000,
+    "files": [
+      "release.sh",
+      "scripts/exam.sh",
+      "scripts/exam/run.mjs",
+      "scripts/exam/resume.mjs",
+      "scripts/exam/resume-lock.py",
+      "scripts/release-sleep.py",
+      "scripts/release-resume.sh",
+      "scripts/exam/release-resume-probe.mjs",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C543",
+    "name": "考卷斷點續跑把關（三）：verdict 必填預期數、應跑單一來源（FULL 略過與對帳不符）與原子鎖競態",
+    "description": "無頭純邏輯與隔離暫存 repo 驗收：覆蓋第 2 輪強化把關：(a) 有續跑行但沒傳或錯傳 expected → invalid（無續跑行維持選填）；(b) 有續跑且 effective < expected → incomplete；(c) FULL 模式依規則略過 9 題（pending／browser 非必跑）→ ok 不誤判 incomplete（含全部沿用 last-run.txt 逐題原始通過時間）；(d) run.mjs 應跑數與 release.sh 選題清單不符／缺行／格式錯 → invalid；(e) 原子暫存＋rename 目錄鎖（持鎖者長時間暫停與僅暫存目錄狀態不得移走活鎖、死鎖 PID 回收仍可用）。",
+    "runner": "release-resume-probe.mjs",
+    "timeout": 120000,
+    "files": [
+      "release.sh",
+      "scripts/exam.sh",
+      "scripts/exam/run.mjs",
+      "scripts/exam/resume.mjs",
+      "scripts/exam/resume-lock.py",
+      "scripts/release-sleep.py",
+      "scripts/release-resume.sh",
+      "scripts/exam/release-resume-probe.mjs",
+      "scripts/exam/release-gate-selftest.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C560",
+    "name": "wake --commander：區長喚醒自己的總指揮成功（不影響既有指名 wake）",
+    "description": "無頭純邏輯與 /tmp 隔離假 Unix socket 考卷：實跑 scripts/codenv-todo wake --commander 驗證只送白名單鍵（cmd=wake、commander=true、conv、token，不含 name）、輸出包含已喚醒總指揮與「喚醒後一律重新 ListAgents 取 ref，不要沿用舊的」提示；同時驗證 wake --commander --by foo、既有 wake \"<名字>\"、wake \"<名字>\" --by foo 與 '-' 開頭聊天室名皆維持預期行為，並檢核 BrowserServer／MainWindow／Reconnect 接線與 wake 專用歸屬判定及壞樣本變異對照（必紅）。搭配 Swift 單測 WakeCommanderTests 涵蓋真實形狀 fixture（區長、施工班、研究區、別區、巢狀總指揮、chief 無 groupID，且不改動既有 teamInfo／commanderSessionID 行為）。",
+    "runner": "wake-commander-probe.py",
+    "files": [
+      "scripts/codenv-todo",
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/Reconnect.swift",
+      "Tests/WorkbenchTests/WakeCommanderTests.swift",
+      "scripts/exam/wake-commander-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C561",
+    "name": "wake --commander：叫別區或別的總指揮被拒（CLI 夾帶參數與偽造 name 請求鍵皆不可繞過）",
+    "description": "無頭純邏輯與 /tmp 隔離假 Unix socket 考卷：確認 scripts/codenv-todo 定義 print_help／usage_error 且 wake --help/-h 無例外；實跑子程序驗證 wake --commander 夾帶名字、多餘參數、--commander=xxx、未知／權限旗標全數在連 socket 前以預期錯誤碼與錯誤文字拒絕（含 Python Traceback／NameError 必判失敗自檢）；驗證不屬於任何 team、孤立組／完全未歸組禁兜底與同深度歧義 fail-closed（「team 歸屬不明確」）；檢核 BrowserServer 白名單（allowedWakeCommanderKeys）、parseWakeRequest 嚴格布林與禁帶 name 把關及不碰權限預設／不送訊息紅線，附壞樣本變異對照（必紅）。搭配 Swift 單測 WakeCommanderTests 實測 BrowserServer.handleRequestForTest 防偽造、孤立組／未歸組拒收、同深度歧義 wake fail-closed（同時鎖定 teamInfo 與 commanderSessionID 維持 main 取第一個行為）與區長跨區拒絕。",
+    "runner": "wake-commander-probe.py",
+    "files": [
+      "scripts/codenv-todo",
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/Reconnect.swift",
+      "Tests/WorkbenchTests/WakeCommanderTests.swift",
+      "scripts/exam/wake-commander-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C562",
+    "name": "wake --commander：總指揮已在線時回「已在線」不重開（與「你就是總指揮」）",
+    "description": "無頭純邏輯與 /tmp 隔離假 Unix socket 考卷：實跑 scripts/codenv-todo wake --commander 驗證總指揮已在線時回「已在線」與 ListAgents 提示且 0 次重開，呼叫者本身就是總指揮時回「你就是總指揮」；檢核 Reconnect.swift 純函式 evaluateWakeCommanderState 含 pane 不在 workspace.panes 但登錄檔仍有存活程序防重開與非 Claude 總指揮「不需要喚醒」分支，並附壞樣本變異對照（必紅）。搭配 Swift 單測 WakeCommanderTests 實測純函式與 executeWakeCommander 流程。",
+    "runner": "wake-commander-probe.py",
+    "files": [
+      "scripts/codenv-todo",
+      "Sources/Workbench/Reconnect.swift",
+      "Tests/WorkbenchTests/WakeCommanderTests.swift",
+      "scripts/exam/wake-commander-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C570",
+    "name": "左欄全機 Claude／agy／Codex exec 活動摘要（純邏輯）",
+    "description": "純邏輯考卷：直接以 Swift 執行 AgentActivityLogic.swift，餵入假 ps 全表，驗證 3 條 agy／agyp 工作的 12 個工具程序鏈（zsh→bash agyp→agy-swap→agy，另含 3 個 Claude 父程序）只算 3、comm 截成 16 字元時退回 argv[0] basename、排除 Claude 桌面 App 與含空白路徑的 Claude Helper、agy stream-json 聊天橋接、agy-swap 與子 agy 依 PPID 去重、node wrapper 維持舊判斷、排除 Codex app-server／code-mode-host 並只認 codex exec、孤兒與 PPID 環、父鏈擁有者、工作中大於 ps 時同步開著數、摘要字串與執行時間格式。",
+    "runner": "agent-activity-logic.mjs",
+    "files": [
+      "Sources/Workbench/AgentActivityLogic.swift",
+      "Sources/Workbench/AgentActivityMonitor.swift",
+      "Sources/Workbench/Memory.swift",
+      "Sources/Workbench/SidebarFooter.swift",
+      "Sources/Workbench/Sidebar.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/AgentActivityTests.swift",
+      "scripts/exam/agent-activity-logic.mjs",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C580",
+    "name": "右欄進度列高度：桌寵空位關著＋沒有任務啟動不當機，加任務再取消不會無限重排（原生）",
+    "description": "00.08.10／00.08.11 在總指揮模式、桌寵空位關著、沒有進度任務時，WindowHost.layoutPetSlot 與 PetTimersHost.resizeForTasks 對進度列高度算式不同，互相呼叫無限遞迴，啟動即當機。隔離 --state-dir 實例（--pref sidebarMode=commander、rightPanelPet=0 與 =1 各一輪）：(a) 啟動後 3 秒仍活著並寫出探針結果（舊版直接當掉，沒有輸出）；(b) 塞一個進度任務、取消後，layoutPetSlot 呼叫次數各不超過 20（無限遞迴會衝到上千）。",
+    "runner": "native.sh",
+    "files": [
+      "Sources/Workbench/PetTimers.swift",
+      "Sources/Workbench/WindowHost.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/PetTimersHeightTests.swift",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C581",
+    "name": "上方分頁列點兩下切分頁不誤觸改名，現用分頁點兩下與 F2 照舊改名",
+    "description": "隔離原生考卷（--state-dir 與 --tab-dblclick-probe）：建立普通分頁 A 與 B，依序驗證 (1) 人在 A 對 B 點兩下（兩下間 TabButton 確實重建）→ 現用分頁切到 B 且不彈改名框；(2) 已在現用分頁 B 點兩下 → 彈出 Window 改名框；(3) 收掉改名框後按 F2（經 PrefixKeys）→ 照舊彈出改名框。純邏輯判斷（TabDoubleClickPolicy）另以 XCTest TabDoubleClickTests 覆蓋。",
+    "runner": "native.sh",
+    "timeout": 90000,
+    "files": [
+      "Sources/Workbench/TabDoubleClickPolicy.swift",
+      "Sources/Workbench/WindowHost.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/PrefixKeys.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/TabDoubleClickTests.swift",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C582",
+    "name": "右欄關聯圖紫框跟隨現用聊天室（分頁列／側欄／快捷鍵／點圈圈／無關版面操作不重設／不在圖中清掉）",
+    "description": "端到端原生隔離考卷（--state-dir、--usage-fake、假 --agy-bin）：建立雙總指揮並在總指揮 A 放置總指揮（含分割格）、工作聊天室與別組聊天室分頁，驗證：(1) 初始停在工作聊天室時紫框在該節點；(2) 用分頁列切換到總指揮後，關聯圖 selectedNodeID 與 selectedID 跟著移到總指揮 id；(3) 單擊圈圈選取工作聊天室後，對現用總指揮視窗執行無關版面操作（--store-op resize 調整分割比例 0.5→0.54），selectedNodeID 維持工作聊天室不跳回總指揮；(4) 雙擊圈圈切換仍有效；(5) 用分頁列切到不在這張關聯圖裡的別組聊天室時清掉紫框（null）；(6) 側欄開啟與快捷鍵切換 Window 後紫框皆跟著移到新現用聊天室。",
+    "runner": "native.sh",
+    "files": [
+      "Sources/Workbench/GraphSelection.swift",
+      "Sources/Workbench/Store.swift",
+      "Sources/Workbench/Layout.swift",
+      "Sources/Workbench/ChatGraph.swift",
+      "Sources/Workbench/RightPanelView.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/GraphSelectionTests.swift",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C583",
+    "name": "底列 agy（swap 模式）改顯示多帳號合計三格，與 F12 totalSummary 一致",
+    "description": "端到端原生隔離考卷（--state-dir、--usage-fake、假 --agy-bin／--agy-swap-bin、--agy-usage-test、CODENV_SYRTIS_HISTORY_FILE、CODENV_SYRTIS_MATCH_STATE_FILE、--usage-card-dump；全程不改 HOME、不碰正式資料）：建立 3 個 swap 帳號（alpha 現用 Mac 即時、beta 與 gamma 經假 Syrtis 即時配對，各帳號 Gemini 每週／5 小時／Argon 每週數字互異且與三帳號合計不同），等待 --usage-card-dump 寫出並驗證：(1) mode=swap 且 agyTotalSummary.accountCount=3、三格合計 percent（Gemini 每週／Gemini 5 小時／Argon 每週）為 53／62／42；(2) glanceText 含現用帳號名 alpha 與「另有 2 個帳號」、不含非現用帳號名 beta／gamma，且其三格百分比依序完全等於 agyTotalSummary 的三格（53% · 62% · 42%），而非現用帳號 alpha 自己的數字（85%／92%／74%）；(3) panelText 維持顯示現用帳號 alpha 自己的數字與「另有 2 個帳號」；(4) 對照組（非 swap 模式）mode=legacy、agyTotalSummary=null、glanceText 維持不變。",
+    "runner": "native.sh",
+    "timeout": 90000,
+    "files": [
+      "Sources/Workbench/Usage.swift",
+      "Sources/Workbench/AgyTotalSummary.swift",
+      "Resources/i18n/en.json",
+      "Tests/WorkbenchTests/AgySwapUsageTests.swift",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json",
+      "scripts/exam/release-required.txt"
+    ]
+  },
+  {
+    "id": "C584",
+    "name": "關聯圖版面分散、外向扇區、派工避障曲線、紅框錨定與決定性（純邏輯）",
+    "description": "純邏輯契約與幾何對照考卷（對應單元測試 GraphLayoutSpreadTests.swift）：驗證 (1) GraphLayoutSettings 新預設 (145,115,85,2800)、舊預設 (100,80,55,1700) 載入升級與「恢復預設」改存 nil、滑桿新範圍；(2) 外向扇區（≤150°、無 360° 內側回捲）、多層交錯同心弧、collisionRadius 新上限、徑向下限 +24 pt 與 240 tick 同步收斂（alpha=0）及跨行程穩定 UUID 雜湊；(3) 派工線遇非端點節點 (< r+18 pt) 或與樹狀線重疊自動改畫二次貝茲避障曲線、3 pt 出發點、切線箭頭，hitEdge 與 breathingDirtyRects 同步採曲線；(4) 紅框膠囊僅限 t∈[0.35,0.65]、法線偏移 ≤28 pt 且過濾比所屬曲線更靠近無關節點 (+8 pt) 的候選（移除舊 sz.height+96 遠漂）；(5) dump() 唯讀擴充 curved／controlPoint／pillRect／minNonEndpointClearance 與 TestHarness spread-fixture／spread30-fixture 掛鉤。",
+    "runner": "logic.mjs",
+    "files": [
+      "Sources/Workbench/ChatGraph.swift",
+      "Sources/Workbench/Layout.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/GraphLayoutSpreadTests.swift",
+      "scripts/exam/logic.mjs",
+      "scripts/exam/dev/cases.json",
+      "scripts/exam/release-required.txt"
+    ]
+  },
+  {
+    "id": "C585",
+    "name": "關聯圖版面分散、紅框歸屬不誤認、跨啟動決定性與 30 聊天室表現（原生草稿）",
+    "description": "端到端原生隔離考卷（--state-dir、--usage-fake、假 --agy-bin、--graph-op spread-fixture／spread30-fixture／area-burst:30）：在右欄窄畫布與 F6 大畫布驗證 (1) 世界座標最小間距 >= a.r+b.r+20（區與區 >= 80）且螢幕節點圓互不重疊；(2) 所有區內聊天室距原點 > 父區 + 15 pt；(3) 樹狀邊交叉數 == 0；(4) spread-fixture（1 中心＋1 區＋2 聊天室＝4 節點）的 stuck 紅框派工邊 minNonEndpointClearance >= 10.0 pt、pillRect 中心距該派工曲線 < 距 codex 圓心，且所有已繪出 labelFrame 兩兩不相交；(5) alpha == 0 且兩次獨立 App 啟動同一 state.json 座標最大差值 <= 0.01 pt；(6) 4 區 30 聊天室（1 中心＋4 區＋30 聊天室＝35 節點）與單區 30 聊天室（1 中心＋1 區＋30 聊天室＝32 節點）皆驗證精確節點數（0 節點或缺節點一律失敗）、allNodesVisible == true 且 stepMs < 2.0、drawMs < 16.0。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/ChatGraph.swift",
+      "Sources/Workbench/Layout.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/GraphLayoutSpreadTests.swift",
+      "scripts/exam/graph-spread-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json",
+      "scripts/exam/release-required.txt"
+    ]
+  },
+  {
+    "id": "C586",
+    "name": "C494 高負載 agy-swap 逾時防誤判、探針快速路徑與 12 個加壓 worker（門檻依核心數 60%）腳本安全契約（純邏輯）",
+    "description": "純邏輯與無 App 子程序考卷：驗證 (1) AgySwapClient.swift 具備可注入 WaitOps（onWaitidReturnedBeforeLock 位於 self.lock.lock() 前）、requestTerminate(fromTimeout: true) 非阻塞 waitid(WEXITED|WNOHANG|WNOWAIT) 檢 si_pid==pid 與 EINTR 重試／ECHILD 處理、waitid 與 startReader 升為 .userInitiated、非終止路徑 drainTimeout 改為 5.0 秒；(2) TestHarness.swift 的 --agy-background-probe-ready 受 isTestProbeOutput 隔離保護並供 next-cancel／next-cancel-early 事件同步；(3) agyswap-codenv-probe.py 拆出 BASE_TIMEOUT_FLAGS／STATUS_TIMEOUT_FLAGS（C494 不設 3s 且 workers=4，C495 st-timeout 保留 3s）、3 個 F12 兄弟探針移除非逾時情境的 3s 硬限（f12-agy-total-probe.py g-timeout 保留 3s 且隔離檢查只看暫存／假 HOME 樹、不讀正式檔）；(4) 實跑 /bin/sh 輕量 status／agy／docker 快速路徑與 Python fallback，驗證 JSONL 欄位完整、特殊字元轉義、最小環境無 PWD/SHLVL/_ 污染且仍能抓出真實外洩變數、ready_file 原子寫出；(5) cpu-stress-run.sh 拒絕 >180 秒上限、預設 --min-cpu 依 min(workers, sysctl -n hw.ncpu) × 60% 計算（不寫死 1100）、核心數探測失敗時 fail-closed 報錯結束且明確 --min-cpu 照舊運作，並具 trap／SIGALRM／ps 清理；(6) native.sh C587 門檻以 EFF=min(12, NCPU) × 60% 計算；(7) prod_state_guard.py 讀檔／列目錄遇 OSError 嚴格 fail-closed。搭配 Swift 確定性單測 testTimeoutTimerDoesNotMisclassifyAlreadyExitedChild 與 testRealHangingStatusStillTimesOutAndKillsGroup。",
+    "runner": "c494-stress-logic.py",
+    "files": [
+      "Sources/Workbench/AgySwapClient.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Tests/WorkbenchTests/AgySwapUsageTests.swift",
+      "scripts/exam/agyswap-codenv-probe.py",
+      "scripts/exam/f12-syrtis-probe.py",
+      "scripts/exam/f12-agy-total-probe.py",
+      "scripts/exam/f12-adjust-probe.py",
+      "scripts/exam/prod_state_guard.py",
+      "scripts/exam/cpu-stress-run.sh",
+      "scripts/exam/c494-stress-logic.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C587",
+    "name": "C494 在 12 個加壓 worker（門檻依核心數 60%）滿載加壓下連跑 3 次全過（無逾時誤略過、每次 < 90 秒、零殘留）",
+    "description": "原生加壓考卷草稿（--state-dir 全隔離、需 EXAM_APP）：以 scripts/exam/cpu-stress-run.sh 啟動 12 個加壓 worker，門檻依核心數 60%（驗總 CPU ≥ min(12, sysctl -n hw.ncpu) × 60%、內建 trap 與 180 秒 SIGALRM 自殺上限），在滿載下連跑 3 輪 scripts/exam/agyswap-codenv-probe.py C494（全部 ≥ 137 項斷言不放寬，含 next-cancel-early／next-cancel 就緒檔來源與無 ready-timeout 檢查），驗證 3/3 次全部 exit 0、每輪耗時 < 90 秒、無殘留 Workbench／agy-swap／fake-agy 行程；全程不存取／不列檔／不 stat 正式 ~/.local/state/agy-swap/usage-*.json，改將 AGY_SWAP_DIR／AGY_SWAP_STATE_DIR／XDG_STATE_HOME 指向暫存隔離目錄並斷言產品只寫入測試 --state-dir 暫存快取、隔離目錄保持空白。不在 release-required，需要時手動／夜間批次跑。",
+    "runner": "native.sh",
+    "timeout": 300000,
+    "files": [
+      "Sources/Workbench/AgySwapClient.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "scripts/exam/agyswap-codenv-probe.py",
+      "scripts/exam/cpu-stress-run.sh",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C588",
+    "name": "agyp 暫時性錯誤自動重試與 handoff-prep 隔離整合（方案 A 嚴格 fail-closed）",
+    "description": "純邏輯 CLI 隔離考卷（不開 App、全程 /private/tmp 暫存狀態，絕不碰正式 ~/.local/state/agyp）：驗證 (1) scripts/handoff-prep 遇 1 次 agy-swap exit 3 鎖競爭（啟動前保證零副作用）由 agyp 自動重試恢復並產出交接檔；(2) handoff-prep 遇不可觀測純文字格式 503＋外部副作用時依方案 A 嚴格 fail-closed 不重試（呼叫 1 次、外部標記 1 行、abort_unobservable_format）；(3) 顯式 --output-format stream-json 零工具 503 自動重試恢復成功且輸出僅含第 2 次。舊版未修改 agyp 在情境 (1) 與 (3) 必紅。",
+    "runner": "agyp-retry-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/handoff-prep",
+      "scripts/exam/agyp-retry-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C591",
+    "name": "派工跨 codenv 重啟後續跑核心契約、CLI EOF 75 與冒用 conv 續跑收窄（純邏輯）",
+    "description": "純邏輯與隔離假 Unix socket CLI 考卷（對應單元測試 DispatchResumeTests.swift；方案 A，永不自動重送）：驗證 (1) Store CommanderDispatch 11 狀態、終結冪等視窗（7 天／100 筆）與舊檔相容解碼；(2) OutboxPersistence 新欄位（isCommanderDispatch／assignerID／waitMode／scrubbedAt）、scrubExpired 寫入 scrubbedAt、scanCommanderDispatches、安全移除 removeDispatchRecords(ids:)（無 deleteIfUnreadable 選項、不吞錯、可讀混合寄件匣只刪指定 ID 保留其餘紀錄、unreadable 檔一律不刪並 fail-closed 回檔案路徑）與永久刪除隔離 quarantineDeleted；(3) ChatSession.send 的 outboxAlreadyPersisted 與 Step 3b onBeforeWrite 位於 write() 之前；(4) DispatchEngineProof 全四引擎（claude／codex／agy／copilot）為未證明，崩潰點 4 無 user 行歸 interrupted_uncertain；interrupted_mid_turn 禁止送出且不合成新提示（僅可 --discard 標為已處理）；(5) MainWindow 啟動對帳 reconcileDispatchesOnLaunch() 早於 BrowserServer.shared.start()、孤兒對帳不靜默排除 unreadable、封存保留 outbox 僅 --discard 才刪、永久刪除改名隔離、TestHarness.swift 以 isDispatchConsumed 驗證終結紀錄實際保留；(6) BrowserServer dispatch_ls／dispatch_resume 白名單、續跑收窄拒絕錯誤與沙盒 scopedGate 不放行；(7) ChatPane 排除派工 outbox 不汙染輸入框、單點組裝與頂部提示列模型（mid_turn 僅顯示「標為已處理」）；(8) 實跑 scripts/codenv-todo 連隔離假 Unix socket，驗證 send 自動帶 dispatchID 並印 messageID、send --wait 遇 EOF 以 75 退出且 stderr 含 dispatchID= 且不含「舊版 codenv」、dispatch ls／resume 僅送白名單鍵、mid_turn 拒送出、--discard 遇 unreadable 寄件匣 fail-closed 回傳未刪除與檔案路徑、--force-uncertain 與 --discard 互斥及重複執行警告。",
+    "runner": "dispatch-resume-logic.py",
+    "timeout": 60000,
+    "files": [
+      "Sources/Workbench/Store.swift",
+      "Sources/Workbench/OutboxPersistence.swift",
+      "Sources/Workbench/ChatSession.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "Sources/Workbench/Archive.swift",
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/ChatPane.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "scripts/codenv-todo",
+      "Tests/WorkbenchTests/DispatchResumeTests.swift",
+      "scripts/exam/dispatch-resume-logic.py",
+      "scripts/exam/dev/cases.json",
+      "scripts/exam/release-required.txt"
+    ]
+  },
+  {
+    "id": "C592",
+    "name": "派工跨 codenv 重啟對帳、不確定守門、mid_turn 禁送、並發／R-B 冪等續跑與封存／--discard 實刪（原生草稿）",
+    "description": "端到端原生隔離考卷草稿（--state-dir、假 --codex-bin，全程不碰正式資料與 HOME；不在 release-required）：先執行 C591 純邏輯與假 socket CLI 契約檢查，再以預置崩潰點 4（sending 無 ack、無 user 行）、R-B（resuming＋child sending）、running 中斷、可讀混合 outbox 與損壞 unreadable outbox 之 state.json／outbox 啟動背景測試 App，驗證：(1) 啟動對帳後假引擎啟動次數為 0，dispatch ls 呈 interrupted_uncertain 與 interrupted_mid_turn，他組總指揮 B 零洩漏且操作被拒；(2) 冒用 conv 帶額外 text／target／dispatchID 鍵整筆拒絕且假引擎 0 呼叫；(3) 一般 dispatch resume 對 interrupted_uncertain 必拒（uncertain=true）；(4) interrupted_mid_turn 不論是否帶 --force-uncertain 一律拒絕（midTurn=true）且假引擎收到訊息數 == 0，僅 --discard 可標為已處理且假引擎 0 呼叫；(5) R-B 父單已定案為 superseded，再對父單續跑回 idempotent=true 且假引擎 0 重送；(6) 並發 2 次 dispatch resume --force-uncertain 假引擎只收 1 次 turn/start，輸出含「可能重複執行」警告與「冪等回傳」；(7) 封存目標後 outbox 檔仍保留未刪（含 rb_child），執行 --discard 後退出碼 0、空 outbox 檔實際已不存在且 state.json 中該筆為 cancelled；(8) 可讀混合 outbox 執行 --discard 只移除指定派工並原樣保留同聊天室其餘 2 筆紀錄與帳本狀態；(9) unreadable 損壞 outbox 執行 --discard 一律 fail-closed 不刪檔（stat 與內容位元組不變、錯誤含路徑與未刪除提示、帳本不變），人工移走壞檔後重試 --discard 可結案為 cancelled。（24h TTL 過期／scrubbedAt、輸入框排除派工 outbox 與唯讀目錄刪除失敗重試由 DispatchResumeTests 單元測試覆蓋；CLI EOF 75 由 C591 覆蓋。）",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/Store.swift",
+      "Sources/Workbench/OutboxPersistence.swift",
+      "Sources/Workbench/ChatSession.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "Sources/Workbench/Archive.swift",
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/ChatPane.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "scripts/codenv-todo",
+      "Tests/WorkbenchTests/DispatchResumeTests.swift",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json",
+      "scripts/exam/release-required.txt"
+    ]
+  },
+  {
+    "id": "C589",
+    "name": "release.sh 出版結果檔落盤、heavy-lock 內層合併 trap 與 INT/TERM/HUP 中斷寫檔（純邏輯）",
+    "description": "純邏輯隔離考卷（不開 App、全程 /private/tmp 暫存 clone＋假 HOME＋假 heavy-lock／build／exam／gh／hdiutil＋暫存 bare origin，絕不碰正式 ~/.local/state/codenv-release）：驗證 (1) 靜態契約：bash -n、EXIT/INT/TERM/HUP trap、release_on_exit 合併 cleanup_release_runtime 與寫結果檔（無覆蓋用獨立 trap）、mktemp+0600+mv 原子寫入、RELEASE_PUBLISHED_OK=1 僅出現在 Release 與安裝之後、source release.sh 不註冊 trap；(2) 早期失敗與預設路徑：--help 不寫檔、不合法版本號／缺說明／前置檢查失敗寫具體原因與 0600、預設自動建 $HOME/.local/state/codenv-release/result-<ver>.txt（目錄 0700）、路徑穿越與疑似 token 版本號淨化防洩漏；(3) 經假 heavy-lock 換行程進入內層（CODENV_HEAVY_HELD=1）之考卷失敗（具失敗題號）、編譯失敗、SKIP_BUILD/CHECK_ONLY 通過絕不寫出版成功、gh release 失敗、完整成功寫 `<版本> 出版成功` 與 log 路徑、不可寫結果檔不改原結束碼；(4) 單 PID SIGTERM（ps 查找，不用 pgrep -f）與整組 SIGINT/SIGHUP 中斷寫入具體訊號原因並釋放目錄鎖；(5) 結果檔絕不含注入的假金鑰哨兵。",
+    "runner": "release-result-probe.py",
+    "timeout": 120000,
+    "files": [
+      "release.sh",
+      "scripts/exam/release-result-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C593",
+    "name": "右欄背景 shell 光環脈動、時間進度條（0.50／0.90／1.00 與 ≥90% 變橘）、列高不變與閒置格無光環",
+    "description": "原生隔離考卷（--state-dir、--background、-NSAppSleepDisabled YES，不碰正式資料與鑰匙圈）：透過 TestHarness 的 --fake-bg-shell 與 --render-activity-pair 在中／英文兩組驗證：(1) 閒置格（尚無背景 shell）無光環、PulseClock 未啟動且雙圖一致；(2) 注入三筆假背景項目（50% 綠、90% 外部 agy 橘、133% 夾 100% 橘），實量進度條寬度比為 0.50／0.90／1.00（誤差 ≤5%）、中／英文在地化標籤正確、0.5 秒雙幀三筆光環區像素皆有實際變化、50% 填色為綠而 90%／100% 變橘、列高維持既有 14pt 零位移；(3) 清除背景 shell 後光環停止、PulseClock 歸零、雙圖位元組一致且測試實例結束後零殘留行程。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/Activity.swift",
+      "Sources/Workbench/PulseDot.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Resources/i18n/en.json",
+      "scripts/exam/bg-shell-halo-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C594",
+    "name": "派工自動掛監看（方案 A）靜態契約、CLI 參數互斥與 AutoWatchTokenTests 單元測試（純邏輯）",
+    "description": "純邏輯與單元測試考卷（方案 A＋待決 #1 折衷③＋預設開）：驗證 WatchTokenStore 限次分槽（waiting 1 次＋終結 1 次銷毀）、watch_revoke、event 白名單、短金鑰遮罩＋⟦codenv 中和＋<=200 字單行截斷、--watch-file 白名單（不含 ~/.claude）＋敏感黑名單＋O_NONBLOCK/fstat/F_GETPATH 拒 symlink 與 FIFO、Edition.supportDir 正式隔離與伺服器端參數下限、三態 watchMode 與沙盒 scopedGate、resolveWakeCommanderSession 授權收緊、AutoWatchRateLimiter 每小時硬上限與 CommanderStuck 折衷③ 單元驗證。",
+    "runner": "auto-watch-logic.py",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "Sources/Workbench/Reconnect.swift",
+      "Sources/Workbench/CommanderStuck.swift",
+      "scripts/codenv-todo",
+      "Tests/WorkbenchTests/AutoWatchTokenTests.swift",
+      "Tests/WorkbenchTests/BrowserServerGateTests.swift",
+      "scripts/exam/auto-watch-logic.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，與其他 swift test 並行會互撞（重驗 3 輪中 1 輪失敗）"
+  },
+  {
+    "id": "C595",
+    "name": "派工自動掛監看（方案 A）CLI 與 watch-task 隔離腳本考卷（並發 flock、Popen 失敗保護、重啟自退與安全讀檔）",
+    "description": "隔離假 Unix socket 與強化版 watch-task 腳本考卷：驗證省略 --file、子字串不撞名（施工 vs 副施工）、startGrace 與已開工走 grace、waiting 不退出後續轉 timeout、通道暫斷寬限＋appInstanceID 變更持鎖清檔自退、_watch-check-file 拒 symlink/FIFO、同一 flock 並發 5 支搶上限 2 累計啟動嚴格 == 2＋超限呼叫 watch_revoke、正式忽略 CODENV_WATCH_MAX_TOTAL=999、Popen 失敗保留舊 PID 與舊權杖、命令列零外洩 watchToken 與 watch cancel 清零。",
+    "runner": "auto-watch-cli-probe.py",
+    "timeout": 120000,
+    "files": [
+      "scripts/codenv-todo",
+      "scripts/exam/auto-watch-cli-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C596",
+    "name": "派工自動掛監看（方案 A）端到端 send 停滯叫醒、預設開、忙碌不插斷、--no-watch 與零孤兒（原生）",
+    "description": "原生隔離考卷（--state-dir、--background、-NSAppSleepDisabled YES）：驗證預設 send 自動掛監看、--no-watch 不掛監看、註冊期拒 ~/.ssh 與 ~/.claude 敏感路徑、send self 三態（default 放行不掛／explicit 拒絕）、派一件不更新結果檔的假工作滿 grace 後 <=12s 叫醒派工者（probe 驗 reason=stalled 與 assignerID、假 Claude 實收 ⟦codenv-auto-notice:）、派工者忙碌時 now=false 零插斷、結束後 PID 檔清零且 ps 無殘留孤兒 watch-task。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "scripts/codenv-todo",
+      "scripts/exam/auto-watch-native-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C597",
+    "name": "派工自動掛監看（方案 A）wake 免 --file 三情境（startGrace／已開工 grace／timeout）與 watch ls|cancel 跨組授權（原生）",
+    "description": "原生隔離考卷（雙總指揮組、假 Claude）：驗證 wake --watch 未開工 startGrace 保護不誤報且逾時回 stalled（非 timeout、0 自動重送）、已開工後停滯走 grace（遠早於 startGrace）、持續工作中逾 TTL 回 timeout（非 stalled）、watch ls/cancel 跨組零洩漏與拒絕、取消後 PID 檔清零且 ps 無孤兒。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "Sources/Workbench/Reconnect.swift",
+      "scripts/codenv-todo",
+      "scripts/exam/auto-watch-native-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C598",
+    "name": "派工自動掛監看（方案 A）限次分槽權杖、detail 清洗中和、偷帶鍵拒絕與每小時上限節流嚴格 == 3（原生）",
+    "description": "原生隔離考卷（--watch-max-per-hour 3）：驗證 watch_notify 偷帶 recipient 與非白名單 event 必拒、同把權杖 waiting 限 1 次＋stalled 銷毀權杖、實收通知已遮罩 sk-test1234567890 且中和 ⟦codenv／單行 <=200 字、連觸 5 次後 auto_watch_notice_sent 總數嚴格 == 3 且 chat-notices.json 僅寫恰好 1 則首次觸頂提示。",
+    "runner": "native.sh",
+    "serial": true,
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "scripts/exam/auto-watch-native-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C599",
+    "name": "派工自動掛監看（方案 A）CommanderStuck 待決 #1 折衷③：有掛監看跳過第 2 階段 vs watch cancel 後維持第 2 階段（原生）",
+    "description": "原生隔離考卷（--commander-stuck-scale 60＋假 Codex）：驗證有掛自動監看的卡住派工滿 base*2 時 turn/interrupt == 0 且派工者收到折衷文案通知；掛監看後立即 watch cancel（watch_revoke）確認無雙重失守黑洞、滿 base*2 照舊觸發第 2 階段 turn/interrupt，且結束後 ps 無殘留孤兒 watch-task。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "Sources/Workbench/CommanderStuck.swift",
+      "scripts/codenv-todo",
+      "scripts/exam/auto-watch-native-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C600",
+    "name": "一鍵回報 bug 無狀態強制遮罩、EventLog 停用守門與無損追加（純邏輯單元測試）",
+    "description": "純邏輯隔離考卷（不開 App、不碰正式支援目錄）：執行 BugReportTests 驗證獨立無狀態遮罩（短 token、高熵鍵值、PEM、email、他者家目錄與外接碟整段遮罩為 <private-path>、不受 KeyScan allowlist 影響）、--state-dir 蓋過正式 CODENV_COLLAB_FILE、EventLog 停用絕不讀舊檔、不可讀事件檔顯式報錯、無損追加保 10 天前 doneAt 項目與 5 秒鎖逾時。",
+    "runner": "bug-report-probe.py",
+    "timeout": 180000,
+    "files": [
+      "Sources/Workbench/BugReport.swift",
+      "Sources/Workbench/CollabBoard.swift",
+      "Tests/WorkbenchTests/BugReportTests.swift",
+      "scripts/exam/bug-report-probe.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C601",
+    "name": "CLI codenv-todo bug-report 全欄位遮罩、無損追加、symlink／FIFO 防護與鎖逾時（純邏輯）",
+    "description": "純邏輯隔離考卷（全程 /private/tmp 暫存 state-dir）：驗證 codenv-todo bug-report 空白描述回 exit 2、symlink 與 FIFO --log-file 一律拒絕、正常回報寫入 [bug][修bug區] 與 assignee=總指揮並無損保留 10 天前 doneAt 項目、所有欄位零敏感殘留（金鑰／高熵／密碼／email／他者與外接碟路徑）、--log-file 不存在顯式標失敗、受限權杖拒絕與鎖被佔用時於逾時內回錯不卡死。",
+    "runner": "bug-report-probe.py",
+    "timeout": 120000,
+    "files": [
+      "scripts/codenv-todo",
+      "scripts/exam/bug-report-probe.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C602",
+    "name": "一鍵回報 bug 原生 --state-dir 隔離防穿透、無損追加與全欄位遮罩",
+    "description": "原生隔離考卷（--state-dir、--background、-NSAppSleepDisabled YES，並刻意注入正式 CODENV_COLLAB_FILE 測試防穿透）：透過 --bug-report-probe 驗證帶 --state-dir 時強制寫入暫存目錄不穿透正式支援目錄、無損保留 10 天前 doneAt 舊項、寫入 [bug][修bug區] 與 assignee=總指揮，且暫存 collab.json 全欄位零敏感字樣殘留。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/BugReport.swift",
+      "Sources/Workbench/CollabBoard.swift",
+      "Sources/Workbench/Sidebar.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/main.swift",
+      "scripts/exam/bug-report-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C603",
+    "name": "一鍵回報 bug 原生 EventLog 停用防舊檔外洩、不可讀顯式報錯、壞檔保護與鎖逾時",
+    "description": "原生隔離考卷：驗證 EventLog.enabled == false 時即使磁碟有今日事件檔也絕不讀取、不可讀事件檔（chmod 000）顯式回報失敗不靜默吞錯、損壞 collab.json 拒寫且原位元組不動、外部持鎖時於逾時內快速回錯不卡死。",
+    "runner": "native.sh",
+    "serial": true,
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/BugReport.swift",
+      "Sources/Workbench/main.swift",
+      "scripts/exam/bug-report-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C604",
+    "name": "一鍵回報 bug 原生截圖預設關閉、開啟只截視窗存 state-dir、不碰剪貼簿且公版路徑未動",
+    "description": "原生隔離考卷：驗證預設不勾選截圖時不產生 PNG、顯式開啟附圖時僅擷取視窗內容並存於 <state-dir>/bug-reports/<id>.png、前後剪貼簿 changeCount 與內容完全不變，且公版 Feedback.swift 行為路徑未受影響。",
+    "runner": "native.sh",
+    "serial": true,
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/BugReport.swift",
+      "Sources/Workbench/Sidebar.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/main.swift",
+      "scripts/exam/bug-report-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C605",
+    "name": "無人看管模式狀態機、已閱持久化、防休眠 Mock 與權限紅線靜態把關（純邏輯）",
+    "description": "純邏輯隔離考卷：執行 UnattendedModeTests 驗證 present↔unattended 持久化、present 下拒寫 decide、損壞檔 fail-safe 退回 present 且原檔不動、pendingSummary 跨重開留存與按「知道了」寫 acknowledgedAt 歸檔、--state-dir 防穿透、IdleSleepGuard Mock 生命週期、autoApprove=true 下安全入隊強制 proposed，以及零 UserDefaults 與權限邊界未動。",
+    "runner": "unattended-probe.py",
+    "timeout": 180000,
+    "files": [
+      "Sources/Workbench/UnattendedMode.swift",
+      "Sources/Workbench/CollabBoard.swift",
+      "Sources/Workbench/ChatSession.swift",
+      "Tests/WorkbenchTests/UnattendedModeTests.swift",
+      "scripts/exam/unattended-probe.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C606",
+    "name": "CLI codenv-todo unattended 隔離防穿透、symlink／壞檔保護、socket 同步與安全入隊（純邏輯）",
+    "description": "純邏輯隔離考卷（--state-dir 並刻意注入模擬外部 CODENV_COLLAB_FILE／CODENV_UNATTENDED_FILE）：驗證 status／on／decide／ask／off 全部鎖在暫存 state-dir、CLI 拒絕 ack 子指令、symlink／結構損壞／.bak 失敗皆 fail-closed 不覆蓋原檔、collab.json 讀取失敗時 off fail-safe 保留待決彙整、Unix socket 同步與正式環境自動連預設 socket 判斷、autoApprove=true 下 ask 強制 status=proposed 且僅 1 個 owner=你 以「決定：」開頭的步驟、無損保留 10 天前舊完成項與沙盒權杖拒絕。",
+    "runner": "unattended-probe.py",
+    "timeout": 120000,
+    "files": [
+      "scripts/codenv-todo",
+      "scripts/exam/unattended-probe.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C607",
+    "name": "無人看管原生模式切換、新開系統提示、線上總指揮 now=false 短通知與權限不變",
+    "description": "原生隔離考卷（--state-dir、--background、-NSAppSleepDisabled YES）：驗證原生實例隔離防穿透、切換模式只以 now=false 送 1–2 行短通知給線上總指揮聊天室（絕不通知施工子聊天室）、新開啟動提示含無人看管指引，且 --permission-mode 與 --settings 參數在切換前後完全不變。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/UnattendedMode.swift",
+      "Sources/Workbench/ChatSession.swift",
+      "Sources/Workbench/Sidebar.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/CommanderEngine.swift",
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/main.swift",
+      "scripts/exam/unattended-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C608",
+    "name": "無人看管原生切回彙整、接既有 waitingOnYou、已閱持久化與損壞檔 fail-safe",
+    "description": "原生隔離考卷：驗證 autoApprove=true 下紅線入隊立刻計入 CollabBoardModel.waitingOnYou 與 inbox、切回「人在」建立 pendingSummary 跨重開保留未閱、按「知道了」後寫 acknowledgedAt 歸檔且重開不重彈、損壞 unattended.json fail-safe 退回 present 且原檔位元組不動。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/UnattendedMode.swift",
+      "Sources/Workbench/CollabBoard.swift",
+      "Sources/Workbench/main.swift",
+      "scripts/exam/unattended-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C609",
+    "name": "無人看管原生防休眠測試嚴格走 MockIdleSleepBackend、活躍持鎖與寬限／切回釋放",
+    "description": "原生隔離考卷：驗證測試實例（--state-dir／--background）一律注入 MockIdleSleepBackend 絕不呼叫真 IOKit 電源鎖、無人看管＋活躍工作持鎖、切回「人在」立刻釋放、活躍工作歸零滿寬限期後自動釋放。",
+    "runner": "native.sh",
+    "serial": true,
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/UnattendedMode.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "Sources/Workbench/main.swift",
+      "scripts/exam/unattended-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C610",
+    "name": "codenv-todo pick 七類任務優先序、--author 排除自審與 OpenRouter 免費／付費隔離（純邏輯）",
+    "description": "純邏輯隔離考卷（全程 /private/tmp 暫存假額度檔，絕不讀正式快照或 Syrtis）：驗證 code／read／review／deep-review／search／claude-text／batch-public（含中文別名）均依全域 CLAUDE.md 優先序選出第一順位；驗證 review --author codex／neon 排除自審池；驗證 batch-public 在 OpenRouter 僅有付費額度（free_daily_remaining=0、paid_limit_usd=10）時嚴格跳過不誤推付費池。",
+    "runner": "quota-pick-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/codenv-todo",
+      "scripts/exam/quota-pick-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C611",
+    "name": "codenv-todo pick 低於門檻自動跳池、resetAt 過期算 100% 與全池枯竭 exit 3（純邏輯）",
+    "description": "純邏輯隔離考卷：驗證第一順位剩 4%（< 5%）自動跳至第二順位並附跳過原因；驗證 resetAt < now 算 100% 不誤跳；驗證全池低於門檻時不硬推且回 exit 3。",
+    "runner": "quota-pick-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/codenv-todo",
+      "scripts/exam/quota-pick-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C612",
+    "name": "codenv-todo pick 多層退路、手動表已用／剩餘／無百分比語意與過期警示（純邏輯）",
+    "description": "純邏輯隔離考卷：驗證 Syrtis 缺檔退回 snapshot（agy-accounts live）、快照損壞退回手動表並標示「手動表、可能過時」；驗證「週已用 97%（剩 3%）」「週已用 96%」「14:06 起恢復」正確解析為 3%、4% 與 unknown 且不讀歷史舊表；驗證過期快照必印過期警示、三源全不可讀時輸出靜態第一順位＋醒目警告＋exit 3。",
+    "runner": "quota-pick-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/codenv-todo",
+      "scripts/exam/quota-pick-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C613",
+    "name": "codenv-todo pick 紅線防呆四層驗證（AST 禁網／子程序＋PATH 陷阱＋socket 攔截＋零寫入零洩漏）",
+    "description": "純邏輯紅線考卷：AST 靜態檢查 quota_picker.py 零 import 網路／子程序模組且零 os.system/popen；PATH 陷阱驗證 agy／agy-swap／claude／curl／codex／copilot 零呼叫；行程內攔截 socket.create_connection 驗證零網路連線；chmod 000 假憑證目錄、混入假 email 雜訊與執行前後 stat 比對，驗證零憑證存取、零檔案寫入與零 email 外洩。",
+    "runner": "quota-pick-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/codenv-todo",
+      "scripts/exam/quota-pick-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C614",
+    "name": "codenv-todo pick 非法參數 exit 2、agy-accounts 逐帳號鮮度過濾與 JSON 契約（純邏輯）",
+    "description": "純邏輯隔離考卷：驗證非法任務類型／--author／--min-pct／--now 均回 exit 2；驗證 agy-accounts 中「A 帳 live 2%＋B 帳 cached 90%（2 小時前）」絕不誤選過期 B 帳；驗證「A 帳 live 0%＋B 帳 live 80%」正確推薦 agy-gemini；驗證 --json 完整欄位契約。",
+    "runner": "quota-pick-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/codenv-todo",
+      "scripts/exam/quota-pick-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C618",
+    "name": "codenv-todo quota 額度總覽與 Claude／Codex 本機 Token 用量（純邏輯）",
+    "description": "純邏輯隔離考卷：驗證 codenv-todo quota [--json] [--days N] 共用 quota_picker.py 彙整各額度池、Claude JSONL 依 message.id 去重、Codex JSONL 取末筆 token_count.total_token_usage，精確區分「不含快取」與「含快取讀取」兩欄與天數時間窗。",
+    "runner": "quota-mcp-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/codenv-todo",
+      "scripts/exam/quota-mcp-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C619",
+    "name": "scripts/quota-mcp.py stdio MCP 握手、tools/list（限 3 工具短說明）與 3 工具呼叫（純邏輯）",
+    "description": "純邏輯隔離考卷：以真實 stdio JSON-RPC 2.0 協定對 scripts/quota-mcp.py 執行 initialize、notifications/initialized、tools/list（限 quota_status/token_usage/pick 三工具且說明簡短）與三個工具 tools/call 及錯誤處理。",
+    "runner": "quota-mcp-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/quota-mcp.py",
+      "scripts/exam/quota-mcp-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C620",
+    "name": "codenv-todo quota 與 quota-mcp.py 隱私零洩漏驗證（純邏輯）",
+    "description": "純邏輯隔離考卷：於假 JSONL 與假額度檔注入敏感對話文字、私人中文檔名、專案路徑、email 與假金鑰，驗證 quota CLI 與 MCP 三工具所有輸出僅含數字與安全摘要、零外洩。",
+    "runner": "quota-mcp-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/quota-mcp.py",
+      "scripts/codenv-todo",
+      "scripts/exam/quota-mcp-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C621",
+    "name": "quota 與 quota-mcp.py symlink／憑證／quota-account-scope／非法參數防護（純邏輯）",
+    "description": "純邏輯隔離考卷：驗證 symlink JSONL 與 symlink 目錄跳過不穿透，quota-account-scope-*、installation-key、越出 --state-dir 覆寫與非法 days／--state-dir 皆嚴格拒絕。",
+    "runner": "quota-mcp-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/quota-mcp.py",
+      "scripts/codenv-todo",
+      "scripts/exam/quota-mcp-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C622",
+    "name": "quota_picker.py 與 quota-mcp.py AST 零網路／零子程序／零寫檔靜態把關（純邏輯）",
+    "description": "純邏輯靜態考卷：AST 檢查 quota_picker.py 與 quota-mcp.py 絕無網路或子程序模組 import、零 os.system/popen 與零檔案寫入，並確認手動接入說明 docs/quota-mcp.md 存在。",
+    "runner": "quota-mcp-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/quota_picker.py",
+      "scripts/quota-mcp.py",
+      "docs/quota-mcp.md",
+      "scripts/exam/quota-mcp-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C615",
+    "name": "TestHarnessStateDirGuard --store-op 與 --state-dir 隔離守門（純邏輯單元測試）",
+    "description": "純邏輯隔離考卷：執行 StoreOpGuardTests 驗證沒帶 --state-dir、空值、全空白、'-' 開頭、--state-dir=、符號連結、指向正式 AI 工作台／子目錄／.. 穿越與混帶多個 --state-dir 使用 --store-op 皆被拒絕，合法隔離 --state-dir 與一般正常啟動放行。",
+    "runner": "storeop-guard-probe.py",
+    "timeout": 180000,
+    "files": [
+      "Sources/Workbench/TestHarness.swift",
+      "Sources/Workbench/main.swift",
+      "Tests/WorkbenchTests/StoreOpGuardTests.swift",
+      "scripts/exam/storeop-guard-probe.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C616",
+    "name": "原生 App 沒帶或無效 --state-dir 呼叫 --store-op 必即時拒絕且正式目錄 stat 不變",
+    "description": "原生隔離考卷：驗證沒帶 --state-dir、空值／全空白／'-' 開頭／正式 AI 工作台／子目錄／符號連結指向正式目錄搭配 --store-op 時，App 於初始化前即時以 exit 2 拒絕並印原因，正式 AI 工作台 state.json 前後 stat（ino/size/mtime_ns）完全不變。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/TestHarness.swift",
+      "Sources/Workbench/main.swift",
+      "scripts/exam/storeop-guard-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C617",
+    "name": "原生 App 合法隔離 --state-dir 搭配 --store-op 照常執行並乾淨退出",
+    "description": "原生隔離考卷：驗證帶有合法暫存 --state-dir 與 --background 時，--store-op 仍可正常啟動執行並乾淨退出，無殘留程序。",
+    "runner": "native.sh",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/TestHarness.swift",
+      "Sources/Workbench/main.swift",
+      "scripts/exam/storeop-guard-probe.py",
+      "scripts/exam/native.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C623",
+    "name": "Argon 下架遷移至 Carbon（規格 2.6 矩陣 1–8 ＋ 舊 collab.json 含 gemini4.0argon，純邏輯）",
+    "description": "純邏輯隔離考卷：執行 ArgonMigrationTests 驗證規格 2.6 矩陣 1–8（一般聊天室保留強度與 agyConversations、xhigh 降階與未知尾碼／Orchestrator 退路、排程／outbox／draft／commanderDispatches 完整保留、Commander team 保留與 CLI 拒 argon 允 carbon、封存狀態與未開前提示保留、Prefs.defaultModel 遷移、唯讀 protectOriginal 不改檔但執行期正規化＋還原舊備份無全域旗標再次遷移、一次性提示可見才消耗且重開不重複、agyEnabled=false 安全純資料遷移），並於隔離暫存目錄驗證舊 collab.json 含 gemini4.0argon／手動argon 時 codenv-todo agy-status、AgyRunner.next_step、REVIEW_MODEL 與共用 Gemini 池額度皆正常相容。",
+    "runner": "argon-migration-probe.py",
+    "timeout": 240000,
+    "files": [
+      "Sources/Workbench/AgyBridge.swift",
+      "Sources/Workbench/Store.swift",
+      "Sources/Workbench/Workspace.swift",
+      "Sources/Workbench/ChatPane.swift",
+      "Sources/Workbench/ChatSession.swift",
+      "Sources/Workbench/SettingsPages.swift",
+      "Sources/Workbench/CollabBoard.swift",
+      "scripts/codenv-todo",
+      "scripts/quota_picker.py",
+      "Tests/WorkbenchTests/ArgonMigrationTests.swift",
+      "scripts/exam/argon-migration-probe.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C624",
+    "name": "額度面板移除 Argon、agy-swap accounts_error 去彈跳縮表、缺值 resetAt 不顯示 1/1 08:00（純邏輯）",
+    "description": "純邏輯隔離考卷：靜態把關 AgyTotalSummary／SyrtisQuotaReader／Usage／UsageSnapshotWriter 移除 Argon、accounts_error 去彈跳器與 resetAt 守門，並於暫存 state-dir 執行 UsagePanelRegressionTests 驗證 accounts_error 單次抖動不縮表、連續 2 輪同縮減名單才縮表（含 4→3、2→1、2→0、postStatus＋skipRound 跨輪、中間夾完整名單重置）、正常成功路徑即時反映增減、epoch 0／負數／過小 resetAt 不顯示假日期、舊 Argon 輸入靜默忽略。",
+    "runner": "usage-panel-regression-probe.py",
+    "timeout": 240000,
+    "files": [
+      "Sources/Workbench/AgySwapClient.swift",
+      "Sources/Workbench/AgyTotalSummary.swift",
+      "Sources/Workbench/SyrtisQuotaReader.swift",
+      "Sources/Workbench/AgySwapUsageCache.swift",
+      "Sources/Workbench/Usage.swift",
+      "Sources/Workbench/UsageSnapshotWriter.swift",
+      "Sources/Workbench/ExtraKeyPools.swift",
+      "Sources/Workbench/SidebarFooter.swift",
+      "Tests/WorkbenchTests/UsagePanelRegressionTests.swift",
+      "scripts/exam/usage-panel-regression-probe.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C625",
+    "name": "新 CLI 連舊 App 擋 watchMode 單次退回重送（純邏輯）",
+    "description": "純邏輯隔離考卷：以 in-process FakeUnixSocket 驗證 scripts/codenv-todo 真實 app_call 路徑在 wake、send、send --wait 遇到舊 App 僅因 watchMode 被白名單拒絕時，移除 watchMode 單次重送成功（保留 dispatchID 與 wait/timeout 等所有其餘鍵、stderr 印一行「App 版本較舊，已略過 watchMode；重開 App 後生效」、stdout 與結束碼與原成功一致）；驗證其他未授權鍵、watchMode 連同別的鍵（雙順序）、指令名不符、一般錯誤、逾時與連不上皆不重送；重送仍失敗嚴格最多重送一次不迴圈；新版 App 接受時零重送無提示；靜態把關 BrowserServer.swift 先驗白名單再派送。",
+    "runner": "watchmode-fallback-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/codenv-todo",
+      "Sources/Workbench/BrowserServer.swift",
+      "scripts/exam/watchmode-fallback-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C626",
+    "name": "codenv-todo quota／pick 在安裝位置也能跑（quota_picker.py 隨安裝）",
+    "description": "純邏輯考卷：從 release.sh（裝到 ~/.local/bin）與 build.sh（打包進 App Resources/bin）實際的安裝清單解析出會被複製過去的檔，在暫存資料夾只放這些檔模擬安裝位置，實跑 codenv-todo quota --json（結束碼 0）與 pick code --json（結束碼 0 或依設計的 3，輸出為合法 JSON），不得出現 Traceback／找不到 quota_picker.py。紅燈：00.08.19 漏裝 quota_picker.py，quota／pick 在安裝位置 FileNotFoundError。全部在暫存資料夾與 --state-dir，不碰正式 ~/.local/bin。",
+    "runner": "quota-install-probe.py",
+    "timeout": 60000,
+    "files": [
+      "release.sh",
+      "build.sh",
+      "scripts/codenv-todo",
+      "scripts/quota_picker.py",
+      "scripts/exam/quota-install-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C629",
+    "name": "助理回覆底列引用鈕靠左共用間距＋各引擎回覆完成時間（純邏輯單元測試）",
+    "description": "純邏輯與單元測試考卷：靜態把關 chat.css 共用 --turn-foot-gap 與 32px 按鈕尺寸、chat.js 與 ReplyTimeFormat.swift 對齊格式、ChatSession.stampLiveResult 覆蓋全引擎即時完成時間、ChatPane.safeHistoryLine 於歷史／loadOlder／pullNewLines 標註且不造假時間、en.json 時段詞翻譯，並於隔離暫存目錄執行 ReplyTimeFormatTests。",
+    "runner": "reply-time-logic.py",
+    "timeout": 180000,
+    "files": [
+      "Sources/Workbench/ReplyTimeFormat.swift",
+      "Sources/Workbench/ChatSession.swift",
+      "Sources/Workbench/ChatPane.swift",
+      "Resources/chat/chat.css",
+      "Resources/chat/chat.js",
+      "Resources/i18n/en.json",
+      "Tests/WorkbenchTests/ReplyTimeFormatTests.swift",
+      "scripts/exam/reply-time-logic.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C630",
+    "name": "回覆底列：複製→引用→完成文字間距相等、回覆時間字串（離螢幕 WKWebView 實量）",
+    "description": "用離螢幕的 WKWebView 載入 Resources/chat/test.html，送一則假回覆，讀 DOM 實際座標：複製圖示→引用圖示與引用圖示→完成文字的水平間距相等（±0.5px）且等於 --turn-foot-gap（10px）；今天只顯示時段＋時間、昨天以前加 M/D、去年加 YYYY/M/D、沒有時間戳不顯示時間。紅燈：改前實測複製→引用 17.5px，且沒有時間字串。不搶焦點、不碰正式資料。",
+    "runner": "turn-foot-measure.py",
+    "timeout": 300000,
+    "serial": true,
+    "serialReason": "內部用 swiftc 編譯並開 WKWebView，並行時編譯負載會拖慢逾時",
+    "files": [
+      "Resources/chat/chat.js",
+      "Resources/chat/chat.css",
+      "Resources/chat/test.html",
+      "scripts/exam/turn-foot-measure.swift",
+      "scripts/exam/turn-foot-measure.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C627",
+    "name": "收件匣自動叫醒 App 半（inbox_wake）靜態契約、CLI 與 InboxWakeTests 單元測試（純邏輯）",
+    "description": "純邏輯與隔離假 Unix socket 考卷：驗證 BrowserServer.swift 之 scopedGate 不含 inbox_wake 與請求鍵嚴格白名單（token/cmd/files）、InboxWake.swift 檔名與 lstat/realpath 安全驗證／0600 原子帳本／fail-closed／每小時 6 與每天 30 滑動視窗／固定模板只放檔名／CODENV_INBOX_DIR 僅於 --state-dir 生效、MainWindow.swift 接線與 commanderDeliver(now: false, source: \"收件匣\")、codenv-todo inbox-wake CLI 驗證與 InboxWakeTests 單元測試全過。",
+    "runner": "inbox-wake-logic.py",
+    "timeout": 120000,
+    "files": [
+      "Sources/Workbench/InboxWake.swift",
+      "Sources/Workbench/BrowserServer.swift",
+      "Sources/Workbench/MainWindow.swift",
+      "scripts/codenv-todo",
+      "Tests/WorkbenchTests/InboxWakeTests.swift",
+      "Tests/WorkbenchTests/BrowserServerGateTests.swift",
+      "scripts/exam/inbox-wake-logic.py",
+      "scripts/exam/dev/cases.json"
+    ],
+    "serial": true,
+    "serialReason": "內部跑 swift test，兩個 swift test 同時跑會 build planning 互撞"
+  },
+  {
+    "id": "C628",
+    "name": "收件匣自動叫醒腳本（inbox-autowake.py）與 launchd 範本隔離驗證（純邏輯）",
+    "description": "純邏輯隔離考卷：以暫存收件匣／狀態目錄與 fake-cua-driver、fake-codenv-todo、fake-pet-say、fake-quota 驗證給總指揮與給 Antigravity 雙向叫醒、sha256 去重與 touch 冪等、3 封信併批與 agy.lock 排他鎖、AX 座標中心點擊與切串、7 種阻擋與暫緩（type_text=0 且 pet-say=1）、不安全檔名與 symlink／0 位元組拒絕、叫醒:否、inflight 20 分鐘逾時重試與 failed、送出後重讀驗證失敗、正式路徑 stat 不變、plist 範本欄位與關閉去重紅燈自測。",
+    "runner": "inbox-autowake-probe.py",
+    "timeout": 60000,
+    "files": [
+      "scripts/inbox-autowake.py",
+      "scripts/launchd/com.local.inbox-autowake.plist",
+      "scripts/exam/inbox-autowake-fakes/fake-cua-driver",
+      "scripts/exam/inbox-autowake-fakes/fake-codenv-todo",
+      "scripts/exam/inbox-autowake-fakes/fake-pet-say",
+      "scripts/exam/inbox-autowake-fakes/fake-quota",
+      "scripts/exam/inbox-autowake-probe.py",
       "scripts/exam/dev/cases.json"
     ]
   }

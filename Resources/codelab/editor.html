@@ -9,12 +9,456 @@
   #recovery { padding: 8px; background: var(--bg, #252525); }
   #recovery[hidden] { display: none; }
   #recovery button { margin-left: 8px; }
-  #editor { flex: 1; min-height: 0; }
+  #workspace { flex: 1; min-height: 0; display: flex; flex-direction: row; }
+  #ref-pane { flex: 0 0 50%; min-width: 120px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  #ref-pane[hidden] { display: none; }
+  #ref-header { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 6px 3px 10px; font-size: 12px; opacity: 0.78; background: var(--bg, #252525); border-bottom: 1px solid rgba(128,128,128,0.25); user-select: none; }
+  #ref-title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #ref-close { flex: 0 0 auto; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; line-height: 1; padding: 1px 5px; border-radius: 3px; cursor: pointer; opacity: 0.75; }
+  #ref-close:hover { opacity: 1; background: rgba(128,128,128,0.25); }
+  #ref-close:focus-visible { outline: 1px solid rgba(128,128,128,0.7); }
+  #ref-editor { flex: 1; min-height: 0; }
+  #ref-editor .monaco-editor .cursors-layer .cursor { display: none !important; opacity: 0 !important; visibility: hidden !important; }
+  #splitter { flex: 0 0 5px; width: 5px; cursor: col-resize; background: rgba(128,128,128,0.28); }
+  #splitter:hover, #splitter.dragging { background: rgba(128,128,128,0.55); }
+  #splitter[hidden] { display: none; }
+  #editor { flex: 1; min-width: 120px; min-height: 0; }
+  .codelab-diff-line-changed { background: rgba(235, 130, 50, 0.16); }
+  .codelab-diff-line-extra { background: rgba(235, 80, 80, 0.18); }
+  .codelab-diff-line-missing { border-bottom: 2px dashed rgba(235, 130, 50, 0.65); }
+  .codelab-diff-char-changed { background: rgba(235, 95, 65, 0.42); border-radius: 2px; }
+  .codelab-diff-char-extra { background: rgba(235, 70, 70, 0.45); border-radius: 2px; }
+  .codelab-diff-char-missing { background: rgba(235, 150, 40, 0.35); border-bottom: 2px solid rgba(235, 140, 40, 0.9); }
+  .codelab-diff-char-missing-marker { color: rgba(235, 140, 40, 0.95); font-weight: bold; }
 </style>
 </head>
 <body>
 <div id="recovery" hidden role="status"><span></span><button type="button"></button><button type="button"></button></div>
-<div id="editor"></div>
+<div id="workspace">
+  <div id="ref-pane" hidden>
+    <div id="ref-header"><span id="ref-title"></span><button id="ref-close" type="button" title="關閉對照（F7）" aria-label="關閉對照">×</button></div>
+    <div id="ref-editor"></div>
+  </div>
+  <div id="splitter" hidden></div>
+  <div id="editor"></div>
+</div>
+<script id="codelab-logic">
+(function (root) {
+  function balancedParenthesisContents(depth, requireContent = false) {
+    const plainCharacter = '[^(){}]';
+    const anyItem = depth === 0
+      ? plainCharacter
+      : `(?:${plainCharacter}|\\(${balancedParenthesisContents(depth - 1)}\\))`;
+    if (!requireContent) return `${anyItem}*`;
+    const nonWhitespaceCharacter = '[^(){}\\s]';
+    const contentItem = depth === 0
+      ? nonWhitespaceCharacter
+      : `(?:${nonWhitespaceCharacter}|\\(${balancedParenthesisContents(depth - 1, true)}\\))`;
+    return `${anyItem}*${contentItem}${anyItem}*`;
+  }
+
+  // indentationRules 以 tokenizer 處理過的行比對；括號字元在字串／註解 token 內會先移除。
+  // 限制巢狀括號深度可避免把未完成的多行條件判成完整標頭。
+  const condition = `\\(${balancedParenthesisContents(8, true)}\\)`;
+  const controlHeaderSource = `^\\s*(?:(?:for|if|while)\\s*${condition}|else)(?:\\s*//.*)?\\s*$`;
+  const controlHeaderPattern = new RegExp(controlHeaderSource);
+  const oneLineBodyPattern = /^\s*(?!\s*(?:for|if|while|else)\b)(?!.*[{}])[^\r\n]*;\s*(?:\/\/.*)?\s*$/;
+
+  function indentWidth(ws, tabSize = 4) {
+    let w = 0;
+    for (let i = 0; i < ws.length; i++) w += ws[i] === '\t' ? tabSize : 1;
+    return w;
+  }
+
+  // 由上往下掃描到 closeLineIndex（0-based），略過 C/C++ 字串、字元常數與單行／區塊註解，
+  // 找出與 closeLineIndex 該行 `}` 配對的 `{` 所在行號（0-based）；找不到回傳 -1。
+  function findMatchingOpenBraceLine(lines, closeLineIndex) {
+    if (!Array.isArray(lines) || closeLineIndex < 0 || closeLineIndex >= lines.length) return -1;
+    const stack = [];
+    let state = 0; // 0=normal, 1=blockComment, 2=string, 3=char
+    for (let i = 0; i <= closeLineIndex; i++) {
+      const line = lines[i];
+      if (state === 2 || state === 3) state = 0;
+      for (let j = 0; j < line.length; j++) {
+        const ch = line[j];
+        const next = j + 1 < line.length ? line[j + 1] : '';
+        if (state === 0) {
+          if (ch === '/' && next === '/') break;
+          if (ch === '/' && next === '*') { state = 1; j++; continue; }
+          if (ch === '"') { state = 2; continue; }
+          if (ch === "'") { state = 3; continue; }
+          if (ch === '{') { stack.push(i); continue; }
+          if (ch === '}') {
+            const openLine = stack.length ? stack.pop() : -1;
+            if (i === closeLineIndex) return openLine;
+          }
+        } else if (state === 1) {
+          if (ch === '*' && next === '/') { state = 0; j++; }
+        } else if (state === 2) {
+          if (ch === '\\') { j++; continue; }
+          if (ch === '"') state = 0;
+        } else if (state === 3) {
+          if (ch === '\\') { j++; continue; }
+          if (ch === "'") state = 0;
+        }
+      }
+    }
+    return -1;
+  }
+
+  // 在單獨 `}` 的那行按 Enter：若配對的 `{` 也是單獨一行、它上一行符合 controlHeaderPattern、
+  // 且標頭縮排比 `{` 少，回傳標頭那行的前導空白；否則回傳 null。
+  function computeCloseBraceEnterIndent(lines, closeLineIndex, tabSize = 4) {
+    if (!Array.isArray(lines) || closeLineIndex <= 0 || closeLineIndex >= lines.length) return null;
+    if (!/^\s*\}\s*$/.test(lines[closeLineIndex])) return null;
+    const openIdx = findMatchingOpenBraceLine(lines, closeLineIndex);
+    if (openIdx <= 0) return null;
+    const openLine = lines[openIdx];
+    if (!/^\s*\{\s*$/.test(openLine)) return null;
+    const headerLine = lines[openIdx - 1];
+    if (!controlHeaderPattern.test(headerLine)) return null;
+    const headerIndent = (headerLine.match(/^[ \t]*/) || [''])[0];
+    const braceIndent = (openLine.match(/^[ \t]*/) || [''])[0];
+    if (indentWidth(headerIndent, tabSize) < indentWidth(braceIndent, tabSize)) {
+      return headerIndent;
+    }
+    return null;
+  }
+
+  // ---- 對照打字比對（Clean-room Myers O(ND) 實作，參考 E. W. Myers 1986） ----
+
+  function splitLines(text) {
+    if (!text) return [''];
+    return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  }
+
+  function findLastTypedLine(lines) {
+    if (!Array.isArray(lines)) return 0;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].trim().length > 0) return i + 1;
+    }
+    return 0;
+  }
+
+  // 對 Int32Array a[aOff..aOff+n) 與 b[bOff..bOff+m) 做 Myers diff。
+  // 回傳操作陣列：每項 { type: 0(eq)|1(del)|2(ins), aStart, aLen, bStart, bLen }（索引相對於 aOff/bOff）。
+  function myersDiffInt(a, aOff, n, b, bOff, m, maxD) {
+    if (n === 0 && m === 0) return [];
+    if (n === 0) return [{ type: 2, aStart: 0, aLen: 0, bStart: 0, bLen: m }];
+    if (m === 0) return [{ type: 1, aStart: 0, aLen: n, bStart: 0, bLen: 0 }];
+
+    const limit = Math.min(maxD, n + m);
+    const offset = limit + 1;
+    const vLen = 2 * offset + 1;
+    const v = new Int32Array(vLen);
+    const trace = [];
+    let foundD = -1;
+
+    for (let d = 0; d <= limit; d++) {
+      trace.push(new Int32Array(v.subarray(offset - d, offset + d + 1)));
+      for (let k = -d; k <= d; k += 2) {
+        let x;
+        if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
+          x = v[offset + k + 1];
+        } else {
+          x = v[offset + k - 1] + 1;
+        }
+        let y = x - k;
+        while (x < n && y < m && a[aOff + x] === b[bOff + y]) {
+          x++;
+          y++;
+        }
+        v[offset + k] = x;
+        if (x >= n && y >= m) {
+          foundD = d;
+          break;
+        }
+      }
+      if (foundD >= 0) break;
+    }
+
+    if (foundD < 0) {
+      // 超過 maxD（極端幾乎全文不同的大檔）：退回整塊替換，確保不卡頓
+      return [
+        { type: 1, aStart: 0, aLen: n, bStart: 0, bLen: 0 },
+        { type: 2, aStart: n, aLen: 0, bStart: 0, bLen: m },
+      ];
+    }
+
+    // 回溯路徑
+    const rev = [];
+    let x = n;
+    let y = m;
+    for (let d = foundD; d > 0; d--) {
+      const prevV = trace[d]; // 長度 2*d + 1，索引對應 k + d
+      const k = x - y;
+      let prevK;
+      if (k === -d || (k !== d && prevV[k - 1 + d] < prevV[k + 1 + d])) {
+        prevK = k + 1;
+      } else {
+        prevK = k - 1;
+      }
+      const prevX = prevV[prevK + d];
+      const prevY = prevX - prevK;
+      while (x > prevX && y > prevY) {
+        rev.push({ type: 0, aStart: x - 1, aLen: 1, bStart: y - 1, bLen: 1 });
+        x--;
+        y--;
+      }
+      if (x === prevX) {
+        rev.push({ type: 2, aStart: prevX, aLen: 0, bStart: prevY, bLen: 1 });
+      } else {
+        rev.push({ type: 1, aStart: prevX, aLen: 1, bStart: prevY, bLen: 0 });
+      }
+      x = prevX;
+      y = prevY;
+    }
+    while (x > 0 && y > 0) {
+      rev.push({ type: 0, aStart: x - 1, aLen: 1, bStart: y - 1, bLen: 1 });
+      x--;
+      y--;
+    }
+
+    // 反轉並合併相鄰同類 op
+    const ops = [];
+    for (let i = rev.length - 1; i >= 0; i--) {
+      const op = rev[i];
+      const last = ops.length ? ops[ops.length - 1] : null;
+      if (last && last.type === op.type) {
+        last.aLen += op.aLen;
+        last.bLen += op.bLen;
+      } else {
+        ops.push(op);
+      }
+    }
+    return ops;
+  }
+
+  function diffLineChars(refTrimLine, userRawLine, userLineNum, charMarks) {
+    const lead = userRawLine.length - userRawLine.trimStart().length;
+    const userTrimLine = userRawLine.trim();
+    const n = refTrimLine.length;
+    const m = userTrimLine.length;
+    if (n === 0 && m === 0) return;
+
+    // 共同前綴與後綴剝離
+    let p = 0;
+    const minLen = Math.min(n, m);
+    while (p < minLen && refTrimLine.charCodeAt(p) === userTrimLine.charCodeAt(p)) p++;
+    let s = 0;
+    while (s < minLen - p && refTrimLine.charCodeAt(n - 1 - s) === userTrimLine.charCodeAt(m - 1 - s)) s++;
+
+    const rn = n - p - s;
+    const rm = m - p - s;
+    if (rn === 0 && rm === 0) return;
+
+    // 極長行保護
+    if (rn + rm > 2000) {
+      const startCol = lead + p + 1;
+      const endCol = lead + p + Math.max(1, rm) + 1;
+      charMarks.push({ line: userLineNum, startCol, endCol, kind: rm === 0 ? 'missing' : 'changed' });
+      return;
+    }
+
+    const a = new Int32Array(rn);
+    for (let i = 0; i < rn; i++) a[i] = refTrimLine.charCodeAt(p + i);
+    const b = new Int32Array(rm);
+    for (let i = 0; i < rm; i++) b[i] = userTrimLine.charCodeAt(p + i);
+
+    const ops = myersDiffInt(a, 0, rn, b, 0, rm, 512);
+    let idx = 0;
+    while (idx < ops.length) {
+      const op = ops[idx];
+      if (op.type === 0) { idx++; continue; }
+      let delLen = 0, insLen = 0, insStart = -1;
+      while (idx < ops.length && ops[idx].type !== 0) {
+        const cur = ops[idx];
+        if (cur.type === 1) {
+          if (insStart < 0) insStart = cur.bStart;
+          delLen += cur.aLen;
+        } else {
+          if (insStart < 0) insStart = cur.bStart;
+          insLen += cur.bLen;
+        }
+        idx++;
+      }
+      const uColStart = lead + p + insStart + 1;
+      if (insLen > 0) {
+        charMarks.push({
+          line: userLineNum,
+          startCol: uColStart,
+          endCol: uColStart + insLen,
+          kind: delLen > 0 ? 'changed' : 'extra',
+        });
+      } else if (delLen > 0) {
+        // 純缺字（例如行尾少一個分號）
+        charMarks.push({
+          line: userLineNum,
+          startCol: uColStart,
+          endCol: uColStart,
+          kind: 'missing',
+        });
+      }
+    }
+  }
+
+  function computeTypingDiff(refText, userText, options = {}) {
+    const dropTrailingDeletes = options.dropTrailingDeletes !== false;
+    const refLines = splitLines(refText);
+    const userLines = splitLines(userText);
+    const lastTypedLine = findLastTypedLine(userLines);
+
+    const lineMarks = [];
+    const charMarks = [];
+    const trailingDeletes = [];
+    let trailingDeletesDropped = 0;
+
+    if (lastTypedLine === 0) {
+      if (dropTrailingDeletes) {
+        trailingDeletesDropped = refLines.length;
+      } else {
+        for (let i = 1; i <= refLines.length; i++) trailingDeletes.push(i);
+        if (refLines.length > 0 && refLines.some(l => l.trim().length > 0)) {
+          lineMarks.push({ line: 1, kind: 'missing-after' });
+        }
+      }
+      return { lastTypedLine, lineMarks, charMarks, trailingDeletesDropped, trailingDeletes };
+    }
+
+    const userSlice = userLines.slice(0, lastTypedLine);
+    const N = refLines.length;
+    const M = userSlice.length;
+    const refTrim = new Array(N);
+    const userTrim = new Array(M);
+    const intern = new Map();
+    let nextId = 1;
+    const a = new Int32Array(N);
+    const b = new Int32Array(M);
+
+    for (let i = 0; i < N; i++) {
+      const t = refLines[i].trim();
+      refTrim[i] = t;
+      let id = intern.get(t);
+      if (id === undefined) { id = nextId++; intern.set(t, id); }
+      a[i] = id;
+    }
+    for (let i = 0; i < M; i++) {
+      const t = userSlice[i].trim();
+      userTrim[i] = t;
+      let id = intern.get(t);
+      if (id === undefined) { id = nextId++; intern.set(t, id); }
+      b[i] = id;
+    }
+
+    // 共同前綴剝離（不剝離後綴，因為範本尾端通常比使用者長）
+    let prefix = 0;
+    const minNM = Math.min(N, M);
+    while (prefix < minNM && a[prefix] === b[prefix]) prefix++;
+
+    const rawOps = myersDiffInt(a, prefix, N - prefix, b, prefix, M - prefix, 1500);
+    // 還原回全域 0-based 索引
+    const ops = rawOps.map(op => ({
+      type: op.type,
+      aStart: op.aStart + prefix,
+      aLen: op.aLen,
+      bStart: op.bStart + prefix,
+      bLen: op.bLen,
+    }));
+
+    // 丟掉落在範本尾端、使用者還沒打到的純刪除 hunk
+    while (ops.length > 0 && ops[ops.length - 1].type === 1) {
+      const tail = ops[ops.length - 1];
+      if (dropTrailingDeletes) {
+        trailingDeletesDropped += tail.aLen;
+        ops.pop();
+      } else {
+        for (let k = 0; k < tail.aLen; k++) trailingDeletes.push(tail.aStart + k + 1);
+        break;
+      }
+    }
+
+    // 解析剩餘 hunk 產生 lineMarks 與 charMarks
+    let idx = 0;
+    while (idx < ops.length) {
+      const op = ops[idx];
+      if (op.type === 0) { idx++; continue; }
+      let delStart = -1, delLen = 0;
+      let insStart = -1, insLen = 0;
+      let anchorB = op.bStart;
+      while (idx < ops.length && ops[idx].type !== 0) {
+        const cur = ops[idx];
+        if (cur.type === 1) {
+          if (delStart < 0) delStart = cur.aStart;
+          delLen += cur.aLen;
+        } else {
+          if (insStart < 0) insStart = cur.bStart;
+          insLen += cur.bLen;
+        }
+        idx++;
+      }
+
+      if (delLen > 0 && insLen > 0) {
+        const paired = Math.min(delLen, insLen);
+        for (let k = 0; k < paired; k++) {
+          const uIdx = insStart + k;
+          const rIdx = delStart + k;
+          const uLineNum = uIdx + 1;
+          lineMarks.push({ line: uLineNum, kind: 'changed' });
+          diffLineChars(refTrim[rIdx], userSlice[uIdx], uLineNum, charMarks);
+        }
+        for (let k = paired; k < insLen; k++) {
+          lineMarks.push({ line: insStart + k + 1, kind: 'extra' });
+        }
+        if (delLen > paired && insLen > 0) {
+          // 該修改區塊裡範本還有更多行沒打到
+          const anchor = insStart + insLen;
+          if (!lineMarks.some(m => m.line === anchor && m.kind === 'missing-after')) {
+            lineMarks.push({ line: anchor, kind: 'missing-after' });
+          }
+        }
+      } else if (insLen > 0) {
+        for (let k = 0; k < insLen; k++) {
+          lineMarks.push({ line: insStart + k + 1, kind: 'extra' });
+        }
+      } else if (delLen > 0) {
+        // 中間漏行（或對照組未丟棄的尾端漏行）
+        const anchor = Math.max(1, Math.min(M, anchorB > 0 ? anchorB : 1));
+        lineMarks.push({ line: anchor, kind: 'missing-after' });
+      }
+    }
+
+    return { lastTypedLine, lineMarks, charMarks, trailingDeletesDropped, trailingDeletes };
+  }
+
+  function isF7KeyEvent(ev) {
+    if (!ev) return false;
+    return ev.key === 'F7' || ev.code === 'F7' || ev.keyCode === 118;
+  }
+
+  function shouldInterceptF7Key(ev, composing) {
+    if (!ev) return false;
+    if (composing || ev.isComposing || ev.keyCode === 229) return false;
+    if (!isF7KeyEvent(ev)) return false;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return false;
+    return true;
+  }
+
+  root.__codenvCodelabLogic = {
+    balancedParenthesisContents,
+    controlHeaderSource,
+    controlHeaderPattern,
+    oneLineBodyPattern,
+    indentWidth,
+    findMatchingOpenBraceLine,
+    computeCloseBraceEnterIndent,
+    splitLines,
+    findLastTypedLine,
+    computeTypingDiff,
+    isF7KeyEvent,
+    shouldInterceptF7Key,
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+</script>
 <script>
   // 介面用繁體中文（右鍵選單、搜尋框）
   self.MonacoEnvironment = { locale: 'zh-tw' };
@@ -27,30 +471,16 @@
 
   require.config({ paths: { vs: 'monaco/vs' } });
   require(['vs/editor/editor.main'], function () {
+    const logic = window.__codenvCodelabLogic;
     // C++ 語言設定是延遲載入的。只在它首次註冊時替三種括號加上字串限制，
     // 以原設定為底複製，保留 comments、brackets、surroundingPairs、folding 等全部欄位。
     const setLanguageConfiguration = monaco.languages.setLanguageConfiguration;
     let cppStringConfigReady = false;
     let cppOriginalConfiguration = null;
     let cppEffectiveConfiguration = null;
-    function balancedParenthesisContents(depth, requireContent = false) {
-      const plainCharacter = '[^(){}]';
-      const anyItem = depth === 0
-        ? plainCharacter
-        : `(?:${plainCharacter}|\\(${balancedParenthesisContents(depth - 1)}\\))`;
-      if (!requireContent) return `${anyItem}*`;
-      const nonWhitespaceCharacter = '[^(){}\\s]';
-      const contentItem = depth === 0
-        ? nonWhitespaceCharacter
-        : `(?:${nonWhitespaceCharacter}|\\(${balancedParenthesisContents(depth - 1, true)}\\))`;
-      return `${anyItem}*${contentItem}${anyItem}*`;
-    }
-    // indentationRules 以 tokenizer 處理過的行比對；括號字元在字串／註解 token 內會先移除。
-    // 限制巢狀括號深度可避免把未完成的多行條件判成完整標頭。
-    const condition = `\\(${balancedParenthesisContents(8, true)}\\)`;
-    const controlHeaderSource = `^\\s*(?:(?:for|if|while)\\s*${condition}|else)(?:\\s*//.*)?\\s*$`;
-    const controlHeaderPattern = new RegExp(controlHeaderSource);
-    const oneLineBodyPattern = /^\s*(?!\s*(?:for|if|while|else)\b)(?!.*[{}])[^\r\n]*;\s*(?:\/\/.*)?\s*$/;
+    const controlHeaderSource = logic.controlHeaderSource;
+    const controlHeaderPattern = logic.controlHeaderPattern;
+    const oneLineBodyPattern = logic.oneLineBodyPattern;
     monaco.languages.setLanguageConfiguration = function (languageId, configuration) {
       if (languageId === 'cpp' && configuration && Array.isArray(configuration.autoClosingPairs)) {
         monaco.languages.setLanguageConfiguration = setLanguageConfiguration;
@@ -85,13 +515,172 @@
       return setLanguageConfiguration.call(this, languageId, configuration);
     };
 
+    // 主編輯器 ed 必須第一個建立，確保 monaco.editor.getEditors()[0] 永遠是 ed
     const ed = monaco.editor.create(document.getElementById('editor'), {
       value: '', language: 'cpp', automaticLayout: true, fontSize: 14, readOnly: true,
       minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4, insertSpaces: true,
+      trimAutoWhitespace: false,
       autoIndent: 'full', autoClosingBrackets: 'always', autoClosingQuotes: 'always', formatOnPaste: false,
       renderWhitespace: 'none', wordWrap: 'off', theme: 'vs-dark', fixedOverflowWidgets: true,
     });
     let model = ed.getModel();
+
+    // 左邊對照範本編輯器（晚於 ed 建立、永遠唯讀、隱藏游標、可選取複製）
+    const refPane = document.getElementById('ref-pane');
+    const refTitleEl = document.getElementById('ref-title');
+    const refCloseBtn = document.getElementById('ref-close');
+    const splitter = document.getElementById('splitter');
+    const workspace = document.getElementById('workspace');
+    const refEd = monaco.editor.create(document.getElementById('ref-editor'), {
+      value: '', language: 'cpp', automaticLayout: true, fontSize: 14,
+      readOnly: true, domReadOnly: true,
+      minimap: { enabled: false }, scrollBeyondLastLine: false, tabSize: 4, insertSpaces: true,
+      renderWhitespace: 'none', wordWrap: 'off', theme: 'vs-dark', fixedOverflowWidgets: true,
+      renderLineHighlight: 'none', occurrencesHighlight: 'off', selectionHighlight: false,
+      cursorBlinking: 'solid', cursorWidth: 0,
+    });
+    let refModel = refEd.getModel();
+    let refActive = false;
+    let refTitle = '';
+    let diffTimer = null;
+    let lastDiffDecorationCount = 0;
+    let lastDiffResult = { lastTypedLine: 0, lineMarks: [], charMarks: [], trailingDeletesDropped: 0, trailingDeletes: [] };
+    const diffDecorations = ed.createDecorationsCollection([]);
+    let imeComposing = false;
+    let f7InterceptDisabledForTest = false;
+
+    // 追蹤輸入法組字狀態：組字中不攔 F7，失焦時歸零避免卡死
+    window.addEventListener('compositionstart', () => { imeComposing = true; }, true);
+    window.addEventListener('compositionend', () => { imeComposing = false; }, true);
+    window.addEventListener('blur', () => { imeComposing = false; });
+
+    // Capture 階段攔截裸 F7（交由 Swift 統一開關對照範例，避免觸發 Monaco 預設 F7；不動 Esc）
+    // 按住不放（ev.repeat === true）時照常吞掉事件避免漏給 Monaco，但不重複 post toggleRef
+    window.addEventListener('keydown', (ev) => {
+      if (f7InterceptDisabledForTest) return;
+      if (!logic.shouldInterceptF7Key(ev, imeComposing)) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      ev.stopPropagation();
+      if (ev.repeat) return;
+      post({ type: 'toggleRef' });
+    }, true);
+
+    // 範例欄右上 × 按鈕：交由 Swift 走與 F7／工具列相同的關閉路徑，不自行隱藏 DOM
+    if (refCloseBtn) {
+      refCloseBtn.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+      });
+      refCloseBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        post({ type: 'closeRef' });
+      });
+    }
+
+    // 在左邊範本按 ⌘S／Ctrl+S／F9／F10 一律不做任何事
+    refEd.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {});
+    refEd.addCommand(monaco.KeyMod.WinCtrl | monaco.KeyCode.KeyS, () => {});
+    refEd.addCommand(monaco.KeyCode.F9, () => {});
+    refEd.addCommand(monaco.KeyCode.F10, () => {});
+
+    // 左右分隔條拖曳
+    splitter.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      splitter.classList.add('dragging');
+      const onMove = (me) => {
+        const rect = workspace.getBoundingClientRect();
+        if (rect.width <= 260) return;
+        const pct = Math.max(20, Math.min(80, ((me.clientX - rect.left) / rect.width) * 100));
+        refPane.style.flex = `0 0 ${pct.toFixed(2)}%`;
+        refEd.layout();
+        ed.layout();
+      };
+      const onUp = () => {
+        splitter.classList.remove('dragging');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    // 視窗從背景回到前景時，若焦點原本在左邊範本，自動回到右邊編輯器
+    window.addEventListener('focus', () => {
+      if (refActive && refEd.hasTextFocus()) ed.focus();
+    });
+
+    function applyDiffNow() {
+      clearTimeout(diffTimer);
+      if (!refActive) {
+        lastDiffDecorationCount = 0;
+        lastDiffResult = { lastTypedLine: 0, lineMarks: [], charMarks: [], trailingDeletesDropped: 0, trailingDeletes: [] };
+        diffDecorations.clear();
+        return lastDiffResult;
+      }
+      const res = logic.computeTypingDiff(refModel.getValue(), model.getValue());
+      lastDiffResult = res;
+      const decos = [];
+      const maxLine = model.getLineCount();
+      for (const lm of res.lineMarks) {
+        if (lm.line < 1 || lm.line > maxLine) continue;
+        const cls = lm.kind === 'extra'
+          ? 'codelab-diff-line-extra'
+          : (lm.kind === 'missing-after' ? 'codelab-diff-line-missing' : 'codelab-diff-line-changed');
+        decos.push({
+          range: new monaco.Range(lm.line, 1, lm.line, 1),
+          options: { isWholeLine: true, className: cls },
+        });
+      }
+      for (const cm of res.charMarks) {
+        if (cm.line < 1 || cm.line > maxLine) continue;
+        const lineMax = model.getLineMaxColumn(cm.line);
+        const sc = Math.max(1, Math.min(cm.startCol, lineMax));
+        const ec = Math.max(sc, Math.min(cm.endCol, lineMax));
+        if (cm.kind === 'missing') {
+          if (sc < lineMax) {
+            decos.push({
+              range: new monaco.Range(cm.line, sc, cm.line, Math.min(sc + 1, lineMax)),
+              options: { inlineClassName: 'codelab-diff-char-missing' },
+            });
+          } else {
+            decos.push({
+              range: new monaco.Range(cm.line, lineMax, cm.line, lineMax),
+              options: { after: { content: '▏', inlineClassName: 'codelab-diff-char-missing-marker' } },
+            });
+          }
+        } else {
+          const cls = cm.kind === 'extra' ? 'codelab-diff-char-extra' : 'codelab-diff-char-changed';
+          decos.push({
+            range: new monaco.Range(cm.line, sc, cm.line, Math.max(ec, Math.min(sc + 1, lineMax))),
+            options: { inlineClassName: cls },
+          });
+        }
+      }
+      diffDecorations.set(decos);
+      lastDiffDecorationCount = decos.length;
+      return res;
+    }
+
+    function scheduleDiff() {
+      if (!refActive) return;
+      clearTimeout(diffTimer);
+      diffTimer = setTimeout(applyDiffNow, 180);
+    }
+
+    function countVisibleCursors() {
+      const nodes = document.querySelectorAll('.monaco-editor .cursors-layer .cursor');
+      let count = 0;
+      for (const el of nodes) {
+        if (el.closest('[hidden]')) continue;
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) <= 0) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) count++;
+      }
+      return count;
+    }
+
     if (new URLSearchParams(location.search).get('codelabParenProbe') === '1') {
       ed.updateOptions({ readOnly: false });
       window.__codenvCodelabParenProbe = {
@@ -104,10 +693,16 @@
         },
         type(text) { ed.trigger('keyboard', 'type', { text }); return model.getValue(); },
         value() { return model.getValue(); },
+        lineContent(lineNumber) { return model.getLineContent(lineNumber); },
+        position() { return ed.getPosition(); },
+        setPosition(lineNumber, column) { ed.setPosition({ lineNumber, column }); },
+        move(cmd) { ed.trigger('keyboard', cmd, null); return ed.getPosition(); },
+        option(name) { return ed.getRawOptions()[name]; },
         configurations() { return { original: cppOriginalConfiguration, effective: cppEffectiveConfiguration }; },
       };
     }
     let suppress = false;          // 程式自己換內容時不要回報「改過了」
+    let adjustingIndent = false;   // 縮排調整中避免重入
     let path = '';
     let token = '';                // Swift 每次載入給新識別碼，拒收舊檔／舊網頁排著的訊息
     let recoveryTimer = null;
@@ -148,6 +743,7 @@
         suppress = false;
         ed.setScrollTop(0);
         ed.setPosition({ lineNumber: 1, column: 1 });
+        if (refActive) applyDiffNow();
       },
       text() { return { path, text: model.getValue(), token }; },
       offerRecovery(message, restore, discard) {
@@ -158,6 +754,7 @@
         recovery.hidden = false;
         ed.updateOptions({ readOnly: true });
         ed.layout();
+        if (refActive) refEd.layout();
       },
       saved(id, text) {
         if (id !== token) return;
@@ -195,13 +792,112 @@
         });
         monaco.editor.setTheme('codenv');
         ed.updateOptions({ fontFamily: font, fontSize: size });
+        refEd.updateOptions({ fontFamily: font, fontSize: size });
       },
       gotoLine(n) { ed.revealLineInCenter(n); ed.setPosition({ lineNumber: n, column: 1 }); ed.focus(); },
+      // 對照打字：只顯示／隱藏左容器，絕不重建 ed、不換 ed 的 model、不改 token、不改 ed 的 readOnly
+      openRef(title, text, lang) {
+        refTitle = title || '';
+        refTitleEl.textContent = refTitle ? ('範本（唯讀）：' + refTitle) : '範本（唯讀）';
+        const nm = monaco.editor.createModel(text || '', lang || 'plaintext');
+        refEd.setModel(nm);
+        if (refModel) refModel.dispose();
+        refModel = nm;
+        refEd.setScrollTop(0);
+        refEd.setPosition({ lineNumber: 1, column: 1 });
+        refActive = true;
+        refPane.hidden = false;
+        splitter.hidden = false;
+        refEd.layout();
+        ed.layout();
+        applyDiffNow();
+      },
+      closeRef(focusEditor) {
+        const activeEl = document.activeElement;
+        const wasFocusedInside = ed.hasTextFocus()
+          || refEd.hasTextFocus()
+          || (!!activeEl && (refPane.contains(activeEl) || workspace.contains(activeEl)));
+        refActive = false;
+        refTitle = '';
+        refTitleEl.textContent = '';
+        refPane.hidden = true;
+        splitter.hidden = true;
+        clearTimeout(diffTimer);
+        diffDecorations.clear();
+        lastDiffDecorationCount = 0;
+        lastDiffResult = { lastTypedLine: 0, lineMarks: [], charMarks: [], trailingDeletesDropped: 0, trailingDeletes: [] };
+        const nm = monaco.editor.createModel('', 'plaintext');
+        refEd.setModel(nm);
+        if (refModel) refModel.dispose();
+        refModel = nm;
+        ed.layout();
+        const shouldFocus = focusEditor === true || (focusEditor === undefined && wasFocusedInside);
+        if (shouldFocus) {
+          ed.focus();
+        }
+      },
+      refreshDiff() { return applyDiffNow(); },
+      focusRef() { if (refActive) refEd.focus(); },
+      _setF7InterceptForTest(enabled) { f7InterceptDisabledForTest = !enabled; },
+      refState() {
+        return {
+          active: refActive,
+          title: refTitle,
+          refText: refActive ? refModel.getValue() : '',
+          edFocus: ed.hasTextFocus(),
+          refFocus: refEd.hasTextFocus(),
+          edReadOnly: !!ed.getRawOptions().readOnly,
+          refReadOnly: !!refEd.getRawOptions().readOnly,
+          visibleCursors: countVisibleCursors(),
+          diffLineMarks: lastDiffResult.lineMarks,
+          diffCharMarks: lastDiffResult.charMarks,
+          diffDecorationCount: typeof diffDecorations.length === 'number' ? diffDecorations.length : lastDiffDecorationCount,
+          refPaneHidden: !!refPane.hidden,
+          hasCloseButton: !!refCloseBtn,
+          imeComposing,
+          token,
+          editorCount: monaco.editor.getEditors().length,
+        };
+      },
     };
 
     // 改過內容、游標／選取：回報給 Swift（AI 要知道你在看哪一行）
-    ed.onDidChangeModelContent(() => {
-      if (!suppress) { post({ type: 'changed', path, token }); scheduleRecovery(); }
+    ed.onDidChangeModelContent((e) => {
+      if (!suppress && !adjustingIndent && !e.isUndoing && !e.isRedoing && e.changes.length === 1) {
+        const ch = e.changes[0];
+        if (ch.rangeLength === 0 && /^\r?\n[ \t]*$/.test(ch.text)) {
+          const closeLineNum = ch.range.startLineNumber;
+          const closeLineText = model.getLineContent(closeLineNum);
+          if (/^\s*\}\s*$/.test(closeLineText) && ch.range.startColumn > closeLineText.indexOf('}') + 1) {
+            const allLines = model.getLinesContent();
+            const tabSize = model.getOptions().tabSize || 4;
+            const targetIndent = logic.computeCloseBraceEnterIndent(allLines, closeLineNum - 1, tabSize);
+            if (targetIndent !== null) {
+              const newLineNum = closeLineNum + 1;
+              queueMicrotask(() => {
+                if (newLineNum > model.getLineCount()) return;
+                const newLineText = model.getLineContent(newLineNum);
+                if (!/^[ \t]*$/.test(newLineText) || newLineText === targetIndent) return;
+                adjustingIndent = true;
+                try {
+                  ed.executeEdits('codelab-indent', [{
+                    range: new monaco.Range(newLineNum, 1, newLineNum, model.getLineMaxColumn(newLineNum)),
+                    text: targetIndent,
+                  }]);
+                  ed.setPosition({ lineNumber: newLineNum, column: targetIndent.length + 1 });
+                } finally {
+                  adjustingIndent = false;
+                }
+              });
+            }
+          }
+        }
+      }
+      if (!suppress) {
+        post({ type: 'changed', path, token });
+        scheduleRecovery();
+        if (refActive) scheduleDiff();
+      }
     });
     let t = null;
     ed.onDidChangeCursorSelection(() => {
@@ -213,10 +909,14 @@
     });
 
     // 跟舊版 codenv 一樣的快捷鍵：⌘ S／Ctrl+S 存檔、F9 存檔＋檢查、F10 存檔＋執行
-    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => post({ type: 'save', text: model.getValue(), path, token }));
-    ed.addCommand(monaco.KeyMod.WinCtrl | monaco.KeyCode.KeyS, () => post({ type: 'save', text: model.getValue(), path, token }));
-    ed.addCommand(monaco.KeyCode.F9, () => post({ type: 'check', text: model.getValue(), path, token }));
-    ed.addCommand(monaco.KeyCode.F10, () => post({ type: 'run', text: model.getValue(), path, token }));
+    // Monaco 的 addCommand 註冊在共用的快捷鍵服務上（不分編輯器），後註冊的蓋掉先註冊的：
+    // 左邊範本的「什麼都不做」（refEd.addCommand）會被這裡蓋掉，左邊按 ⌘S／F9／F10 反而觸發右邊的存檔／檢查／執行。
+    // 所以這裡自己判斷：目前文字焦點在左邊範本就一律不做事（實測：左邊有焦點按 F9 會跑檢查）。
+    const fromRefPane = () => refActive && refEd.hasTextFocus();
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { if (!fromRefPane()) post({ type: 'save', text: model.getValue(), path, token }); });
+    ed.addCommand(monaco.KeyMod.WinCtrl | monaco.KeyCode.KeyS, () => { if (!fromRefPane()) post({ type: 'save', text: model.getValue(), path, token }); });
+    ed.addCommand(monaco.KeyCode.F9, () => { if (!fromRefPane()) post({ type: 'check', text: model.getValue(), path, token }); });
+    ed.addCommand(monaco.KeyCode.F10, () => { if (!fromRefPane()) post({ type: 'run', text: model.getValue(), path, token }); });
 
     post({ type: 'ready' });
   });

@@ -15,6 +15,113 @@ struct RunningItem: Identifiable, Equatable {
     var pid: Int32? = nil     // 掃程序掃到的才有：停止時用 pid＋啟動時間（since）確認是同一個程序
     var tag: String? = nil    // 用的模型（子代理：指定的或「同上」；指令：看得出叫了外部模型才有，例如 Gemini 4 Hydrogen、Codex gpt-6-luna、Copilot、本機）
     var progressFilePath: String? = nil // Claude Code 背景指令的輸出檔（只供本機右欄讀尾端）
+    var timeoutSeconds: TimeInterval? = nil // 背景 Bash 的上限秒數（從 tool_use input.timeout 毫秒換算；nil 時用預設 30 分）
+}
+
+/// 背景 shell 時間進度條與光環顯示的純邏輯（可單測；不讀 pet-progress）。
+enum BackgroundShellProgress {
+    /// 沒給 timeout 或無法解析時的背景預設上限：30 分鐘（1,800,000 ms）
+    static let defaultTimeoutMs: Double = 1_800_000
+    static let defaultTimeoutSeconds: TimeInterval = 1_800
+    /// 剩不到 10%（已跑 ≥ 90%）進度條變橘色
+    static let warningThreshold: Double = 0.9
+    /// 避免極端數字轉 Int 溢位（10 年）
+    private static let maxDisplaySeconds: TimeInterval = 365 * 10 * 86_400
+
+    struct Snapshot: Equatable {
+        let elapsedSeconds: TimeInterval
+        let timeoutSeconds: TimeInterval
+        let ratio: Double
+        let isWarning: Bool
+        let elapsedMinutes: Int
+        let timeoutMinutes: Int
+        let label: String
+    }
+
+    /// 嘗試解析 Bash tool_use input 的 timeout（毫秒）→ 秒；沒給、布林、0、負數、非數字或非有限數回傳 nil。
+    static func parseOptionalTimeoutSeconds(_ raw: Any?) -> TimeInterval? {
+        guard let raw else { return nil }
+        let ms: Double
+        if let n = raw as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            ms = n.doubleValue
+        } else if let d = raw as? Double {
+            ms = d
+        } else if let i = raw as? Int {
+            ms = Double(i)
+        } else {
+            return nil
+        }
+        guard ms.isFinite, ms > 0 else { return nil }
+        return ms / 1000.0
+    }
+
+    /// 解析 Bash tool_use input 的 timeout（毫秒）→ 秒；無效時退回背景預設 30 分鐘（1800 秒）。
+    static func parseTimeoutSeconds(_ raw: Any?) -> TimeInterval {
+        parseOptionalTimeoutSeconds(raw) ?? defaultTimeoutSeconds
+    }
+
+    /// 進度比例（0.0...1.0）：已跑秒數 ÷ timeout 秒數；小於 0 夾在 0，超過 100% 夾在 1.0。
+    static func ratio(elapsed: TimeInterval, timeout: TimeInterval) -> Double {
+        let effectiveTimeout = (timeout.isFinite && timeout > 0) ? timeout : defaultTimeoutSeconds
+        guard elapsed.isFinite, elapsed > 0 else { return 0 }
+        return min(1.0, max(0.0, elapsed / effectiveTimeout))
+    }
+
+    /// 剩不到 10%（已跑比例 ≥ 90%）變橘色；容忍 IEEE-754 末位誤差（如 0.63 / 0.7）。
+    static func isWarning(ratio: Double) -> Bool {
+        ratio.isFinite && (ratio + 1e-12) >= warningThreshold
+    }
+
+    static func isWarning(elapsed: TimeInterval, timeout: TimeInterval) -> Bool {
+        isWarning(ratio: ratio(elapsed: elapsed, timeout: timeout))
+    }
+
+    static func elapsedMinutes(_ elapsed: TimeInterval) -> Int {
+        guard elapsed.isFinite, elapsed > 0 else { return 0 }
+        return Int(min(elapsed, maxDisplaySeconds) / 60.0)
+    }
+
+    static func timeoutMinutes(_ timeout: TimeInterval) -> Int {
+        let effectiveTimeout = (timeout.isFinite && timeout > 0) ? timeout : defaultTimeoutSeconds
+        return max(1, Int((min(effectiveTimeout, maxDisplaySeconds) / 60.0).rounded()))
+    }
+
+    static func label(elapsed: TimeInterval, timeout: TimeInterval) -> String {
+        let em = elapsedMinutes(elapsed)
+        let tm = timeoutMinutes(timeout)
+        return L("已跑 \(em) 分／上限 \(tm) 分")
+    }
+
+    static func snapshot(elapsed: TimeInterval, timeout: TimeInterval?) -> Snapshot {
+        let effectiveTimeout = (timeout.map { $0.isFinite && $0 > 0 } == true) ? timeout! : defaultTimeoutSeconds
+        let clampedElapsed = (elapsed.isFinite && elapsed > 0) ? elapsed : 0
+        let r = ratio(elapsed: clampedElapsed, timeout: effectiveTimeout)
+        let warn = isWarning(ratio: r)
+        let em = elapsedMinutes(clampedElapsed)
+        let tm = timeoutMinutes(effectiveTimeout)
+        return Snapshot(
+            elapsedSeconds: clampedElapsed,
+            timeoutSeconds: effectiveTimeout,
+            ratio: r,
+            isWarning: warn,
+            elapsedMinutes: em,
+            timeoutMinutes: tm,
+            label: L("已跑 \(em) 分／上限 \(tm) 分")
+        )
+    }
+
+    /// 是否為背景 shell（含外部 agy 等 background + bash 項目）。
+    static func isBackgroundShell(_ item: RunningItem?) -> Bool {
+        guard let item else { return false }
+        return item.background && item.kind == "bash"
+    }
+
+    /// 是否應顯示執行中光環：僅背景 shell 且非停止中；main、前景 bash、子代理與閒置格標題不顯示。
+    static func shouldShowHalo(item: RunningItem?, stopping: Set<String>) -> Bool {
+        guard let item, isBackgroundShell(item) else { return false }
+        return !stopping.contains(item.id)
+    }
 }
 
 struct GitInfo: Equatable {
@@ -35,8 +142,20 @@ final class SessionActivity: ObservableObject {
     /// 聊天室現在用的模型名字（ChatPane 換模型時更新；跟輸入框右下角的按鈕同一個名字）
     @Published private(set) var modelNames: [UUID: String] = [:]
     func setModel(_ id: UUID, _ name: String) { if modelNames[id] != name { modelNames[id] = name } }
+    struct BackgroundTimeoutRecord: Equatable {
+        let toolUseID: String
+        let key: String
+        let command: String
+        let timeout: TimeInterval
+        let isBackground: Bool
+        var consumed: Bool = false
+        var scannedConsumed: Bool = false
+    }
+
     /// 丟到背景跑的 Bash：事件只給描述，指令本身只有 tool_use 看得到；先記下「描述 → 指令」，背景清單出現時拿來判斷有沒有叫外部模型
     private var backgroundCommands: [UUID: [String: String]] = [:]
+    /// Bash tool_use 的 timeout（毫秒已換算為秒）：依提交順序保存，讓同描述的並行背景 Bash 依序配對不互蓋
+    private var backgroundTimeouts: [UUID: [BackgroundTimeoutRecord]] = [:]
     /// 子代理：描述 → 它的模型標籤（子代理丟到背景之後，背景清單只剩描述，標籤靠這個找回來）
     private var agentTags: [UUID: [String: String]] = [:]
 
@@ -48,6 +167,48 @@ final class SessionActivity: ObservableObject {
         let head = flat(desc.trimmingCharacters(in: CharacterSet(charactersIn: "…").union(.whitespacesAndNewlines)))
         guard head.count >= 8 else { return nil }
         return m.values.first { flat($0).hasPrefix(head) }
+    }
+
+    private static func timeoutRecordMatches(_ rec: BackgroundTimeoutRecord, desc: String, command: String?, head: String) -> Bool {
+        if rec.key == desc { return true }
+        if let cmd = command, !cmd.isEmpty, (rec.key == cmd || rec.command == cmd) { return true }
+        guard head.count >= 8 else { return false }
+        func flat(_ s: String) -> String { s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+        if !rec.command.isEmpty, flat(rec.command).hasPrefix(head) { return true }
+        return flat(rec.key).hasPrefix(head)
+    }
+
+    /// 供 background_tasks_changed 新出現任務消費對應 timeout（FIFO）：
+    /// 1) 優先消費最早未消費且 run_in_background==true 的吻合記錄（並行同描述不互蓋）
+    /// 2) 其次消費最新未消費的前景記錄（如 Ctrl+B 轉背景）
+    /// 3) 最後回退到最新一筆已消費的吻合記錄；對不上回 nil（由呼叫端退回預設 30 分）
+    static func consumeTimeout(_ desc: String, command: String? = nil, from records: inout [BackgroundTimeoutRecord]) -> TimeInterval? {
+        func flat(_ s: String) -> String { s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+        let head = flat(desc.trimmingCharacters(in: CharacterSet(charactersIn: "…").union(.whitespacesAndNewlines)))
+        if let idx = records.firstIndex(where: { $0.isBackground && !$0.consumed && timeoutRecordMatches($0, desc: desc, command: command, head: head) }) {
+            records[idx].consumed = true
+            return records[idx].timeout
+        }
+        if let idx = records.lastIndex(where: { !$0.isBackground && !$0.consumed && timeoutRecordMatches($0, desc: desc, command: command, head: head) }) {
+            records[idx].consumed = true
+            return records[idx].timeout
+        }
+        if let idx = records.lastIndex(where: { timeoutRecordMatches($0, desc: desc, command: command, head: head) }) {
+            return records[idx].timeout
+        }
+        return nil
+    }
+
+    /// 供 ProcessScan 掃到的新外部背景程序按 FIFO 消費 timeout（獨立於 background_tasks_changed 的 consumed 旗標，不互干擾）：
+    /// 兩個同指令程序依啟動先後各自取得對應 timeout；全數已消費時退回最後一筆吻合記錄，對不上回 nil（退回預設 30 分）。
+    static func consumeScannedTimeout(_ desc: String, command: String? = nil, from records: inout [BackgroundTimeoutRecord]) -> TimeInterval? {
+        func flat(_ s: String) -> String { s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+        let head = flat(desc.trimmingCharacters(in: CharacterSet(charactersIn: "…").union(.whitespacesAndNewlines)))
+        if let idx = records.firstIndex(where: { !$0.scannedConsumed && timeoutRecordMatches($0, desc: desc, command: command, head: head) }) {
+            records[idx].scannedConsumed = true
+            return records[idx].timeout
+        }
+        return records.last(where: { timeoutRecordMatches($0, desc: desc, command: command, head: head) })?.timeout
     }
 
     /// 從指令文字看得出它叫了哪個外部模型（看不出來就 nil）
@@ -130,14 +291,85 @@ final class SessionActivity: ObservableObject {
         return alias[m] ?? m
     }
 
-    /// 測試用（--state-dir 才會被呼叫）：塞假的背景項目，拍「正在跑」版面用。第 1 個背景 shell、第 2 個外部 agy，其餘是 shell
-    func injectFakeForTest(_ id: UUID, count: Int) {
+    struct FakeBackgroundShellSpec: Equatable {
+        var text: String
+        var elapsedSeconds: TimeInterval
+        var timeoutSeconds: TimeInterval?
+        var tag: String? = nil
+        var pid: Int32? = nil
+    }
+
+    /// 解析測試參數 `<elapsedSec>[/<timeoutMs>[/<kindOrLabel>]]`（多筆用逗號分開）。
+    /// 例如：`900/1800000,1620/1800000/agy`；timeoutMs 填 `default`、空字串或省略表示使用預設 30 分鐘。
+    static func parseFakeSpecs(_ raw: String) -> [FakeBackgroundShellSpec]? {
+        let entries = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !entries.isEmpty else { return nil }
+        var out: [FakeBackgroundShellSpec] = []
+        for (idx, entry) in entries.enumerated() {
+            let parts = entry.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard let elapsed = Double(parts[0]), elapsed.isFinite, elapsed >= 0 else { return nil }
+            let timeoutSec: TimeInterval?
+            if parts.count >= 2, !parts[1].isEmpty, parts[1].lowercased() != "default" {
+                if let ms = Double(parts[1]) {
+                    timeoutSec = BackgroundShellProgress.parseTimeoutSeconds(ms)
+                } else {
+                    timeoutSec = BackgroundShellProgress.parseTimeoutSeconds(parts[1])
+                }
+            } else {
+                timeoutSec = nil
+            }
+            let kindOrLabel = parts.count >= 3 ? parts[2] : ""
+            if kindOrLabel.lowercased() == "agy" {
+                out.append(FakeBackgroundShellSpec(
+                    text: "agy -p Carbon fixes second round",
+                    elapsedSeconds: elapsed,
+                    timeoutSeconds: timeoutSec,
+                    tag: "Gemini 4 Carbon・high",
+                    pid: 1
+                ))
+            } else {
+                let text = kindOrLabel.isEmpty ? "sleep 600 # \(idx)" : kindOrLabel
+                out.append(FakeBackgroundShellSpec(
+                    text: text,
+                    elapsedSeconds: elapsed,
+                    timeoutSeconds: timeoutSec,
+                    tag: Self.externalModel(in: text),
+                    pid: nil
+                ))
+            }
+        }
+        return out
+    }
+
+    /// 測試用（--state-dir 才會被呼叫）：塞假的背景項目，拍「正在跑」版面用。第 1 個背景 shell、第 2 個外部 agy，其餘是 shell。
+    /// 可選傳 elapsedSeconds（已跑秒數）與 timeoutSeconds（上限秒數，nil 使用預設 30 分鐘）。
+    func injectFakeForTest(_ id: UUID, count: Int, elapsedSeconds: TimeInterval? = nil, timeoutSeconds: TimeInterval? = nil) {
         var list: [RunningItem] = []
         for n in 0..<count {
-            if n == 1 { list.append(RunningItem(id: "fake\(n)", text: "agy -p Argon fixes second round", since: Date().addingTimeInterval(-200), background: true, kind: "bash", pid: 1, tag: "Gemini 4 Argon・high")) }
-            else { list.append(RunningItem(id: "fake\(n)", text: "sleep 600 # \(n)", since: Date().addingTimeInterval(-Double(30 + n * 20)), background: true, kind: "bash")) }
+            let elapsed = elapsedSeconds ?? (n == 1 ? 200 : Double(30 + n * 20))
+            if n == 1 {
+                list.append(RunningItem(id: "fake\(n)", text: "agy -p Carbon fixes second round", since: Date().addingTimeInterval(-elapsed), background: true, kind: "bash", pid: 1, tag: "Gemini 4 Carbon・high", timeoutSeconds: timeoutSeconds))
+            } else {
+                list.append(RunningItem(id: "fake\(n)", text: "sleep 600 # \(n)", since: Date().addingTimeInterval(-elapsed), background: true, kind: "bash", timeoutSeconds: timeoutSeconds))
+            }
         }
         background[id] = list
+    }
+
+    /// 測試用（--state-dir 才會被呼叫）：依明確規格塞入多筆假背景 shell（各自指定已跑秒數與 timeout）。
+    func injectFakeBackgroundShellsForTest(_ id: UUID, specs: [FakeBackgroundShellSpec]) {
+        background[id] = specs.enumerated().map { n, spec in
+            RunningItem(
+                id: "fake-bg-\(n)",
+                text: spec.text,
+                since: Date().addingTimeInterval(-spec.elapsedSeconds),
+                background: true,
+                kind: "bash",
+                pid: spec.pid,
+                tag: spec.tag ?? Self.externalModel(in: spec.text),
+                timeoutSeconds: spec.timeoutSeconds
+            )
+        }
     }
 
     /// 測試用（--state-dir + CODENV_FAKE_RUNNING=badges 才會被呼叫）：塞一組涵蓋各外部模型 CLI 徽章的假列，拍「正在跑」版面用。
@@ -212,6 +444,9 @@ final class SessionActivity: ObservableObject {
     func unregister(_ id: UUID) {
         pidProviders[id] = nil
         stopHandlers[id] = nil
+        backgroundCommands[id] = nil
+        backgroundTimeouts[id] = nil
+        agentTags[id] = nil
         if scanned[id] != nil { scanned[id] = nil }
         if pidProviders.isEmpty { scanTimer?.invalidate(); scanTimer = nil }
     }
@@ -239,11 +474,19 @@ final class SessionActivity: ObservableObject {
                 var next: [UUID: [RunningItem]] = [:]
                 for (pid, id) in owners where self.pidProviders[id] != nil {   // 掃描途中被取消登記的不寫回
                     let old = Dictionary((self.scanned[id] ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                    next[id] = (found[pid] ?? []).map { p in
-                        let key = "proc-\(p.pid)-\(Int(p.started.timeIntervalSince1970 * 1_000_000))"
-                        return old[key] ?? RunningItem(id: key, text: p.command, since: p.started, background: true, kind: "bash", pid: p.pid,
-                                                      tag: Self.externalModel(in: p.command) ?? (p.command.split(separator: " ").first.map { ($0 as NSString).lastPathComponent }))
+                    var recs = self.backgroundTimeouts[id] ?? []
+                    let hadRecs = self.backgroundTimeouts[id] != nil
+                    let sortedFound = (found[pid] ?? []).sorted {
+                        $0.started != $1.started ? $0.started < $1.started : $0.pid < $1.pid
                     }
+                    next[id] = sortedFound.map { p in
+                        let key = "proc-\(p.pid)-\(Int(p.started.timeIntervalSince1970 * 1_000_000))"
+                        if let existing = old[key] { return existing }
+                        return RunningItem(id: key, text: p.command, since: p.started, background: true, kind: "bash", pid: p.pid,
+                                           tag: Self.externalModel(in: p.command) ?? (p.command.split(separator: " ").first.map { ($0 as NSString).lastPathComponent }),
+                                           timeoutSeconds: Self.consumeScannedTimeout(p.command, command: p.command, from: &recs))
+                    }
+                    if hadRecs { self.backgroundTimeouts[id] = recs }
                 }
                 if next != self.scanned { self.scanned = next }
             }
@@ -312,8 +555,25 @@ final class SessionActivity: ObservableObject {
                 switch name {
                 case "Bash":
                     let command = (input["command"] as? String) ?? ""
+                    let rawDesc = input["description"] as? String
+                    let key = (rawDesc?.isEmpty == false ? rawDesc! : command)
+                    let isBg = input["run_in_background"] as? Bool == true
+                    if !key.isEmpty {
+                        var recs = backgroundTimeouts[id] ?? []
+                        if !recs.contains(where: { $0.toolUseID == tid }) {
+                            recs.append(BackgroundTimeoutRecord(
+                                toolUseID: tid,
+                                key: key,
+                                command: command,
+                                timeout: BackgroundShellProgress.parseTimeoutSeconds(input["timeout"]),
+                                isBackground: isBg
+                            ))
+                            if recs.count > 100 { recs.removeFirst(recs.count - 100) }
+                            backgroundTimeouts[id] = recs
+                        }
+                    }
                     // 丟到背景跑的會馬上有結果，之後改由背景清單顯示（背景清單只有描述，先記下指令）
-                    if input["run_in_background"] as? Bool == true {
+                    if isBg {
                         if !command.isEmpty {
                             var m = backgroundCommands[id] ?? [:]
                             if m.count > 100 { m.removeAll() }
@@ -350,6 +610,8 @@ final class SessionActivity: ObservableObject {
             case "background_tasks_changed":
                 let old = Dictionary((background[id] ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 let tasks = (o["tasks"] as? [[String: Any]]) ?? []
+                var timeoutRecords = backgroundTimeouts[id] ?? []
+                let hadTimeoutRecords = backgroundTimeouts[id] != nil
                 background[id] = tasks.compactMap { t in
                     guard let tid = t["task_id"] as? String, t["ambient"] as? Bool != true else { return nil }
                     let type = t["task_type"] as? String ?? ""
@@ -359,11 +621,20 @@ final class SessionActivity: ObservableObject {
                     let outputPath = ["output_file", "output_path", "outputFile", "outputPath"]
                         .compactMap { t[$0] as? String }
                         .first { Self.isLocalProgressPath($0, project: directory) }
+                    let kind = type == "local_bash" ? "bash" : (type == "local_agent" ? "agent" : type)
+                    let timeoutSeconds: TimeInterval? = kind == "bash"
+                        ? (BackgroundShellProgress.parseOptionalTimeoutSeconds(t["timeout"])
+                            ?? old[tid]?.timeoutSeconds
+                            ?? Self.consumeTimeout(desc, command: command, from: &timeoutRecords)
+                            ?? BackgroundShellProgress.defaultTimeoutSeconds)
+                        : nil
                     return RunningItem(id: tid, text: desc, since: old[tid]?.since ?? Date(), background: true,
-                                       kind: type == "local_bash" ? "bash" : (type == "local_agent" ? "agent" : type),
+                                       kind: kind,
                                        tag: type == "local_bash" ? Self.externalModel(in: command) : (type == "local_agent" ? old[tid]?.tag ?? agentTags[id]?[desc] ?? L("同上") : nil),
-                                       progressFilePath: outputPath)
+                                       progressFilePath: outputPath,
+                                       timeoutSeconds: timeoutSeconds)
                 }
+                if hadTimeoutRecords { backgroundTimeouts[id] = timeoutRecords }
             case "vcs_state_changed":
                 if let directory { refreshGit(directory) }
             default: break
@@ -385,6 +656,9 @@ final class SessionActivity: ObservableObject {
         if foreground[id]?.isEmpty == false { foreground[id] = [] }
         if background[id]?.isEmpty == false { background[id] = [] }
         if scanned[id]?.isEmpty == false { scanned[id] = [] }
+        backgroundCommands[id] = nil
+        backgroundTimeouts[id] = nil
+        agentTags[id] = nil
     }
 
     /// git status 跑一次（背景），拿分支、跟遠端差幾個、改過幾個檔案
@@ -520,15 +794,63 @@ enum RunningActivitySummary {
 
 /// 用量欄位裡，上下文下面那幾行
 struct ActivityBlock: View {
+    struct BackgroundShellLayoutMetric: Equatable {
+        var id: String
+        var name: String = ""
+        var rowFrame: CGRect?
+        var haloFrame: CGRect?
+        var barTrackFrame: CGRect?
+        var barFillFrame: CGRect?
+        var ratio: Double?
+        var isWarning: Bool?
+        var label: String?
+        var hasHalo: Bool?
+        var elapsedSeconds: TimeInterval?
+        var timeoutSeconds: TimeInterval?
+
+        mutating func merge(_ other: BackgroundShellLayoutMetric) {
+            if !other.name.isEmpty { name = other.name }
+            if let v = other.rowFrame { rowFrame = v }
+            if let v = other.haloFrame { haloFrame = v }
+            if let v = other.barTrackFrame { barTrackFrame = v }
+            if let v = other.barFillFrame { barFillFrame = v }
+            if let v = other.ratio { ratio = v }
+            if let v = other.isWarning { isWarning = v }
+            if let v = other.label { label = v }
+            if let v = other.hasHalo { hasHalo = v }
+            if let v = other.elapsedSeconds { elapsedSeconds = v }
+            if let v = other.timeoutSeconds { timeoutSeconds = v }
+        }
+    }
+
+    struct ActivityProbePreferenceKey: PreferenceKey {
+        static var defaultValue: [String: BackgroundShellLayoutMetric] = [:]
+        static func reduce(value: inout [String: BackgroundShellLayoutMetric], nextValue: () -> [String: BackgroundShellLayoutMetric]) {
+            for (k, v) in nextValue() {
+                if var existing = value[k] {
+                    existing.merge(v)
+                    value[k] = existing
+                } else {
+                    value[k] = v
+                }
+            }
+        }
+    }
+
+    /// 僅測試探針（--render-activity-pair 或單測）開啟，正式環境為 false、不掛額外 GeometryReader。
+    static var probeEnabled = false
+    static let probeCoordinateSpace = "activity-block-probe"
+
     @Environment(\.uiScale) private var s
     @ObservedObject var store: Store
-    @ObservedObject var activity = SessionActivity.shared
+    @ObservedObject var activity: SessionActivity
     @ObservedObject var progress: RunningActivityProgressModel
     private let precomputedAggregated: [RunningActivityEntry]?
     private let tick = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
 
-    init(store: Store, progress: RunningActivityProgressModel = RunningActivityProgressModel(), aggregated: [RunningActivityEntry]? = nil) {
+    init(store: Store, activity: SessionActivity = .shared, progress: RunningActivityProgressModel = RunningActivityProgressModel(), aggregated: [RunningActivityEntry]? = nil) {
         self.store = store
+        self.activity = activity
         self.progress = progress
         self.precomputedAggregated = aggregated
     }
@@ -626,19 +948,61 @@ struct ActivityBlock: View {
             ForEach(Array(items.enumerated()), id: \.element.id) { i, l in
                 let last = i == items.count - 1
                 let pad = last ? "   " : "│  "
+                let isBgShell = BackgroundShellProgress.isBackgroundShell(l.item)
+                let showHalo = BackgroundShellProgress.shouldShowHalo(item: l.item, stopping: activity.stopping)
+                let bgProgress: BackgroundShellProgress.Snapshot? = isBgShell
+                    ? BackgroundShellProgress.snapshot(elapsed: l.since.map { now.timeIntervalSince($0) } ?? 0, timeout: l.item?.timeoutSeconds)
+                    : nil
+                let lineHeight = max(14, ceil(12 * s))
                 // 點一下這一列＝跳到跑它的那一格（在獨立視窗裡的把那個視窗叫到前面）；右邊的 ✕ 停掉它（掃到的外部程序、背景指令才有）
                 VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .center, spacing: 4) {
                     // 點跳格只套在左邊的文字區（名字、狀態、指令），不套在整列外層：✕ 按鈕不是它的子視圖，點 ✕ 不會同時跳格
-                    Text((last ? "└─ " : "├─ ") + l.name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(l.name).layoutPriority(1)   // 不讓右邊的空白先把它擠成 she…
+                    Text((last ? "└─ " : "├─ ") + l.name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(l.name).layoutPriority(2)   // 不讓右邊的空白或進度條先把它擠成 she…
                         .contentShape(Rectangle()).onTapGesture { store.show(id) }
-                    // 高度固定 14：外層 ScrollView 撐高時，Color.clear 會把多出來的高度吃掉、列與列之間被撐開
-                    Color.clear.frame(minWidth: 0, maxWidth: .infinity).frame(height: 14).contentShape(Rectangle()).onTapGesture { store.show(id) }
+                    if showHalo {
+                        PulseHalo(color: .green, size: 12 * s)
+                            .layoutPriority(2)
+                            .accessibilityIdentifier("bgShellHalo-\(l.id)")
+                            .background(probeFrame(id: l.id) { rect in
+                                BackgroundShellLayoutMetric(id: l.id, haloFrame: rect)
+                            })
+                            .contentShape(Rectangle()).onTapGesture { store.show(id) }
+                    }
+                    if let bgProgress {
+                        BackgroundShellProgressBarView(
+                            ratio: bgProgress.ratio,
+                            isWarning: bgProgress.isWarning,
+                            label: bgProgress.label,
+                            scale: s,
+                            itemID: l.id,
+                            probeEnabled: Self.probeEnabled
+                        )
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .frame(height: lineHeight)
+                        .contentShape(Rectangle()).onTapGesture { store.show(id) }
+                    } else {
+                        // 高度固定 14：外層 ScrollView 撐高時，Color.clear 會把多出來的高度吃掉、列與列之間被撐開
+                        Color.clear.frame(minWidth: 0, maxWidth: .infinity).frame(height: 14).contentShape(Rectangle()).onTapGesture { store.show(id) }
+                    }
                     if let it = l.item, activity.canStop(it) {
                         Button { confirmStop(it, conversation: id) } label: { Image(systemName: "xmark.circle").font(.system(size: 11 * s)) }
                             .buttonStyle(.plain).foregroundStyle(.tertiary).help(L("停止這個工作"))
                     }
                 }
+                .background(probeFrame(id: l.id) { rect in
+                    BackgroundShellLayoutMetric(
+                        id: l.id,
+                        name: l.name,
+                        rowFrame: rect,
+                        ratio: bgProgress?.ratio,
+                        isWarning: bgProgress?.isWarning,
+                        label: bgProgress?.label,
+                        hasHalo: showHalo,
+                        elapsedSeconds: bgProgress?.elapsedSeconds,
+                        timeoutSeconds: bgProgress?.timeoutSeconds
+                    )
+                })
                 HStack(spacing: 0) {       // 間距 0：沒有圖示的列，「背景」才跟下一行的指令對齊
                     // 模型圖示接在樹狀線後面，欄位窄時只留圖示
                     Text(pad).fixedSize()
@@ -694,11 +1058,87 @@ struct ActivityBlock: View {
         if s < 3600 { return "\(s / 60)m \(s % 60)s" }
         return "\(s / 3600)h \(s % 3600 / 60)m"
     }
+
+    @ViewBuilder private func probeFrame(id: String, make: @escaping (CGRect) -> BackgroundShellLayoutMetric) -> some View {
+        if Self.probeEnabled {
+            GeometryReader { g in
+                Color.clear.preference(
+                    key: ActivityProbePreferenceKey.self,
+                    value: [id: make(g.frame(in: .named(Self.probeCoordinateSpace)))]
+                )
+            }
+        }
+    }
+}
+
+/// 背景 shell 行內時間進度條（固定在既有 14pt 行高內，不撐高列高）：進度條＋「已跑 X 分／上限 Y 分」。
+struct BackgroundShellProgressBarView: View {
+    let ratio: Double
+    let isWarning: Bool
+    let label: String
+    var scale: CGFloat = 1
+    var itemID: String = ""
+    var probeEnabled: Bool = false
+
+    private var fillColor: Color { isWarning ? .orange : .green }
+    private var trackColor: Color { Color.primary.opacity(0.16) }
+
+    var body: some View {
+        let clamped = min(1.0, max(0.0, ratio.isFinite ? ratio : 0))
+        let barHeight = max(4, 4.5 * scale)
+        let rowHeight = max(14, ceil(12 * scale))
+        HStack(alignment: .center, spacing: 4 * scale) {
+            GeometryReader { g in
+                let w = max(0, g.size.width)
+                let fillW = w * CGFloat(clamped)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(trackColor)
+                        .frame(width: w, height: barHeight)
+                        .accessibilityIdentifier("bgShellProgressTrack-\(itemID)")
+                        .background(probeBox(isFill: false))
+                    Capsule()
+                        .fill(fillColor)
+                        .frame(width: fillW, height: barHeight)
+                        .opacity(fillW > 0 ? 1 : 0)
+                        .accessibilityIdentifier("bgShellProgressFill-\(itemID)")
+                        .background(probeBox(isFill: true))
+                }
+                .frame(width: w, height: barHeight, alignment: .leading)
+                .frame(maxHeight: .infinity, alignment: .center)
+            }
+            .frame(minWidth: 28 * scale, maxWidth: .infinity)
+            .frame(height: rowHeight)
+            Text(label)
+                .font(InterfaceFont.swiftUIFont(size: 9 * scale))
+                .monospacedDigit()
+                .foregroundStyle(isWarning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.tertiary))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+                .accessibilityIdentifier("bgShellProgressLabel-\(itemID)")
+        }
+        .frame(height: rowHeight)
+    }
+
+    @ViewBuilder private func probeBox(isFill: Bool) -> some View {
+        if probeEnabled {
+            GeometryReader { g in
+                let rect = g.frame(in: .named(ActivityBlock.probeCoordinateSpace))
+                Color.clear.preference(
+                    key: ActivityBlock.ActivityProbePreferenceKey.self,
+                    value: [itemID: isFill
+                        ? ActivityBlock.BackgroundShellLayoutMetric(id: itemID, barFillFrame: rect)
+                        : ActivityBlock.BackgroundShellLayoutMetric(id: itemID, barTrackFrame: rect)]
+                )
+            }
+        }
+    }
 }
 
 
 /// 「正在跑」的模型標籤：廠商圖示（跟上下文欄、用量欄同一套 ModelTab 圖示）＋簡稱，文字裡不寫廠商名字
-/// Gemini 4 Argon → Argon、Gemini 4 Hydrogen・high → Hydrogen・high、Gemini 4 Neon・xhigh → Neon・xhigh、舊的 Gemini 3.8 Flash・high仍保留名稱、
+/// Gemini 4 Carbon → Carbon、Gemini 4 Hydrogen・high → Hydrogen・high、Gemini 4 Neon・xhigh → Neon・xhigh、舊的 Gemini 3.8 Flash・high仍保留名稱、
 /// Codex gpt-6-luna → Luna 6、Claude Opus 5.5（agy 跑的 Claude）→ Claude 圖示＋Opus 5.5、
 /// DeepSeek deepseek-flash → Flash、Qwen qwen4-max → Qwen4 Max、
 /// Copilot／DeepSeek／Qwen／Groq／Gemini（無型號）→ 只有圖示。認不出來的照原字串，沒有圖示
@@ -712,7 +1152,7 @@ enum ModelBadge {
         if t == L("本機") { return (.local, t) }
         if lower == "gemfree" { return (.gemini, "") }
         if lower.hasPrefix("gemini") {
-            // 只有一個整數版本號又接著名字（4 Argon）：版本號省略；3.8 Flash 這種小數版本保留
+            // 只有一個整數版本號又接著名字（4 Carbon）：版本號省略；3.8 Flash 這種小數版本保留
             let r = rest("gemini").trimmingCharacters(in: CharacterSet(charactersIn: "- "))
             return (.gemini, r.replacingOccurrences(of: #"^\d+[\s-]+(?=\D)"#, with: "", options: .regularExpression))
         }

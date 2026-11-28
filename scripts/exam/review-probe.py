@@ -211,7 +211,7 @@ class C175:
         self.check("預設關閉情境確有已追蹤 Git 變更", diff.returncode, 1)
         result = self.call(collab, ["step", "s-default", "完成"], fake_result="ERROR")
         self.check("預設關閉步驟完成 exit code", result.returncode, 0)
-        self.check("預設關閉時沒有送阿公審查", "已送阿公審查" in result.stdout, False)
+        self.check("預設關閉時沒有送 Carbon 審查", "已送 Carbon 審查" in result.stdout, False)
         status = self.status(collab, "s-default")
         self.check("預設關閉且有 Git 變更仍直接完成", status.get("state"), "done")
         self.check("預設關閉不增加退回次數", status.get("rejectCount"), 0)
@@ -231,7 +231,7 @@ class C175:
         result = self.call(collab, ["step", step_id, "完成"], fake_result="PASS", enabled="1")
         self.check(f"Git 變更觸發審查（{'已提交' if committed else '未提交'}）exit code", result.returncode, 0)
         self.check(f"Git 變更觸發審查（{'已提交' if committed else '未提交'}）有送審回報",
-                   "已送阿公審查" in result.stdout, True)
+                   "已送 Carbon 審查" in result.stdout, True)
         status = self.status(collab, step_id)
         status = self.wait_for_review_end(collab, step_id, status)
         self.check(f"Git 變更審查 PASS 後狀態（{'已提交' if committed else '未提交'}）", status.get("state"), "done")
@@ -243,7 +243,7 @@ class C175:
         diff = subprocess.run(["git", "-C", str(repo), "diff", "--quiet", base, "--"], capture_output=True)
         self.check("無變更情境相對 reviewBase 沒有 diff", diff.returncode, 0)
         result = self.call(collab, ["step", "s-no-change", "完成"], fake_result="ERROR", enabled="1")
-        self.check("無 Git 變更不觸發阿公審查", "已送阿公審查" in result.stdout, False)
+        self.check("無 Git 變更不觸發 Carbon 審查", "已送 Carbon 審查" in result.stdout, False)
         status = self.status(collab, "s-no-change")
         self.check("無 Git 變更步驟直接完成", status.get("state"), "done")
         self.check("無 Git 變更不增加退回次數", status.get("rejectCount"), 0)
@@ -264,13 +264,13 @@ class C175:
             result = self.call(collab, ["step", step_id, "完成"], fake_result="ERROR", enabled="1")
             if step_id == "s-accept":
                 self.check("最後的使用者驗收步驟完成時沒有送審",
-                           "已送阿公審查" in result.stdout, False)
+                           "已送 Carbon 審查" in result.stdout, False)
                 status = self.status(collab, step_id, report=False)
                 observed_state = status.get("state")
                 self.check("使用者驗收步驟完成後沒有進 reviewing",
                            isinstance(observed_state, str) and observed_state != "reviewing", True)
             else:
-                self.check(f"排除步驟 {step_id} 不送阿公審查", "已送阿公審查" in result.stdout, False)
+                self.check(f"排除步驟 {step_id} 不送 Carbon 審查", "已送 Carbon 審查" in result.stdout, False)
                 status = self.status(collab, step_id)
                 self.check(f"排除步驟 {step_id} 不進 reviewing", status.get("state") != "reviewing", True)
                 self.check(f"排除步驟 {step_id} 狀態", status.get("state"), expected_state)
@@ -325,7 +325,7 @@ class C175:
         delivery_results = self.delivery_scenario()
         pass_results = self.pass_scenario()
         reject_results = self.reject_scenario()
-        print("ERROR 判定：07-3 規格／阿公審查只對 REJECT 遞增 rejectCount；probe 說明明定 ERROR 回 doing 且不加次數，現況 doing／0 符合該預期。")
+        print("ERROR 判定：07-3 規格／Carbon 審查只對 REJECT 遞增 rejectCount；probe 說明明定 ERROR 回 doing 且不加次數，現況 doing／0 符合該預期。")
         return (default_results, git_working_results, git_committed_results, no_change_results,
                 exclusion_results, error_results, delivery_results, pass_results, reject_results)
 

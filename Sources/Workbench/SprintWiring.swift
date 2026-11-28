@@ -114,7 +114,7 @@ final class SprintRunner {
         \(usageLines())
 
         請你：
-        1. 規劃可以消耗額度、而且真的有用的工作（待辦、尚未驗收的功能、審查、補測試、寫文件、整理……），挑能在重置前做完或做到一個安全停點的。大量讀程式、批次、審查優先交給 Codex／Copilot／agy 聊天室（不花 Claude 額度，但這次的目的是用掉快重置的額度，所以 Claude 這邊也要真的用）；難題交給 Astra（Codex gpt-6-astra）或 Argon（agy gemini-4-argon-high，一次只問一份）；不用 Opus、不用 Fable。
+        1. 規劃可以消耗額度、而且真的有用的工作（待辦、尚未驗收的功能、審查、補測試、寫文件、整理……），挑能在重置前做完或做到一個安全停點的。大量讀程式、批次、審查優先交給 Codex／Copilot／agy 聊天室（不花 Claude 額度，但這次的目的是用掉快重置的額度，所以 Claude 這邊也要真的用）；難題交給 Astra（Codex gpt-6-astra）或 Carbon（agy gemini-4-carbon-high，一次只問一份）；不用 Opus、不用 Fable。
         2. 先登記目標：`codenv-todo sprint goal "<這次衝刺的工作目標，一兩句>"`；之後每做完一件用 `codenv-todo sprint note "<做了什麼>"` 回報進度（使用者回來會在 codenv 右欄看到）。
         3. 規矩：只做本機、可還原的事，改動留在分支或工作區並 commit；不 push、不出版、不寄信發文、不刪使用者的檔案、不動設定檔。遇到需要使用者決定的事就記在 note 跳過，換下一件，不要停下來等。
         4. 做完一件就接著下一件，不要閒著；codenv 會在你閒置時提醒你繼續。

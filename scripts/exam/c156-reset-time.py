@@ -8,7 +8,6 @@ from pathlib import Path
 DISPLAY_NAMES = {
     "Gemini · 5 hours": "Gemini 5 小時",
     "Gemini · 7 days": "Gemini 每週",
-    "Gemini 4 Argon · 7 days": "Argon 每週",
     "Claude & GPT · 5 hours": "agy Claude 5 小時",
     "Claude & GPT · 7 days": "agy Claude 每週",
 }
@@ -16,6 +15,7 @@ MASKS = {
     "alpha.account@example.test": "alp***@example.test",
     "bravo.account@example.test": "bra***@example.test",
 }
+# 仍刻意於 Magpie fixture 保留已移除的 Gemini 4 Argon · 7 days，驗證讀取時靜默略過且不污染 Gemini 池
 REMAINING = {
     "alpha.account@example.test": {
         "Gemini · 5 hours": 82,
@@ -152,6 +152,8 @@ def verify(text_path, png_path, accounts_path, expectation_path, fake_agy_log):
         assert email not in "\n".join(lines), "輸出洩漏 fixture email"
         for window in account["windows"]:
             name = window["name"]
+            if name not in expected["displayNames"]:
+                continue
             display_name = expected["displayNames"][name]
             reset_at = parse_date(window["resetsAt"])
             display = reset_display(reset_at, now)
@@ -179,8 +181,9 @@ def verify(text_path, png_path, accounts_path, expectation_path, fake_agy_log):
     joined = "\n".join(lines)
     assert "alpha.account@example.test" not in joined and "bravo.account@example.test" not in joined, lines
     assert "下一次回補" not in joined and "帳號 帳號" not in joined, lines
+    assert "Argon" not in joined and "argon" not in joined.lower(), lines
     assert not Path(fake_agy_log).exists(), "測試期間呼叫了假 agy，應由 usage fake 完成"
-    print("斷言通過：兩帳號遮罩、五個窗口的逐帳號與平均回補字串依 fixtureNow 精確比對、帳號 reset 不合併、無 agy 呼叫")
+    print("斷言通過：兩帳號遮罩、四個窗口的逐帳號與平均回補字串依 fixtureNow 精確比對、已移除 Argon 靜默略過、帳號 reset 不合併、無 agy 呼叫")
     print("實際輸出涵蓋相對日期：" + "／".join(sorted(category_set)))
 
 

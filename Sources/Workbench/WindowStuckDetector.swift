@@ -862,7 +862,49 @@ struct WindowDiagExtendedFields: Equatable, Sendable {
     var cgAll: WindowDiagCGAllInfo?
 }
 
+struct WindowDiagSpaceSheetInfo: Equatable, Sendable {
+    var windowNumber: Int
+    var className: String
+    var isOnActiveSpace: Bool
+    var occVisible: Bool?
+    var wsOnscreen: Bool?
+
+    init(
+        windowNumber: Int,
+        className: String,
+        isOnActiveSpace: Bool,
+        occVisible: Bool? = nil,
+        wsOnscreen: Bool? = nil
+    ) {
+        self.windowNumber = windowNumber
+        self.className = className
+        self.isOnActiveSpace = isOnActiveSpace
+        self.occVisible = occVisible
+        self.wsOnscreen = wsOnscreen
+    }
+}
+
+struct WindowDiagSpaceChildInfo: Equatable, Sendable {
+    var windowNumber: Int
+    var isOnActiveSpace: Bool
+    var occVisible: Bool?
+    var wsOnscreen: Bool?
+
+    init(
+        windowNumber: Int,
+        isOnActiveSpace: Bool,
+        occVisible: Bool? = nil,
+        wsOnscreen: Bool? = nil
+    ) {
+        self.windowNumber = windowNumber
+        self.isOnActiveSpace = isOnActiveSpace
+        self.occVisible = occVisible
+        self.wsOnscreen = wsOnscreen
+    }
+}
+
 enum WindowDiagFieldsFormatter {
+    static let maxSpaceDiagChildren = 16
     /// 判斷 windowFrame 是否與所有有效螢幕 frame 的「集合聯集」有正面積交集（而非外接矩形 bounding box，避免 L 形排列空區誤判）
     /// - Parameter activeDisplayIDs: 傳 nil 表示不過濾 displayID；傳陣列（含空陣列）時只認定 displayID 在 active 清單中的螢幕為有效螢幕
     static func isFrameInUnion(
@@ -987,6 +1029,76 @@ enum WindowDiagFieldsFormatter {
             .replacingOccurrences(of: #"[\s|;,]+"#, with: "_", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
         guard !cleaned.isEmpty else { return "Unknown" }
+        return cleaned.count > maxLen ? String(cleaned.prefix(maxLen)) : cleaned
+    }
+
+    /// 格式化 Space 診斷事件行（供 activeSpaceDidChange 與救援步驟 1 還原後 +0.3s/+3s 共用；絕不記視窗標題或使用者內容）
+    static func formatSpaceDiagLine(
+        trigger: String,
+        mainOnActiveSpace: Bool,
+        mainOccVisible: Bool?,
+        mainWsOnscreen: Bool? = nil,
+        sheet: WindowDiagSpaceSheetInfo?,
+        children: [WindowDiagSpaceChildInfo],
+        screenCount: Int,
+        suppressedCount: Int = 0
+    ) -> String {
+        let triggerText = sanitizeSpaceDiagTrigger(trigger)
+        let mainOccText = formatSpaceDiagOcc(mainOccVisible)
+        let mainWsText = formatSpaceDiagWs(mainWsOnscreen)
+        let sheetText: String
+        if let sheet {
+            let clsText = sanitizedClassName(sheet.className)
+            let sheetOccText = formatSpaceDiagOcc(sheet.occVisible)
+            let sheetWsText = formatSpaceDiagWs(sheet.wsOnscreen)
+            sheetText = "\(sheet.windowNumber)(cls=\(clsText),onActiveSpace=\(sheet.isOnActiveSpace),occ=\(sheetOccText),ws=\(sheetWsText))"
+        } else {
+            sheetText = "none"
+        }
+
+        let childrenText: String
+        if children.isEmpty {
+            childrenText = "none"
+        } else {
+            let capped = children.prefix(maxSpaceDiagChildren).map { child in
+                let childOccText = formatSpaceDiagOcc(child.occVisible)
+                let childWsText = formatSpaceDiagWs(child.wsOnscreen)
+                return "\(child.windowNumber)(onActiveSpace=\(child.isOnActiveSpace),occ=\(childOccText),ws=\(childWsText))"
+            }
+            var joined = capped.joined(separator: ",")
+            if children.count > maxSpaceDiagChildren {
+                joined += ",+\(children.count - maxSpaceDiagChildren)more"
+            }
+            childrenText = joined
+        }
+
+        let safeScreenCount = max(0, screenCount)
+        let suppressedSuffix = suppressedCount > 0 ? " | 節流略過=×\(suppressedCount)" : ""
+        return "事件=Space診斷 | 觸發=\(triggerText) | 主視窗 onActiveSpace=\(mainOnActiveSpace) occ=\(mainOccText) ws=\(mainWsText) | sheet=\(sheetText) | children=\(childrenText) | screens=\(safeScreenCount)\(suppressedSuffix)"
+    }
+
+    /// 格式化 Space 診斷風暴節流摘要行（由 WindowDiag 在第一次被略過後 2 秒輸出一次，期間若又放行一行則併入該行並取消重排）
+    static func formatSpaceDiagSuppressedLine(trigger: String, suppressedCount: Int) -> String {
+        let triggerText = sanitizeSpaceDiagTrigger(trigger)
+        let count = max(0, suppressedCount)
+        return "事件=Space診斷 | 觸發=\(triggerText) | 節流略過=×\(count)"
+    }
+
+    private static func formatSpaceDiagOcc(_ v: Bool?) -> String {
+        guard let v else { return "n/a" }
+        return v ? "visible" : "hidden"
+    }
+
+    private static func formatSpaceDiagWs(_ v: Bool?) -> String {
+        guard let v else { return "n/a" }
+        return v ? "true" : "false"
+    }
+
+    private static func sanitizeSpaceDiagTrigger(_ raw: String, maxLen: Int = 40) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: #"[\r\n\t| ]+"#, with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        guard !cleaned.isEmpty else { return "unknown" }
         return cleaned.count > maxLen ? String(cleaned.prefix(maxLen)) : cleaned
     }
 }

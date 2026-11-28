@@ -33,14 +33,17 @@ struct AgySwapUsageCacheEntry: Equatable {
     }
 
     func toUsageBuckets() -> [UsageBucket] {
-        pools.map { pool in
+        pools.compactMap { pool in
+            // 舊磁碟快取可能殘留已下架的 Argon 列：讀取時靜默略過，不判壞檔也不顯示。
+            guard !pool.name.lowercased().contains("argon") else { return nil }
             let clamped = max(0, min(100, pool.remainingPercent))
-            let resets = pool.resetAt.map(UsageMonitor.when) ?? ""
+            let validReset = UsageMonitor.validResetDate(pool.resetAt)
+            let resets = validReset.map(UsageMonitor.when) ?? ""
             return UsageBucket(
                 label: pool.name,
                 used: 100 - clamped,
                 resets: resets,
-                resetAt: pool.resetAt
+                resetAt: validReset
             )
         }
     }
@@ -62,7 +65,6 @@ struct AgySwapAccountDisplay: Identifiable, Equatable {
     let ageText: String
     let buckets: [UsageBucket]
     let source: String?
-    let containerStatus: AgyContainerAccountStatus?
 
     init(
         name: String,
@@ -71,8 +73,7 @@ struct AgySwapAccountDisplay: Identifiable, Equatable {
         readAt: Date?,
         ageText: String,
         buckets: [UsageBucket],
-        source: String? = nil,
-        containerStatus: AgyContainerAccountStatus? = nil
+        source: String? = nil
     ) {
         self.name = name
         self.isActive = isActive
@@ -81,11 +82,16 @@ struct AgySwapAccountDisplay: Identifiable, Equatable {
         self.ageText = ageText
         self.buckets = buckets
         self.source = source
-        self.containerStatus = containerStatus
     }
 }
 
 enum AgySwapUsageCache {
+    /// 驗證快取檔 `source` 字串：只接受 `"mac"`；任何不認識的值（含歷史殘留格式）一律回傳 `nil`，
+    /// 讀取端應保留該快取檔（僅把 `source` 設為 `nil`），不可整檔丟棄。
+    static func validatedCacheSource(_ raw: String) -> String? {
+        raw == "mac" ? "mac" : nil
+    }
+
     /// 帳號名必須符合 [A-Za-z0-9_-]{1,32}（防止路徑穿越與非法字元）。
     static func isValidAccountName(_ name: String) -> Bool {
         let scalars = name.unicodeScalars
@@ -189,7 +195,7 @@ enum AgySwapUsageCache {
             [
                 "name": bucket.label,
                 "remaining_percent": max(0, min(100, bucket.remaining)),
-                "reset_at": bucket.resetAt.map(formatISO8601UTC) ?? NSNull(),
+                "reset_at": UsageMonitor.validResetDate(bucket.resetAt).map(formatISO8601UTC) ?? NSNull(),
             ]
         }
         var payload: [String: Any] = [
@@ -197,7 +203,7 @@ enum AgySwapUsageCache {
             "read_at": formatISO8601UTC(readAt),
             "pools": pools,
         ]
-        if let source, let validSource = AgyContainerUsage.validatedCacheSource(source) {
+        if let source, let validSource = validatedCacheSource(source) {
             payload["source"] = validSource
         }
         return try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
@@ -219,7 +225,7 @@ enum AgySwapUsageCache {
         // source 為選填：缺少、型別錯誤或格式不認識一律忽略為 nil，絕不丟掉整個快取檔。
         let parsedSource: String?
         if let rawSource = root["source"] as? String {
-            parsedSource = AgyContainerUsage.validatedCacheSource(rawSource)
+            parsedSource = validatedCacheSource(rawSource)
         } else {
             parsedSource = nil
         }
@@ -241,7 +247,7 @@ enum AgySwapUsageCache {
                     resetAt = nil
                 } else if let str = rawReset as? String {
                     guard let parsedDate = parseISO8601(str) else { return nil }
-                    resetAt = parsedDate
+                    resetAt = UsageMonitor.validResetDate(parsedDate)
                 } else {
                     return nil
                 }
@@ -324,7 +330,11 @@ enum AgySwapUsageCache {
     }
 
     /// 掃描快取目錄中合法且可解析的 `usage-<account>.json`（帳號名須符合 `[A-Za-z0-9_-]{1,32}`），依帳號名排序。
-    static func scanDiskCache(stateDir: URL) -> [AgySwapUsageCacheEntry] {
+    /// `excludingAccounts` 用於過濾記憶體墓碑中已確認移除的帳號（不刪除磁碟檔）。
+    static func scanDiskCache(
+        stateDir: URL,
+        excludingAccounts: Set<String> = []
+    ) -> [AgySwapUsageCacheEntry] {
         guard let files = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else {
             return []
         }
@@ -336,6 +346,7 @@ enum AgySwapUsageCache {
             guard start < end else { continue }
             let accountName = String(file[start..<end])
             guard isValidAccountName(accountName) else { continue }
+            if excludingAccounts.contains(accountName) { continue }
             if let entry = read(account: accountName, stateDir: stateDir) {
                 entries.append(entry)
             }
@@ -346,7 +357,6 @@ enum AgySwapUsageCache {
     /// 由磁碟快取掃描結果組出顯示清單（現用帳號未知時全部標為 `.cached`、`isActive = false`，`ageText` 用 `read_at`）。
     static func buildDisplayAccountsFromCacheScan(
         entries: [AgySwapUsageCacheEntry],
-        containerStatuses: [String: AgyContainerAccountStatus] = [:],
         now: Date = Date()
     ) -> [AgySwapAccountDisplay] {
         entries
@@ -361,13 +371,12 @@ enum AgySwapUsageCache {
                     readAt: entry.readAt,
                     ageText: formatAgeText(readAt: entry.readAt, now: now),
                     buckets: buckets,
-                    source: entry.source,
-                    containerStatus: containerStatuses[entry.account]
+                    source: entry.source
                 )
             }
     }
 
-    // MARK: - 顯示資料組裝（規格 3 B）
+    // MARK: - 顯示資料組裝（規格 3 B / 00.08.03 第 2 版）
 
     /// 依快取 JSON 的 `read_at` 計算相對時間文字（不使用檔案 mtime）：
     /// <1 分鐘或未來時間 → 「剛剛」；1～60 分鐘 → 「N 分鐘前」；>60 分鐘 → 「N 小時前」。
@@ -382,18 +391,19 @@ enum AgySwapUsageCache {
         return L("\(minutes) 分鐘前")
     }
 
-    /// 依 status、本輪即時讀取結果（若有）、與磁碟快取組裝多帳號顯示清單（依帳號名排序）。
+    /// 依 status、本輪即時讀取結果（若有）、Syrtis 配對結果與磁碟快取組裝多帳號顯示清單（依帳號名排序）。
     /// - 失效（`invalid == true`）：只顯示「登入失效」，不混舊百分比（即使磁碟有舊快取）。
     /// - `verify_failures == 1` 且 `invalid == false`：不標失效。
-    /// - 切換後新現用沒有即時資料時，只看新現用自己的磁碟快取（沒有即「還沒讀過」），絕不拿前一帳號數字。
-    /// - 容器本輪即時讀到且已寫入磁碟快取的帳號（`containerLive`）：數字仍自 `cacheLoader`（磁碟快取）讀取，狀態標 `.live`。
+    /// - 現用帳號取值順序：本輪即時值（Mac）→ Syrtis 已配對值（Syrtis 活著且配上，且 `preferSyrtisForActive == true`）→ 磁碟快取（`.cached`）→ `.never`。
+    /// - 非現用帳號取值順序：啟用 Syrtis 時只看 Syrtis 已配對值，否則 `.never`（絕不退回舊快取）；未啟用 Syrtis 時讀磁碟快取或 `.never`。
+    /// - 切換後新現用沒有即時資料時，只看新現用自己的 Syrtis／磁碟快取（沒有即「還沒讀過」），絕不拿前一帳號數字。
     static func buildDisplayAccounts(
         status: AgySwapStatus,
         liveAccount: String?,
         liveBuckets: [UsageBucket]?,
         liveReadAt: Date?,
-        containerLive: [String: (readAt: Date, container: String)] = [:],
-        containerStatuses: [String: AgyContainerAccountStatus] = [:],
+        syrtisResult: SyrtisReadResult? = nil,
+        preferSyrtisForActive: Bool = true,
         cacheLoader: (String) -> AgySwapUsageCacheEntry?,
         now: Date = Date()
     ) -> [AgySwapAccountDisplay] {
@@ -410,7 +420,6 @@ enum AgySwapUsageCache {
 
         return sorted.map { account in
             let isActive = (account.name == activeName)
-            let cStatus = containerStatuses[account.name]
             if account.invalid {
                 return AgySwapAccountDisplay(
                     name: account.name,
@@ -419,8 +428,7 @@ enum AgySwapUsageCache {
                     readAt: nil,
                     ageText: L("登入失效"),
                     buckets: [],
-                    source: nil,
-                    containerStatus: cStatus
+                    source: nil
                 )
             }
             if let liveAccount, liveAccount == account.name,
@@ -433,23 +441,36 @@ enum AgySwapUsageCache {
                     readAt: readAt,
                     ageText: formatAgeText(readAt: readAt, now: now),
                     buckets: liveBuckets,
-                    source: "mac",
-                    containerStatus: cStatus
+                    source: "mac"
                 )
             }
-            if let freshContainer = containerLive[account.name],
-               let cached = cacheLoader(account.name) {
-                let buckets = cached.toUsageBuckets()
-                if !buckets.isEmpty {
+            if let syrtis = syrtisResult, syrtis.enabled {
+                // 00.08.03 第 2 版：現用帳號無本輪即時值時優先用 Syrtis 配對值（若活著且配上），
+                // 沒配上或 Syrtis 沒活著才退回磁碟快取／.never；非現用帳號維持不退回舊快取（00.08.01 契約）。
+                let allowSyrtisForThisAccount = !isActive || preferSyrtisForActive
+                if allowSyrtisForThisAccount,
+                   !syrtis.stale,
+                   let matched = syrtis.accountResults[account.name],
+                   !matched.buckets.isEmpty {
                     return AgySwapAccountDisplay(
                         name: account.name,
                         isActive: isActive,
                         state: .live,
-                        readAt: cached.readAt,
-                        ageText: formatAgeText(readAt: cached.readAt, now: now),
-                        buckets: buckets,
-                        source: cached.source ?? "container:\(freshContainer.container)",
-                        containerStatus: cStatus
+                        readAt: matched.latestSampledAt,
+                        ageText: formatAgeText(readAt: matched.latestSampledAt, now: now),
+                        buckets: matched.buckets,
+                        source: "syrtis"
+                    )
+                }
+                if !isActive {
+                    return AgySwapAccountDisplay(
+                        name: account.name,
+                        isActive: false,
+                        state: .never,
+                        readAt: nil,
+                        ageText: L("還沒讀過"),
+                        buckets: [],
+                        source: nil
                     )
                 }
             }
@@ -463,8 +484,7 @@ enum AgySwapUsageCache {
                         readAt: cached.readAt,
                         ageText: formatAgeText(readAt: cached.readAt, now: now),
                         buckets: buckets,
-                        source: cached.source,
-                        containerStatus: cStatus
+                        source: cached.source
                     )
                 }
             }
@@ -475,8 +495,7 @@ enum AgySwapUsageCache {
                 readAt: nil,
                 ageText: L("還沒讀過"),
                 buckets: [],
-                source: nil,
-                containerStatus: cStatus
+                source: nil
             )
         }
     }

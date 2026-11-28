@@ -126,8 +126,15 @@ final class Workspace {
         p.session.mcpProvider = { [weak self] in McpMode.from(self?.store.conversation(cid)?.mcp) }
         p.session.conversationTag = cid.uuidString.lowercased()
         if store.wantsCodeLab(c) { p.attachCodeLab(directory: path, key: cid.uuidString) }
+        let normalizedModel = c.model.flatMap(AgyBridge.carbonModel(forLegacyArgon:))
+        let effectiveEffort = normalizedModel.map { AgyBridge.sanitizedEffort(for: $0, effort: c.effort) } ?? c.effort
         p.applyModel(c.model)
-        p.applyEffort(c.effort)
+        p.applyEffort(effectiveEffort)
+        if let migrationNotice = store.pendingMigrationNotice(for: cid) {
+            p.showOneTimeMigrationNotice(migrationNotice) { [weak self] in
+                self?.store.clearMigrationNotice(cid)
+            }
+        }
         p.applyPermissionMode(c.permissionMode)
         p.session.sandboxed = c.sandbox == true
         p.configureDraftPersistence(directory: store.directory)

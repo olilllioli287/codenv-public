@@ -134,7 +134,7 @@ final class CollabBoardModel: ObservableObject {
     @Published private(set) var agy = AgyStatus()
     /// 「Claude 開的目標自動生效」：存在 collab.json 最上層 autoApprove（codenv-todo 也讀同一份，但只有這裡能改）
     @Published private(set) var autoApprove = Edition.autoApproveDefault
-    /// 使用者開啟後，一般施工步驟標完成時先交給阿公檢查 Git diff
+    /// 使用者開啟後，一般施工步驟標完成時先交給 Carbon 檢查 Git diff
     @Published private(set) var autoReview = false
     /// 收起來的目標（照目標編號記在 appDefaults，重開還在；預設全部展開，collab.json 不動）
     @Published private(set) var collapsed: Set<String> = Set(appDefaults.stringArray(forKey: "collabCollapsed") ?? [])
@@ -151,10 +151,10 @@ final class CollabBoardModel: ObservableObject {
     /// 使用者本人當負責人時的名字（跟 codenv-todo 的 USER 一樣）
     static let user = "你"
     static let verify = "使用者驗收"
-    /// 看板上 @ 的名字 → 顯示的小標籤（跟 scripts/codenv-todo 的 AGENTS／NICK 一樣；Fable 不准加）
-    static let agyNick = ["gemini4hydrogen": "Hydrogen", "gemini3.8flash": "Hydrogen", "gemini4.0argon": "阿公"]
-    /// 手動模式（使用者自己在終端機開 agy、貼 prompt、把回答貼回來）的 owner 名字 → 對應的模型。執行器一律不碰這兩個名字
-    static let manualTarget = ["手動hydrogen": "gemini4hydrogen", "手動flash": "gemini3.8flash", "手動argon": "gemini4.0argon"]
+    /// 看板上 @ 的名字 → 顯示的小標籤（跟 scripts/codenv-todo 的 AGENTS／NICK 一樣；舊別名 gemini3.8flash／gemini4.0argon 保留相容；Fable 不准加）
+    static let agyNick = ["gemini4hydrogen": "Hydrogen", "gemini3.8flash": "Hydrogen", "gemini4carbon": "Carbon", "gemini4.0argon": "Carbon"]
+    /// 手動模式（使用者自己在終端機開 agy、貼 prompt、把回答貼回來）的 owner 名字 → 對應的模型。執行器一律不碰這些名字
+    static let manualTarget = ["手動hydrogen": "gemini4hydrogen", "手動flash": "gemini3.8flash", "手動carbon": "gemini4carbon", "手動argon": "gemini4carbon"]
     static func isManual(_ owner: String?) -> Bool { manualTarget[owner ?? ""] != nil }
     static func manualLabel(_ owner: String?) -> String { L("手動 \(manualTarget[owner ?? ""].flatMap { agyNick[$0] } ?? "")") }
     /// 在等使用者的：Claude 提議的目標、審查升級、輪到「你」的決定步驟（隨 goals 變更同步更新快取）
@@ -240,13 +240,7 @@ final class CollabBoardModel: ObservableObject {
     static let projectsRoot = ConversationMover.root
     static let sessionsDir = stateDir?.appendingPathComponent("claude-sessions")
         ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
-    static let todoFile: URL = {
-        if let path = ProcessInfo.processInfo.environment["CODENV_COLLAB_FILE"], !path.isEmpty {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        }
-        if let d = stateDir { return d.appendingPathComponent("collab.json") }
-        return Edition.support("collab.json")
-    }()
+    static let todoFile: URL = UnattendedPathGuard.resolvedCollabFile()
 
     // MARK: 讀紀錄
 
@@ -642,15 +636,45 @@ final class CollabBoardModel: ObservableObject {
     private static var cachedCollabStamp: FileStamp?
     private static var cachedCollabSnapshot = CollabFileSnapshot()
     private static var badCounts: [String: Int] = [:]
+    private static var lastSnapshotErrorStorage: String?
+
+    /// 最近一次讀取 collab.json 是否失敗（權限／symlink／FIFO／JSON 損壞）；供無人看管切回人在時 fail-safe 保留待決彙整。
+    static var lastSnapshotError: String? {
+        collabCacheLock.lock()
+        defer { collabCacheLock.unlock() }
+        return lastSnapshotErrorStorage
+    }
+
+    private static func setSnapshotError(_ msg: String?) {
+        collabCacheLock.lock()
+        lastSnapshotErrorStorage = msg
+        collabCacheLock.unlock()
+    }
 
     /// 檢查 collab.json 的 (mtime, size, resourceID)，未變直接回傳快取；有變動時單次讀取並共用解碼。
     private static func loadCollabSnapshot() -> CollabFileSnapshot {
         let url = todoFile
+        // 拒絕符號連結或越出 --state-dir 的 collab.json，防止測試隔離穿透讀到正式資料。
+        if case .failure(let err) = UnattendedPathGuard.validateIsolatedTarget(url) {
+            setSnapshotError(err.description)
+            return CollabFileSnapshot()
+        }
+        var lst = stat()
+        if lstat(url.path, &lst) != 0 {
+            if errno != ENOENT {
+                setSnapshotError("無法存取 collab.json（errno=\(errno)）")
+                return CollabFileSnapshot()
+            }
+        } else if (lst.st_mode & S_IFMT) != S_IFREG {
+            setSnapshotError("collab.json 非一般檔案，已拒絕讀取")
+            return CollabFileSnapshot()
+        }
         let path = url.path
         let stamp = fileStamp(for: url)
         collabCacheLock.lock()
         if cachedCollabPath == path && cachedCollabStamp == stamp {
             let hit = cachedCollabSnapshot
+            lastSnapshotErrorStorage = nil
             collabCacheLock.unlock()
             return hit
         }
@@ -658,9 +682,20 @@ final class CollabBoardModel: ObservableObject {
 
         var snap = CollabFileSnapshot()
         if stamp != nil {
-            // 讀取或頂層 JSON 解析失敗時不寫入快取，回傳空快照給這次呼叫，讓下次 refresh 重試。
-            guard let d = try? Data(contentsOf: url),
-                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+            // 讀取或頂層 JSON 解析失敗時不寫入快取，回傳空快照給這次呼叫並記錄錯誤，讓下次 refresh 重試且切回人在不誤判為零待決。
+            let d: Data
+            switch UnattendedModeStore.safeReadRegularFile(url) {
+            case .notFound:
+                setSnapshotError(nil)
+                return snap
+            case .failed(let msg):
+                setSnapshotError(msg)
+                return snap
+            case .data(let raw):
+                d = raw
+            }
+            guard let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+                setSnapshotError("collab.json JSON 解析失敗")
                 return snap
             }
             let decoder = JSONDecoder()
@@ -701,6 +736,7 @@ final class CollabBoardModel: ObservableObject {
         cachedCollabPath = path
         cachedCollabStamp = stamp
         cachedCollabSnapshot = snap
+        lastSnapshotErrorStorage = nil
         collabCacheLock.unlock()
         return snap
     }
@@ -893,6 +929,111 @@ final class CollabBoardModel: ObservableObject {
             o["goals"] = raw
             return true
         }
+    }
+
+    /// 無人看管紅線專用安全入隊（規格 §4 & C606/C608）：
+    /// 強制 status = "proposed"（嚴格忽略 autoApprove）、僅 1 個 owner = "你" 且以「決定：」開頭的步驟、
+    /// 絕不含 @agy 或任何 agent 步驟、絕不呼叫 kickAgy()；無損追加至 collab.json 並立即計入 waitingOnYou。
+    @discardableResult
+    static func addUnattendedDecisionProposal(
+        title: String,
+        reason: String?,
+        by: String?,
+        collabFile: URL = CollabBoardModel.todoFile,
+        lockTimeout: TimeInterval = 5.0
+    ) -> String? {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return nil }
+        if case .failure = UnattendedPathGuard.validateIsolatedTarget(collabFile) {
+            return nil
+        }
+        let prefixed = Self.isDecision(cleanTitle) ? cleanTitle : "決定：\(cleanTitle)"
+        let cleanReason = (reason?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        let cleanBy = (by?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "總指揮"
+
+        let dir = collabFile.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lockPath = collabFile.path + ".lock"
+        guard !UnattendedPathGuard.isSymlinkPath(URL(fileURLWithPath: lockPath)) else { return nil }
+        let lockFD = Darwin.open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK, 0o600)
+        guard lockFD >= 0 else { return nil }
+        var lst = stat()
+        guard Darwin.fstat(lockFD, &lst) == 0, (lst.st_mode & S_IFMT) == S_IFREG else {
+            Darwin.close(lockFD)
+            return nil
+        }
+        let deadline = Date().addingTimeInterval(max(0.05, lockTimeout))
+        var locked = false
+        while true {
+            if flock(lockFD, LOCK_EX | LOCK_NB) == 0 { locked = true; break }
+            if errno != EWOULDBLOCK && errno != EINTR { break }
+            if Date() >= deadline { break }
+            usleep(20_000)
+        }
+        guard locked else { Darwin.close(lockFD); return nil }
+        defer { flock(lockFD, LOCK_UN); Darwin.close(lockFD) }
+
+        var obj: [String: Any]
+        var prevBytes: Data? = nil
+        switch UnattendedModeStore.safeReadRegularFile(collabFile) {
+        case .notFound:
+            obj = ["items": [] as [Any], "goals": [] as [Any]]
+        case .failed:
+            return nil
+        case .data(let existing):
+            guard let parsed = (try? JSONSerialization.jsonObject(with: existing)) as? [String: Any] else {
+                return nil
+            }
+            obj = parsed
+            prevBytes = existing
+        }
+
+        let goalsRaw: [Any]
+        if let g = obj["goals"] {
+            guard let arr = g as? [Any] else { return nil }
+            goalsRaw = arr
+        } else {
+            goalsRaw = []
+        }
+
+        let now = Self.formatISO()
+        let goalID = Self.newID()
+        let goal: [String: Any] = [
+            "id": goalID,
+            "title": prefixed,
+            "status": "proposed",
+            "at": now,
+            "by": cleanBy,
+            "done": cleanReason ?? "等待使用者於協作看板決定（無人看管紅線入隊）",
+            "steps": [[
+                "id": Self.newID(),
+                "text": prefixed,
+                "owner": Self.user,
+                "state": "todo",
+                "at": now,
+            ]],
+        ]
+        obj["goals"] = goalsRaw + [goal]
+
+        guard let outData = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else {
+            return nil
+        }
+        do {
+            if let prev = prevBytes {
+                try UnattendedModeStore.atomicWriteBytes(prev, to: collabFile.appendingPathExtension("bak"), tmpPrefix: "collab-bak")
+            }
+            try UnattendedModeStore.atomicWriteBytes(outData, to: collabFile, tmpPrefix: "collab-unattended")
+        } catch {
+            return nil
+        }
+        return goalID
+    }
+
+    /// 同步重載 todos／goals（更新 waitingOnYou 與 inbox），供無人看管入隊後立即反映與原生探針使用。
+    func reloadTodosSync() {
+        let (t, g) = Self.loadTodos()
+        todos = t
+        goals = g
     }
 
     /// 改一個目標（fn 改那一筆；回傳 nil＝刪掉）。所有步驟都完成就標成完成，反過來又有沒完成的就回到進行中
@@ -1105,8 +1246,8 @@ final class CollabBoardModel: ObservableObject {
 
     // MARK: 看板 @agy（docs/agy-board-spec.md）：真正做事的是背景的 codenv-todo agy-run，App 只負責叫它起來
 
-    /// 看板上的 @ 名字（跟 scripts/codenv-todo 的 AGENTS 一樣；Fable 不准加）
-    static let agyOwners: Set<String> = ["gemini4hydrogen", "gemini3.8flash", "gemini4.0argon"]
+    /// 看板上的 @ 名字（跟 scripts/codenv-todo 的 AGENTS 一樣；舊別名保留相容；Fable 不准加）
+    static let agyOwners: Set<String> = ["gemini4hydrogen", "gemini3.8flash", "gemini4carbon", "gemini4.0argon"]
 
     private func isAgy(goal: String, step: String) -> Bool {
         goals.first { $0.id == goal }?.steps.first { $0.id == step }.map { Self.agyOwners.contains($0.owner ?? "") } ?? false
@@ -1225,7 +1366,7 @@ final class CollabBoardModel: ObservableObject {
     var owners: [String] {
         var seen: [String] = []
         for n in messages.flatMap({ [$0.from, $0.to] }) + goals.flatMap({ $0.steps.compactMap(\.owner) }) where !n.hasPrefix("uds:") && n != Self.user && !seen.contains(n) { seen.append(n) }
-        for n in ["gemini4hydrogen", "gemini4.0argon", "手動hydrogen", "手動argon"] where !seen.contains(n) { seen.append(n) }   // 舊 owner 仍會從現有步驟列出
+        for n in ["gemini4hydrogen", "gemini4carbon", "手動hydrogen", "手動carbon"] where !seen.contains(n) { seen.append(n) }   // 舊 owner 仍會從現有步驟列出
         return seen.sorted() + [Self.user]
     }
 
@@ -1291,7 +1432,7 @@ struct CollabBoardView: View {
                 Text(L("往來")).tag("messages")
                 Text(m.findings.isEmpty ? L("發現") : L("發現（\(m.findings.count)）")).tag("findings")
             }
-            .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12).padding(.vertical, 8)
+            .pickerStyle(.segmented).labelsHidden().frame(minWidth: 0, maxWidth: .infinity).padding(.horizontal, 12).padding(.vertical, 8)
             switch m.tab {
             case "messages": messageList
             case "findings": findingList
@@ -1395,7 +1536,7 @@ struct CollabBoardView: View {
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 7).fill(color(f.by).opacity(0.08)))
         .contextMenu {
-            Button(L("拷貝內容")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(f.text, forType: .string) }
+            Button(L("拷貝內容")) { AppPasteboard.copy(f.text) }
             Button(L("刪掉這筆發現"), role: .destructive) { m.deleteFinding(f.id) }
         }
     }
@@ -1433,7 +1574,7 @@ struct CollabBoardView: View {
         .onTapGesture { if open { expanded.remove(msg.id) } else { expanded.insert(msg.id) } }
         .contextMenu {
             if let c = msg.conversation { Button(L("打開這段對話")) { openConversation(c) } }
-            Button(L("拷貝內容")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(msg.body, forType: .string) }
+            Button(L("拷貝內容")) { AppPasteboard.copy(msg.body) }
         }
     }
 
@@ -1461,11 +1602,18 @@ struct CollabBoardView: View {
         ScrollView {
             // Lazy：目標很多時只建看得到的卡片。普通 VStack 會把全部目標的全部步驟一次排版，右欄收合展開的每一幀都重排（實測 120 個目標停頓 100ms 以上）
             LazyVStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Button { editing = GoalDraft() } label: { Label(L("新目標"), systemImage: "plus") }.controlSize(.small)
-                    Spacer()
-                    Text(L("Claude 用 codenv-todo 寫")).font(.system(size: 10 * s)).foregroundStyle(.tertiary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Button { editing = GoalDraft() } label: { Label(L("新目標"), systemImage: "plus") }.controlSize(.small)
+                        Spacer(minLength: 4)
+                        Text(L("Claude 用 codenv-todo 寫")).font(.system(size: 10 * s)).foregroundStyle(.tertiary).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button { editing = GoalDraft() } label: { Label(L("新目標"), systemImage: "plus") }.controlSize(.small)
+                        Text(L("Claude 用 codenv-todo 寫")).font(.system(size: 10 * s)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 let proposed = m.goals.filter { $0.status == "proposed" }
                 let active = m.goals.filter { $0.status == "active" }
                 let done = m.goals.filter { $0.status == "done" }
@@ -1570,12 +1718,12 @@ struct CollabBoardView: View {
                 Image(systemName: icon).font(.system(size: 12 * s))
                     .foregroundStyle(st.state == "done" ? Color.green : st.state == "blocked" ? Color.red : st.state == "doing" ? Color.accentColor : Color.secondary)
             }
-            .buttonStyle(.plain).disabled(st.state == "reviewing").help(L(st.state == "reviewing" ? "阿公審查中" : st.state == "done" ? "改回待做" : "完成"))
+            .buttonStyle(.plain).disabled(st.state == "reviewing").help(L(st.state == "reviewing" ? "Carbon 審查中" : st.state == "done" ? "改回待做" : "完成"))
             VStack(alignment: .leading, spacing: 2) {
                 Text(st.text).font(.system(size: 12 * s)).strikethrough(st.state == "done", color: .secondary)
                     .foregroundStyle(st.state == "done" ? .secondary : .primary).textSelection(.enabled)
                 if st.state == "reviewing" {
-                    Text(L("審查中 · 阿公正在檢查 Git 變更")).font(.system(size: 10.5 * s)).foregroundStyle(Color.accentColor)
+                    Text(L("審查中 · Carbon 正在檢查 Git 變更")).font(.system(size: 10.5 * s)).foregroundStyle(Color.accentColor)
                 }
                 if st.rejectCount > 0 && st.state == "doing", let reason = st.note, !reason.isEmpty {
                     Text(reason).font(.system(size: 10.5 * s)).foregroundStyle(.secondary).textSelection(.enabled)
@@ -1670,8 +1818,7 @@ struct CollabBoardView: View {
             }
             if manual && st.state != "done" && g.status == "active" {
                 Button(L(copied == st.id ? "已複製" : "複製 prompt")) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(CollabBoardModel.manualPrompt(st), forType: .string)
+                    AppPasteboard.copy(CollabBoardModel.manualPrompt(st))
                     copied = st.id
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if copied == st.id { copied = nil } }
                 }.buttonStyle(.link).help(L("複製要貼給 agy 的內容（退回重做時，會連原因和上次的結果一起複製）"))
@@ -1702,11 +1849,21 @@ struct CollabBoardView: View {
         let a = m.agy
         let hasAgyStep = m.goals.contains { g in g.steps.contains { CollabBoardModel.agyNick[$0.owner ?? ""] != nil } }
         if a.any || hasAgyStep {
-            let order = ["gemini4.0argon", "gemini4hydrogen"]
+            let order = ["gemini4carbon", "gemini4hydrogen"]
             let line = order.compactMap { k -> String? in
                 guard let nick = CollabBoardModel.agyNick[k] else { return nil }
-                let count = k == "gemini4hydrogen" ? (a.counts[k, default: 0] + a.counts["gemini3.8flash", default: 0]) : a.counts[k, default: 0]
-                let limit = a.limits[k] ?? (k == "gemini4hydrogen" ? a.limits["gemini3.8flash"] : nil)
+                let count: Int
+                let limit: Int?
+                if k == "gemini4hydrogen" {
+                    count = a.counts[k, default: 0] + a.counts["gemini3.8flash", default: 0]
+                    limit = a.limits[k] ?? a.limits["gemini3.8flash"]
+                } else if k == "gemini4carbon" {
+                    count = a.counts[k, default: 0] + a.counts["gemini4.0argon", default: 0]
+                    limit = a.limits[k] ?? a.limits["gemini4.0argon"]
+                } else {
+                    count = a.counts[k, default: 0]
+                    limit = a.limits[k]
+                }
                 if let limit { return L("\(nick) \(count)／\(limit)") }
                 return L("\(nick) \(count) 件")
             }.joined(separator: L("、"))
@@ -1923,7 +2080,7 @@ struct AgyResultView: View {
                 Text(step.result.map { ($0 as NSString).lastPathComponent } ?? "").font(.system(size: 10)).foregroundStyle(.tertiary)
                 Spacer()
                 Button(L("在 Finder 顯示")) { if let r = step.result { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: r)]) } }
-                Button(L("複製")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }.disabled(text.isEmpty)
+                Button(L("複製")) { AppPasteboard.copy(text) }.disabled(text.isEmpty)
             }.controlSize(.small)
         }
         .padding(12)

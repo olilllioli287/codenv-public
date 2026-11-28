@@ -147,7 +147,7 @@ enum Feedback {
             alert.addButton(withTitle: L("只存成檔案"))
             alert.addButton(withTitle: L("取消"))
             alert.window.initialFirstResponder = tv
-            switch alert.runModal() {
+            switch AlertFieldFocus.runModal(alert, field: tv) {
             case .alertFirstButtonReturn: choice = 0
             case .alertSecondButtonReturn: choice = 1
             case .alertThirdButtonReturn: choice = 2

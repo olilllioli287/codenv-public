@@ -4,10 +4,11 @@ import AppKit
 // Google 官方 Colab CLI（~/.local/bin/colab）的狀態：開著哪些機器、剩多少運算單元。
 // 機器清單直接讀 ~/.config/colab-cli/sessions.json（不連網；token 欄位是機密，完全不讀、不顯示、不記錄）。
 // 用量跑 `colab usage`，但只有 token.json 存在（已登入）才跑——沒登入時它會要求互動登入，codenv 絕不能觸發。
-// 測試（只在有 --state-dir 時生效）：CODENV_COLAB_DIR 換資料夾、CODENV_COLAB_FAKE_USAGE="12.34,1.76,1" 不跑 colab、--colab-bin 換執行檔。
+// 測試（只在有 --state-dir 時生效）：預設改指不存在的隔離暫存路徑（不讀真實 ~/.config/colab-cli、不跑 colab）；CODENV_COLAB_DIR 換資料夾、CODENV_COLAB_FAKE_USAGE="12.34,1.76,1" 不跑 colab、--colab-bin 換執行檔。
 
 final class ColabMonitor: ObservableObject {
     static let shared = ColabMonitor()
+    static let didUpdateSnapshot = Notification.Name("CodenvColabMonitorDidUpdateSnapshot")
 
     struct Machine: Identifiable, Equatable {
         let name: String
@@ -21,6 +22,7 @@ final class ColabMonitor: ObservableObject {
     @Published private(set) var ratePerHour: Double?
     @Published private(set) var assignments: Int?
     @Published var busyName: String?    // 正在停止的機器
+    private(set) var lastReadAt: Date? = nil
 
     /// 閒置超過幾分鐘就標橘字
     static let idleMinutes = 30
@@ -34,13 +36,29 @@ final class ColabMonitor: ObservableObject {
     private var usageBusy = false
     private var timer: Timer?
 
+    /// 決定 Colab CLI 設定目錄：正式版固定 `<home>/.config/colab-cli`；
+    /// 隔離測試實例（有 `--state-dir`）若未設非空 `CODENV_COLAB_DIR`，改指不存在的測試專用路徑，
+    /// 避免讀到真實 sessions.json 或因真實 token.json 存在而觸發 `colab usage`。
+    static func resolvedConfigDir(
+        isolated: Bool,
+        env: [String: String],
+        home: String,
+        tempDir: String = NSTemporaryDirectory(),
+        pid: Int32 = ProcessInfo.processInfo.processIdentifier
+    ) -> String {
+        if isolated {
+            if let d = env["CODENV_COLAB_DIR"], !d.isEmpty { return d }
+            return (tempDir as NSString).appendingPathComponent("codenv-colab-isolated-\(pid)")
+        }
+        return (home as NSString).appendingPathComponent(".config/colab-cli")
+    }
+
     private init() {
         let env = ProcessInfo.processInfo.environment
         let args = CommandLine.arguments
-        dir = NSString(string: "~/.config/colab-cli").expandingTildeInPath
+        dir = Self.resolvedConfigDir(isolated: isolated, env: env, home: NSHomeDirectory())
         colabBin = NSString(string: "~/.local/bin/colab").expandingTildeInPath
         if isolated {
-            if let d = env["CODENV_COLAB_DIR"], !d.isEmpty { dir = d }
             if let i = args.firstIndex(of: "--colab-bin"), i + 1 < args.count { colabBin = args[i + 1] }
             if let f = env["CODENV_COLAB_FAKE_USAGE"] {
                 let p = f.split(separator: ",").map { Double($0) }
@@ -67,9 +85,16 @@ final class ColabMonitor: ObservableObject {
         if changed || force {
             lastMTime = mtime
             let list = Self.parseSessions(path: sessionsPath)
-            if list != machines { machines = list }
+            if list != machines {
+                machines = list
+                notifySnapshotUpdated()
+            }
         }
         if force || changed || Date().timeIntervalSince(lastUsage) >= 600 { refreshUsage() }
+    }
+
+    private func notifySnapshotUpdated() {
+        NotificationCenter.default.post(name: Self.didUpdateSnapshot, object: self)
     }
 
     static func parseSessions(path: String) -> [Machine] {
@@ -108,9 +133,18 @@ final class ColabMonitor: ObservableObject {
 
     func refreshUsage() {
         lastUsage = Date()
-        if let f = fakeUsage { balance = f.0; ratePerHour = f.1; assignments = f.2; return }
+        if let f = fakeUsage {
+            balance = f.0; ratePerHour = f.1; assignments = f.2
+            lastReadAt = Date()
+            notifySnapshotUpdated()
+            return
+        }
         guard !usageBusy, FileManager.default.fileExists(atPath: tokenPath) else {
-            if !FileManager.default.fileExists(atPath: tokenPath), balance != nil { balance = nil; ratePerHour = nil; assignments = nil }
+            if !FileManager.default.fileExists(atPath: tokenPath), balance != nil {
+                balance = nil; ratePerHour = nil; assignments = nil
+                lastReadAt = nil
+                notifySnapshotUpdated()
+            }
             return
         }
         usageBusy = true
@@ -121,7 +155,11 @@ final class ColabMonitor: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.usageBusy = false
-                if let p = parsed { self.balance = p.0; self.ratePerHour = p.1; self.assignments = p.2 }
+                if let p = parsed {
+                    self.balance = p.0; self.ratePerHour = p.1; self.assignments = p.2
+                    self.lastReadAt = Date()
+                    self.notifySnapshotUpdated()
+                }
             }
         }
     }

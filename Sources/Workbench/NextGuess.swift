@@ -90,7 +90,7 @@ enum NextGuess {
     static let hydrogenModel = "gemini-4-hydrogen-low"
     private static let swapModeTracker = AgySwapModeTracker()
 
-    /// 測試用：供 `--agy-background-probe next` / `next-cancel` 與單元測試呼叫；回傳 stop closure（若沒啟動則立刻回報 onFinish 並回 nil）。
+    /// 測試用：供 `--agy-background-probe next` / `next-cancel` / `next-cancel-early` 與單元測試呼叫；回傳 stop closure（若沒啟動則立刻回報 onFinish 並回 nil）。
     static func probeRunHydrogen(
         user: String,
         assistant: String,
@@ -100,6 +100,7 @@ enum NextGuess {
         legacyExecutableOverride: String? = nil,
         legacyOnlineOverride: Bool? = nil,
         beforeLegacyLaunchHook: (() -> Void)? = nil,
+        onRunStarted: (() -> Void)? = nil,
         onFinish: @escaping (AgyBackgroundProbeOutcome) -> Void,
         done: @escaping (String) -> Void = { _ in }
     ) -> (() -> Void)? {
@@ -113,6 +114,7 @@ enum NextGuess {
             legacyExecutableOverride: legacyExecutableOverride,
             legacyOnlineOverride: legacyOnlineOverride,
             beforeLegacyLaunchHook: beforeLegacyLaunchHook,
+            onRunStarted: onRunStarted,
             onFinish: onFinish,
             done: done
         )
@@ -130,6 +132,7 @@ enum NextGuess {
             legacyExecutableOverride: nil,
             legacyOnlineOverride: nil,
             beforeLegacyLaunchHook: nil,
+            onRunStarted: nil,
             onFinish: nil,
             done: done
         )
@@ -145,6 +148,7 @@ enum NextGuess {
         legacyExecutableOverride: String?,
         legacyOnlineOverride: Bool?,
         beforeLegacyLaunchHook: (() -> Void)?,
+        onRunStarted: (() -> Void)?,
         onFinish: ((AgyBackgroundProbeOutcome) -> Void)?,
         done: @escaping (String) -> Void
     ) -> (() -> Void)? {
@@ -352,6 +356,8 @@ enum NextGuess {
                     lock.unlock()
                     if cancelledAfterSpawn {
                         started.handle.terminate()
+                    } else {
+                        onRunStarted?()
                     }
 
                     let exec = started.handle.wait()

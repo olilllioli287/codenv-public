@@ -14,8 +14,6 @@ struct AgySwapConfig: Equatable {
     static let defaultNextGuessTimeout: TimeInterval = 45
     static let defaultSprintCheckTimeout: TimeInterval = 120
     static let defaultKillGrace: TimeInterval = 10
-    static let defaultContainerSuccessTTL: TimeInterval = 10 * 60
-    static let defaultContainerFailureTTL: TimeInterval = 5 * 60
 
     let isTestInstance: Bool
     let stateDir: URL?
@@ -30,10 +28,8 @@ struct AgySwapConfig: Equatable {
     let usageCardDumpURL: URL?
     let testDir: URL?
     let cacheStateDir: URL
-    let dockerPath: String?
-    let containerMapURL: URL?
-    let containerSuccessTTL: TimeInterval
-    let containerFailureTTL: TimeInterval
+    /// 僅測試實例可用（`CODENV_TEST_DISABLE_ACTIVE_SYRTIS=1`）：關閉現用帳號的 Syrtis 分支以供對照組驗證；正式實例一律 `false`。
+    let disableActiveSyrtisForTest: Bool
 
     /// 額度查詢是否啟用 agy-swap 路徑：
     /// 正式＝agy-swap 存在；測試＝必須同時給了 `--agy-swap-bin` 與 `--agy-usage-test`。
@@ -64,8 +60,6 @@ struct AgySwapConfig: Equatable {
         arguments: [String],
         environment: [String: String] = ProcessInfo.processInfo.environment,
         formalSwapPath: () -> String? = { CLITools.path("agy-swap") },
-        formalDockerPath: () -> String? = { UsageMonitor.dockerPath(environment: [:], arguments: []) },
-        formalSupportDir: URL = Edition.supportDir,
         isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
         homeDir: URL = Edition.home
     ) -> AgySwapConfig {
@@ -78,20 +72,10 @@ struct AgySwapConfig: Equatable {
             guard let raw = flagValue(flag), let val = Double(raw), val.isFinite, val > 0 else { return nil }
             return val
         }
-        func parseContainerTTL(_ raw: String?) -> (success: TimeInterval, failure: TimeInterval)? {
-            guard let raw else { return nil }
-            let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-            guard parts.count == 2,
-                  let s = Double(parts[0]), s.isFinite, s >= 0,
-                  let f = Double(parts[1]), f.isFinite, f >= 0 else { return nil }
-            return (s, f)
-        }
 
         let isTest = arguments.contains("--state-dir")
         if !isTest {
             let bin = formalSwapPath().flatMap { isExecutable($0) ? $0 : nil }
-            let docker = formalDockerPath().flatMap { isExecutable($0) ? $0 : nil }
             return AgySwapConfig(
                 isTestInstance: false,
                 stateDir: nil,
@@ -106,10 +90,7 @@ struct AgySwapConfig: Equatable {
                 usageCardDumpURL: nil,
                 testDir: nil,
                 cacheStateDir: homeDir.appendingPathComponent(".local/state/agy-swap", isDirectory: true),
-                dockerPath: docker,
-                containerMapURL: formalSupportDir.appendingPathComponent("agy-container-map.json"),
-                containerSuccessTTL: defaultContainerSuccessTTL,
-                containerFailureTTL: defaultContainerFailureTTL
+                disableActiveSyrtisForTest: false
             )
         }
 
@@ -121,16 +102,13 @@ struct AgySwapConfig: Equatable {
         // 測試實例絕不退回 ~/.local/bin/agy-swap；只認明確提供的 --agy-swap-bin。
         let swapBin = flagValue("--agy-swap-bin").flatMap { isExecutable($0) ? $0 : nil }
         let agyBin = flagValue("--agy-bin").flatMap { isExecutable($0) ? $0 : nil }
-        // 測試實例的 dockerPath 只從環境變數 CODENV_DOCKER_PATH 取得，絕不退回系統真 docker。
-        let rawDockerPath = environment["CODENV_DOCKER_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let testDockerPath = rawDockerPath.flatMap { !$0.isEmpty && isExecutable($0) ? $0 : nil }
         let usageTest = arguments.contains("--agy-usage-test")
         let agyOffline = arguments.contains("--agy-offline")
 
         let statusTimeout = positiveDouble("--agy-swap-status-timeout") ?? defaultStatusTimeout
         let runTimeoutOverride = positiveDouble("--agy-swap-run-timeout")
         let killGrace = positiveDouble("--agy-swap-kill-grace") ?? defaultKillGrace
-        let ttlOverride = parseContainerTTL(flagValue("--agy-container-ttl"))
+        let disableActiveSyrtis = environment["CODENV_TEST_DISABLE_ACTIVE_SYRTIS"]?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
 
         var dumpURL: URL?
         if let rawDump = flagValue("--usage-card-dump"), let stateRoot = stateDirURL {
@@ -154,10 +132,7 @@ struct AgySwapConfig: Equatable {
             usageCardDumpURL: dumpURL,
             testDir: testDirURL,
             cacheStateDir: cacheDirURL,
-            dockerPath: testDockerPath,
-            containerMapURL: stateDirURL?.appendingPathComponent("agy-container-map.json"),
-            containerSuccessTTL: ttlOverride?.success ?? defaultContainerSuccessTTL,
-            containerFailureTTL: ttlOverride?.failure ?? defaultContainerFailureTTL
+            disableActiveSyrtisForTest: disableActiveSyrtis
         )
     }
 }
@@ -181,6 +156,30 @@ struct AgySwapStatus: Equatable {
     let accounts: [Account]
     let recoveryPending: Bool
     let accountsError: Bool
+    /// JSON 是否明確包含完整且無損毀列的 `accounts` 陣列欄位（空陣列 `[]` 為 `true`；缺欄位、型別錯誤、任一列缺少有效名稱被丟棄、或含重複帳號名時皆為 `false`）。
+    let accountsFieldPresent: Bool
+
+    init(
+        active: String?,
+        gen: Int,
+        switching: Bool,
+        liveMatches: String?,
+        lastSwitch: String?,
+        accounts: [Account],
+        recoveryPending: Bool,
+        accountsError: Bool,
+        accountsFieldPresent: Bool = true
+    ) {
+        self.active = active
+        self.gen = gen
+        self.switching = switching
+        self.liveMatches = liveMatches
+        self.lastSwitch = lastSwitch
+        self.accounts = accounts
+        self.recoveryPending = recoveryPending
+        self.accountsError = accountsError
+        self.accountsFieldPresent = accountsFieldPresent
+    }
 
     static func parse(_ stdout: String) -> AgySwapStatus? {
         guard let data = stdout.data(using: .utf8) else { return nil }
@@ -213,9 +212,18 @@ struct AgySwapStatus: Equatable {
         }
 
         var accounts: [Account] = []
+        var droppedRowCount = 0
+        var seenNames: Set<String> = []
+        var hasDuplicateNames = false
         if let rawAccounts {
             for item in rawAccounts {
-                guard let name = item["name"] as? String, !name.isEmpty else { continue }
+                guard let name = item["name"] as? String, !name.isEmpty else {
+                    droppedRowCount += 1
+                    continue
+                }
+                if !seenNames.insert(name).inserted {
+                    hasDuplicateNames = true
+                }
                 let invalid = (item["invalid"] as? Bool) ?? false
                 let exhausted = (item["exhausted"] as? [String: String]) ?? [:]
                 let vfNum = item["verify_failures"] as? NSNumber
@@ -231,6 +239,15 @@ struct AgySwapStatus: Equatable {
             }
         }
 
+        let accountsFieldPresent: Bool
+        if let rawAccounts {
+            accountsFieldPresent = (droppedRowCount == 0)
+                && (accounts.count == rawAccounts.count)
+                && !hasDuplicateNames
+        } else {
+            accountsFieldPresent = false
+        }
+
         return AgySwapStatus(
             active: nonEmptyString("active"),
             gen: gen,
@@ -239,7 +256,8 @@ struct AgySwapStatus: Equatable {
             lastSwitch: nonEmptyString("last_switch"),
             accounts: accounts,
             recoveryPending: recoveryPending,
-            accountsError: accountsError
+            accountsError: accountsError,
+            accountsFieldPresent: accountsFieldPresent
         )
     }
 }
@@ -392,11 +410,32 @@ final class AgySwapProcessHandle {
         )
     }
 
+    struct WaitOps {
+        var waitid: (idtype_t, id_t, UnsafeMutablePointer<siginfo_t>, Int32) -> Int32
+        var waitpid: (pid_t, UnsafeMutablePointer<Int32>?, Int32) -> pid_t
+        /// 僅供單元測試使用：背景 waiter 在阻塞 `waitid(..., WEXITED | WNOWAIT)` 回傳 0 後、
+        /// 搶鎖設 `exited = true` 之前呼叫，以確定性固定「已退出待收屍」的競態時窗。
+        var onWaitidReturnedBeforeLock: (() -> Void)?
+
+        init(
+            waitid: @escaping (idtype_t, id_t, UnsafeMutablePointer<siginfo_t>, Int32) -> Int32 = { Darwin.waitid($0, $1, $2, $3) },
+            waitpid: @escaping (pid_t, UnsafeMutablePointer<Int32>?, Int32) -> pid_t = { Darwin.waitpid($0, $1, $2) },
+            onWaitidReturnedBeforeLock: (() -> Void)? = nil
+        ) {
+            self.waitid = waitid
+            self.waitpid = waitpid
+            self.onWaitidReturnedBeforeLock = onWaitidReturnedBeforeLock
+        }
+
+        static let live = WaitOps()
+    }
+
     private let pid: pid_t
     private let ownPgrp: pid_t
     private let killGrace: TimeInterval
     private let argv: [String]
     private let signalOps: SignalOps
+    private let waitOps: WaitOps
 
     private let lock = NSLock()
     private var exited = false
@@ -430,13 +469,15 @@ final class AgySwapProcessHandle {
         timeout: TimeInterval,
         killGrace: TimeInterval,
         argv: [String],
-        signalOps: SignalOps = .live
+        signalOps: SignalOps = .live,
+        waitOps: WaitOps = .live
     ) {
         self.pid = pid
         self.ownPgrp = ownPgrp
         self.killGrace = killGrace
         self.argv = argv
         self.signalOps = signalOps
+        self.waitOps = waitOps
 
         startReader(fd: outReadFd, eof: outEOFSem) { [weak self] chunk in
             guard let self else { return }
@@ -479,19 +520,22 @@ final class AgySwapProcessHandle {
         lock.unlock()
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
 
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             // 第一階段：waitid(..., WEXITED | WNOWAIT) 等子程序結束但不收屍，此時 pid 尚未歸還系統、不會被重用。
             var siginfo = siginfo_t()
             var waitidRC: Int32 = -1
             repeat {
                 siginfo = siginfo_t()
-                waitidRC = Darwin.waitid(P_PID, id_t(self.pid), &siginfo, WEXITED | WNOWAIT)
+                errno = 0
+                waitidRC = self.waitOps.waitid(P_PID, id_t(self.pid), &siginfo, WEXITED | WNOWAIT)
             } while waitidRC == -1 && errno == EINTR
 
             var status: Int32 = 0
             var waited: pid_t = -1
             if waitidRC == 0 {
+                // 必須放在 lock.lock() 之前，避免與測試執行緒呼叫 triggerTimeoutForTest() 搶同一把鎖造成死鎖。
+                self.waitOps.onWaitidReturnedBeforeLock?()
                 // 子程序已處於 WEXITED 殭屍態：鎖內標記 exited = true，再立刻 waitpid 收屍（不阻塞），
                 // 並於同一個鎖區間判斷子群組是否已無殘留，避免收屍後對可能被重用的 pid 送訊號。
                 self.lock.lock()
@@ -499,7 +543,8 @@ final class AgySwapProcessHandle {
                 self.timeoutWork?.cancel()
                 self.timeoutWork = nil
                 repeat {
-                    waited = Darwin.waitpid(self.pid, &status, 0)
+                    errno = 0
+                    waited = self.waitOps.waitpid(self.pid, &status, 0)
                 } while waited == -1 && errno == EINTR
                 self.rawExitCode = waited == self.pid ? AgySwapClient.waitStatusToExitCode(status) : -1
                 self.reaped = true
@@ -521,7 +566,8 @@ final class AgySwapProcessHandle {
                 self.lock.unlock()
 
                 repeat {
-                    waited = Darwin.waitpid(self.pid, &status, 0)
+                    errno = 0
+                    waited = self.waitOps.waitpid(self.pid, &status, 0)
                 } while waited == -1 && errno == EINTR
 
                 self.lock.lock()
@@ -547,7 +593,8 @@ final class AgySwapProcessHandle {
         environment: [String: String],
         timeout: TimeInterval,
         killGrace: TimeInterval,
-        signalOps: SignalOps = .live
+        signalOps: SignalOps = .live,
+        waitOps: WaitOps = .live
     ) -> AgySwapProcessHandle? {
         guard FileManager.default.isExecutableFile(atPath: executable) else { return nil }
 
@@ -644,7 +691,8 @@ final class AgySwapProcessHandle {
             timeout: timeout,
             killGrace: killGrace,
             argv: fullArgv,
-            signalOps: signalOps
+            signalOps: signalOps,
+            waitOps: waitOps
         )
     }
 
@@ -725,6 +773,26 @@ final class AgySwapProcessHandle {
             forceKillGroupIfNeededLocked()
             lock.unlock()
             return
+        }
+
+        if fromTimeout {
+            // 高負載競態防護：標記逾時並送 SIGTERM 前先非阻塞確認子程序是否已退出待收屍；
+            // 注意 POSIX 規定 WNOHANG 且仍在執行時 waitid 也回傳 0（si_pid == 0），故必檢 si_pid == pid。
+            var siginfo = siginfo_t()
+            var waitidRC: Int32 = -1
+            var waitidErr: Int32 = 0
+            repeat {
+                siginfo = siginfo_t()
+                errno = 0
+                waitidRC = waitOps.waitid(P_PID, id_t(pid), &siginfo, WEXITED | WNOHANG | WNOWAIT)
+                waitidErr = errno
+            } while waitidRC == -1 && waitidErr == EINTR
+            if (waitidRC == 0 && siginfo.si_pid == pid) || (waitidRC == -1 && waitidErr == ECHILD) {
+                timeoutWork?.cancel()
+                timeoutWork = nil
+                lock.unlock()
+                return
+            }
         }
 
         termSent = true
@@ -837,7 +905,7 @@ final class AgySwapProcessHandle {
         }
         lock.unlock()
 
-        let drainTimeout: TimeInterval = terminatedByUs ? 0.5 : 2.0
+        let drainTimeout: TimeInterval = terminatedByUs ? 0.5 : 5.0
         let deadline = DispatchTime.now() + drainTimeout
         let outDone = outEOFSem.wait(timeout: deadline) == .success
         let errDone = errEOFSem.wait(timeout: deadline) == .success
@@ -871,7 +939,7 @@ final class AgySwapProcessHandle {
     }
 
     private func startReader(fd: Int32, eof: DispatchSemaphore, onChunk: @escaping (Data) -> Void) {
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             defer {
                 _ = Darwin.close(fd)
                 eof.signal()

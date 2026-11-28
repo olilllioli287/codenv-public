@@ -177,7 +177,11 @@ assertBadge("gemfree -m gemini-3.8-flash",
 
 assertBadge("agy --model gemini-4-argon-high",
             expectedTag: "Gemini 4 Argon・high", expectedTab: .gemini, expectedText: "Argon・high",
-            label: "既有回歸：agy Argon high")
+            label: "既有回歸：agy Argon high（歷史紀錄相容）")
+
+assertBadge("agyp --model gemini-4-carbon-high",
+            expectedTag: "Gemini 4 Carbon・high", expectedTab: .gemini, expectedText: "Carbon・high",
+            label: "Carbon：agyp Carbon high")
 
 assertBadge("agy --model gemini-4-hydrogen-xhigh",
             expectedTag: "Gemini 4 Hydrogen・xhigh", expectedTab: .gemini, expectedText: "Hydrogen・xhigh",

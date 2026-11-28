@@ -46,6 +46,8 @@ enum Edition {
 
     /// 家目錄底下放專案的資料夾（新對話選資料夾時的起點）；沒有設就從家目錄開始
     static var projectsRoot: URL { string("CodenvProjectsFolder").map { home.appendingPathComponent($0) } ?? home }
+    /// 給人看的專案根資料夾寫法（錯誤訊息用）：有設就是 ~/<資料夾>，沒設就是 ~
+    static var projectsRootDisplay: String { string("CodenvProjectsFolder").map { "~/" + $0 } ?? "~" }
     /// 程式碼學習專區放練習的資料夾
     static var practiceFolder: URL { home.appendingPathComponent(string("CodenvPracticeFolder") ?? "Documents/codenv-practice") }
     /// 本機模型（MLX）的 Python；沒有設＝不提供本機模型

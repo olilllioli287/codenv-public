@@ -278,6 +278,25 @@ private extension JSONEncoder { static var progressHistory: JSONEncoder { let e 
 final class PetTimersHost: NSHostingView<PetTimersView> {
     private var timerObservation: AnyCancellable?
     private var minimumHeight: CGFloat = 0
+    /// 進度列的高度變了（任務增減）：桌寵空位關掉時，右欄上半要跟著讓出這塊（見 WindowHost.timersReserve）
+    var onHeightChange: (() -> Void)?
+    /// 桌寵空位關掉（高度 0）時，進度列自己撐出來要多高：右欄上半得讓出這塊，不然會蓋住最下面的 Ports 列
+    static func neededHeight(parentHeight: CGFloat) -> CGFloat {
+        neededHeight(taskCount: PetTimers.shared.model.tasks.count, parentHeight: parentHeight)
+    }
+    /// 沒任務時 0；有任務時一列一列加上邊距。WindowHost.timersReserve 與 resizeForTasks 必須共用這條算式：
+    /// 兩邊在「沒任務」時算出不同高度，會互相呼叫 layoutPetSlot／resizeForTasks 無限遞迴（00.08.10／00.08.11 啟動當機）
+    static func neededHeight(taskCount n: Int, parentHeight: CGFloat) -> CGFloat {
+        n == 0 ? 0 : min(parentHeight, CGFloat(n) * PetTimersView.rowH + 10)
+    }
+    /// layoutPetSlot 設的 frame 高度：空位關著（slotH == 0）時是進度列撐出的高度，否則至少 timerBase
+    static func layoutHeight(taskCount n: Int, timerBase: CGFloat, slotH: CGFloat, parentHeight: CGFloat) -> CGFloat {
+        max(timerBase, slotH == 0 ? neededHeight(taskCount: n, parentHeight: parentHeight) : 0)
+    }
+    /// resizeForTasks 想要的高度：不小於 minimumHeight，也不超過父視圖
+    static func wantedHeight(taskCount n: Int, minimumHeight: CGFloat, parentHeight: CGFloat) -> CGFloat {
+        min(parentHeight, max(minimumHeight, neededHeight(taskCount: n, parentHeight: parentHeight)))
+    }
     required init(rootView: PetTimersView) {
         super.init(rootView: rootView)
         timerObservation = PetTimers.shared.$tick.receive(on: RunLoop.main).sink { [weak self] _ in self?.resizeForTasks() }
@@ -287,8 +306,9 @@ final class PetTimersHost: NSHostingView<PetTimersView> {
     func setMinimumHeight(_ height: CGFloat) { minimumHeight = height; resizeForTasks() }
     private func resizeForTasks() {
         guard let parent = superview else { return }
-        let wanted = min(parent.bounds.height, max(minimumHeight, CGFloat(PetTimers.shared.model.tasks.count) * PetTimersView.rowH + 10))
+        let wanted = Self.wantedHeight(taskCount: PetTimers.shared.model.tasks.count, minimumHeight: minimumHeight, parentHeight: parent.bounds.height)
         guard abs(frame.height - wanted) > 0.5 else { return }
         frame.size.height = wanted
+        onHeightChange?()
     }
 }

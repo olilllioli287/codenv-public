@@ -822,6 +822,10 @@ final class LocalBridge {
             s += "\n你沒有讀檔、跑指令的工具：要看檔案內容就請使用者貼上來。"
         }
         if mode == "plan" { s += "\n現在是規劃模式：只能讀檔，不能改東西或跑指令；先把計畫講清楚。" }
+        let unattendedCtrl = UnattendedModeController.shared
+        if unattendedCtrl.mode == .unattended {
+            s += "\n" + UnattendedModeStore.startupSystemPromptNote(mode: unattendedCtrl.mode, stateFilePath: unattendedCtrl.stateFile.path)
+        }
         return s
     }
 
@@ -925,6 +929,7 @@ final class LocalBridge {
         p.currentDirectoryURL = URL(fileURLWithPath: dir)
         var env: [String: String] = [:]
         for kv in Workspace.environment() { if let i = kv.firstIndex(of: "=") { env[String(kv[..<i])] = String(kv[kv.index(after: i)...]) } }
+        env["CODENV_UNATTENDED_FILE"] = UnattendedModeController.shared.stateFile.path
         p.environment = env
         let pipe = Pipe()
         p.standardOutput = pipe

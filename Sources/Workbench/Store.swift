@@ -15,12 +15,145 @@ struct Project: Codable, Identifiable, Hashable {
     var groupID: UUID? = nil
 }
 
+/// `codenv-todo send` 派工帳本狀態（相容舊存檔：缺 `state` 時以 `started ? .running : .queued` 解讀）。
+enum CommanderDispatchState: String, Codable, Hashable {
+    case queued
+    case sending
+    case running
+    case completed
+    case interruptedUnacked = "interrupted_unacked"
+    case interruptedUncertain = "interrupted_uncertain"
+    case interruptedMidTurn = "interrupted_mid_turn"
+    case resuming
+    case expired
+    case cancelled
+    case superseded
+
+    var isTerminal: Bool {
+        switch self {
+        case .completed, .cancelled, .superseded:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var isActionable: Bool {
+        switch self {
+        case .interruptedUnacked, .interruptedUncertain, .interruptedMidTurn, .expired:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var isListable: Bool { !isTerminal }
+}
+
 /// `codenv-todo send` 派工的一則訊息；收到該訊息回送後，等同一輪 result 才通知派工者。
 struct CommanderDispatch: Codable, Hashable {
+    static let terminalRetentionAge: TimeInterval = 7 * 86400
+    static let terminalRetentionMaxCount = 100
+
     var messageID: String
     var assignerID: UUID
     var sequence: Int
     var started = false
+    var state: CommanderDispatchState? = nil
+    var createdAt: Date? = nil
+    var finishedAt: Date? = nil
+    var excerpt: String? = nil
+    var waitMode: Bool? = nil
+    var transcriptOffsets: [String: UInt64]? = nil
+    var parentMessageID: String? = nil
+    var resumeMessageID: String? = nil
+    var preResumeState: CommanderDispatchState? = nil
+
+    /// 舊存檔無 `state` 時依 `started` 回退為 `.running` 或 `.queued`。
+    var effectiveState: CommanderDispatchState {
+        state ?? (started ? .running : .queued)
+    }
+
+    var isTerminal: Bool { effectiveState.isTerminal }
+
+    /// 轉為輕量終結冪等紀錄（移除原文摘錄與位移表，僅留冪等防重送與父子連結所需欄位）。
+    func lightweightTerminal(
+        state finalState: CommanderDispatchState,
+        finishedAt: Date,
+        resumeMessageID: String? = nil
+    ) -> CommanderDispatch {
+        var copy = self
+        copy.started = false
+        copy.state = finalState
+        copy.finishedAt = finishedAt
+        copy.excerpt = nil
+        copy.transcriptOffsets = nil
+        copy.preResumeState = nil
+        if let resumeMessageID {
+            copy.resumeMessageID = resumeMessageID
+        }
+        return copy
+    }
+
+    /// 保留全部非終結紀錄，並將終結紀錄裁切至最近 `maxAge`（預設 7 天）與最多 `maxTerminalCount`（預設 100 筆）。
+    static func pruned(
+        _ rows: [CommanderDispatch],
+        now: Date = Date(),
+        maxAge: TimeInterval = terminalRetentionAge,
+        maxTerminalCount: Int = terminalRetentionMaxCount
+    ) -> [CommanderDispatch] {
+        var active: [CommanderDispatch] = []
+        var terminal: [(index: Int, record: CommanderDispatch)] = []
+        for (idx, row) in rows.enumerated() {
+            if row.isTerminal {
+                let stamp = row.finishedAt ?? row.createdAt
+                if let stamp, now.timeIntervalSince(stamp) > maxAge { continue }
+                terminal.append((idx, row.lightweightTerminal(state: row.effectiveState, finishedAt: stamp ?? now, resumeMessageID: row.resumeMessageID)))
+            } else {
+                active.append(row)
+            }
+        }
+        if terminal.count > maxTerminalCount {
+            let kept = terminal.sorted { lhs, rhs in
+                let lt = lhs.record.finishedAt ?? lhs.record.createdAt ?? .distantPast
+                let rt = rhs.record.finishedAt ?? rhs.record.createdAt ?? .distantPast
+                if lt != rt { return lt < rt }
+                return lhs.index < rhs.index
+            }.suffix(maxTerminalCount)
+            let keptIndices = Set(kept.map(\.index))
+            terminal = terminal.filter { keptIndices.contains($0.index) }
+        }
+        // 保留既有順序：終結紀錄先（較早）或維持原相對次序，讓 `.last` 仍指向最新派工。
+        var merged: [(index: Int, record: CommanderDispatch)] = []
+        merged.reserveCapacity(active.count + terminal.count)
+        let activeByID = Dictionary(active.map { ($0.messageID.lowercased(), $0) }, uniquingKeysWith: { _, b in b })
+        let terminalByIdx = Dictionary(terminal.map { ($0.index, $0.record) }, uniquingKeysWith: { _, b in b })
+        var seen = Set<String>()
+        for (idx, row) in rows.enumerated() {
+            if let term = terminalByIdx[idx] {
+                merged.append((idx, term))
+                seen.insert(term.messageID.lowercased())
+            } else if !row.isTerminal, let act = activeByID[row.messageID.lowercased()], seen.insert(act.messageID.lowercased()).inserted {
+                merged.append((idx, act))
+            }
+        }
+        return merged.map(\.record)
+    }
+
+    /// 本輪 result 完成之派工中，需要寄送「施工完成通知」的非 --wait 派工清單。
+    static func notifiableAfterResult(_ finished: [CommanderDispatch]) -> [CommanderDispatch] {
+        finished.filter { $0.waitMode != true }
+    }
+
+    static func makeExcerpt(_ raw: String, limit: Int = 120) -> String {
+        let singleLine = KeyScan.redact(raw, strongOnly: false)
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard singleLine.count > limit else { return singleLine }
+        return String(singleLine.prefix(limit)) + "…"
+    }
 }
 
 struct Conversation: Codable, Identifiable, Hashable {
@@ -76,12 +209,14 @@ struct Conversation: Codable, Identifiable, Hashable {
     var topic: String? = nil
     /// 說明是總指揮（codenv-todo topic／new --topic）寫的；使用者在 App 裡改過就清掉。總指揮只能改這種說明或空的說明（除非右鍵勾了「讓總指揮改名」）
     var topicByCommander: Bool? = nil
-    /// 尚未完成的總指揮派工（只存非 --wait 的訊息）；舊 state 沒有此欄時為空。
+    /// 總指揮派工帳本（含進行中、重啟中斷與近期終結冪等視窗）；舊 state 沒有此欄時為空。
     var commanderDispatches: [CommanderDispatch]? = nil
     /// 每個聊天室單獨遞增，讓完成通知可以對回派工序號。
     var commanderDispatchSequence: Int? = nil
     /// 休眠／闔蓋主動中斷時標記尚未做完的時間；舊 state 沒有此欄時為 nil（nil 不寫出）。
     var interruptedAt: Date? = nil
+    /// 舊模型已下架並自動遷移時，留待使用者首次看到該聊天室時顯示一次的提示文字；顯示後清除並落盤，舊 state 沒有此欄時為 nil。
+    var pendingModelMigrationNotice: String? = nil
 }
 
 extension Conversation {
@@ -110,8 +245,11 @@ final class Store: ObservableObject {
     @Published var windowSelected = false
     private var readyForSelectionClear = false
     private var selectionClearSeq = 0
+    /// 現用聊天室或目前 Session 同步完成（屬性已更新）後的單一通知，驅動右欄關聯圖紫框跟隨。
+    let selectionSynced = PassthroughSubject<UUID?, Never>()
     @Published var selected: UUID? {        // 目前打開的對話
         didSet {
+            if selected != oldValue { selectionSynced.send(selected) }
             guard readyForSelectionClear, selected != oldValue else { return }
             selectionClearSeq &+= 1
             let seq = selectionClearSeq
@@ -163,7 +301,12 @@ final class Store: ObservableObject {
     @Published var groups: [ConvGroup] = []
     /// 瀏覽器格子的縮放比例，每個網站一份（gemini.google.com → 1.25）；100% 的不記
     @Published var browserZoom: [String: Double] = [:]
-    @Published var currentSession: UUID? { didSet { followSessionArea() } }
+    @Published var currentSession: UUID? {
+        didSet {
+            followSessionArea()
+            if currentSession != oldValue { selectionSynced.send(selected) }
+        }
+    }
     /// 目前看哪一區：home＝首頁、codelab＝程式碼學習專區（側欄最左邊的圖示列）。兩區各有自己的一套 Session／Window（Layout.swift）
     @Published var area: String = {
         // 舊版把首頁／codelab 記在 sidebarMode；先保留區域記憶，讓新左欄模式能獨立使用原本的鍵。
@@ -204,6 +347,32 @@ final class Store: ObservableObject {
     /// state.json 讀不懂、又沒能另存備份：保護原檔，不存檔
     private var lastProtectedWarn: Date?
     private var protectOriginal = false
+    /// 唯讀保護模式（protectOriginal == true）下不改磁碟，將一次性遷移提示與已顯示紀錄留在記憶體，避免同次啟動重複洗版。
+    private var ephemeralMigrationNotices: [UUID: String] = [:]
+    private var shownEphemeralMigrationNotices: Set<UUID> = []
+
+    static func argonMigrationNoticeText() -> String {
+        L("Gemini 4 Argon 已下架，這個聊天室已自動改用 Gemini 4 Carbon")
+    }
+
+    func pendingMigrationNotice(for id: UUID) -> String? {
+        if protectOriginal {
+            return shownEphemeralMigrationNotices.contains(id) ? nil : ephemeralMigrationNotices[id]
+        }
+        return conversation(id)?.pendingModelMigrationNotice
+    }
+
+    func clearMigrationNotice(_ id: UUID) {
+        if protectOriginal {
+            shownEphemeralMigrationNotices.insert(id)
+            ephemeralMigrationNotices.removeValue(forKey: id)
+            return
+        }
+        guard let i = conversations.firstIndex(where: { $0.id == id }),
+              conversations[i].pendingModelMigrationNotice != nil else { return }
+        conversations[i].pendingModelMigrationNotice = nil
+        _ = saveNow()
+    }
     /// 這次啟動沒讀到 state.json（讀不出來、或解不開已另存備份）：對話清單是空的不代表使用者真的沒有對話，排程、搬資料夾這類依賴對話清單的事都不能動
     private(set) var loadFailed = false
     /// 設定檔現在不能存（保護原檔中）
@@ -346,6 +515,30 @@ final class Store: ObservableObject {
                 migratedConversationModels = true
             }
         }
+        // Argon 下架遷移：不設全域跳過旗標（轉成 Carbon 後天然冪等，還原舊備份時仍可再次自動遷移）。
+        var migratedArgonConversations = false
+        if !loadFailed && !protectOriginal {
+            if let model = Prefs.shared.defaultModel, let migrated = AgyBridge.carbonModel(forLegacyArgon: model) {
+                Prefs.shared.defaultModel = migrated
+            }
+            for index in conversations.indices {
+                guard let oldModel = conversations[index].model,
+                      let migrated = AgyBridge.carbonModel(forLegacyArgon: oldModel) else { continue }
+                conversations[index].model = migrated
+                conversations[index].effort = AgyBridge.sanitizedEffort(for: migrated, effort: conversations[index].effort)
+                if conversations[index].pendingModelMigrationNotice == nil {
+                    conversations[index].pendingModelMigrationNotice = Self.argonMigrationNoticeText()
+                }
+                migratedArgonConversations = true
+                EventLog.log("模型遷移", "已將舊模型 \(oldModel) 自動遷移至 \(migrated)")
+            }
+        } else if protectOriginal {
+            for conversation in conversations {
+                guard let oldModel = conversation.model,
+                      AgyBridge.carbonModel(forLegacyArgon: oldModel) != nil else { continue }
+                ephemeralMigrationNotices[conversation.id] = Self.argonMigrationNoticeText()
+            }
+        }
         ensureLayout()
         refreshActivity()
         // 有變動就（稍等一下合併成一次）存檔
@@ -356,11 +549,15 @@ final class Store: ObservableObject {
         }.store(in: &bag)
         migrateCommandersIfNeeded()
         migrateCommanderKinds()
+        let hydrogenSaved = shouldMigrateHydrogenModels && migratedConversationModels
         if shouldMigrateHydrogenModels {
             // 狀態檔寫入成功後才標記完成；失敗或受保護時，下次啟動仍會再遷移。
             if !migratedConversationModels || saveNow() {
                 appDefaults.set(true, forKey: Self.hydrogenModelMigrationDoneKey)
             }
+        }
+        if migratedArgonConversations && !hydrogenSaved {
+            _ = saveNow()
         }
         // 用備份還原的：馬上寫回 state.json，不要讓硬碟上一直是壞的那份
         if startupTitle != nil { scheduleSave() }
@@ -541,7 +738,7 @@ final class Store: ObservableObject {
         guard let c = conversation(id), Prefs.shared.webFeaturesEnabled || !c.isBrowser else { return }
         clearInterrupted(id)
         routeUnplacedToCommander(id)   // 總指揮模式：還沒擺出來的聊天室先回到它所屬的總指揮 Session
-        let shift = replaceFocused ?? (NSApp.currentEvent.map { $0.modifierFlags.intersection([.command, .control, .option, .shift]) == .shift } ?? false)
+        let shift = replaceFocused ?? (NSApp?.currentEvent.map { $0.modifierFlags.intersection([.command, .control, .option, .shift]) == .shift } ?? false)
         if shift, locate(id) == nil { show(id, replaceFocused: true); return }
         // 剛用 ⌘ W 關掉的 Window 裡有它：整個 Window 照原樣找回來（掛件、比例、紫框）；已經在別的 Window 就照原本的跳過去
         if reopenClosedWindow(containing: id) { return }

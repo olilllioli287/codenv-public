@@ -51,41 +51,51 @@ with tempfile.TemporaryDirectory(prefix='exam-holdout-') as directory:
         assert env['PATH'].endswith(values['PATH'])
         assert env['TMPDIR'] == str(temp / 'system-tmp')
     elif case == 'C50':
-        # 11/8 起沒有每日件數上限：今天 Hydrogen 已做 30 件，第 31 件照派；CODENV_AGY_LIMITS 設了上限才擋；agy 自己的額度剩不到 5% 才暫停那個名字
+        # 11/8 起沒有每日件數上限：今天 Hydrogen 已做 30 件、Carbon 已做 5 件仍照派；CODENV_AGY_LIMITS 設了上限才擋；
+        # Carbon 與 Hydrogen 共用 Gemini Models 5 小時／每週額度，剩不到 5% 才暫停（舊 Argon 獨立桶不再影響）
         import json
         from datetime import datetime
         assert m.LIMITS == {}, ('預設不該有上限', m.LIMITS)
         goals = [{'id': 'g1', 'title': 't', 'status': 'active', 'steps': [
-            {'id': 'sa', 'text': '阿公的步驟', 'state': 'todo', 'owner': 'gemini4.0argon'},
-            {'id': 'sf', 'text': 'Hydrogen 的第 31 件', 'state': 'todo', 'owner': 'gemini3.8flash'}]}]
+            {'id': 'sc', 'text': 'Carbon 的步驟', 'state': 'todo', 'owner': 'gemini4carbon'},
+            {'id': 'sf', 'text': 'Hydrogen 的第 31 件', 'state': 'todo', 'owner': 'gemini4hydrogen'}]}]
         Path(temp / 'collab.json').write_text(json.dumps({'goals': goals, 'items': []}, ensure_ascii=False))
-        Path(m.RUNS, 'count.json').write_text(json.dumps({'date': datetime.now().strftime('%Y-%m-%d'), 'counts': {'gemini3.8flash': 30, 'gemini4.0argon': 5}, 'noticed': []}))
+        Path(m.RUNS, 'count.json').write_text(json.dumps({'date': datetime.now().strftime('%Y-%m-%d'), 'counts': {'gemini4hydrogen': 30, 'gemini4carbon': 5}, 'noticed': []}))
         def pick():
             m._usage_cache.update(at=0.0, rows=None)
             r = m.AgyRunner().next_step()
             return r[1]['id'] if r else None
-        ok = 'Gemini Models\tFive Hour Limit Remaining\t90%\t2026-11-08T08:00:00Z\nGemini Models\tWeekly Limit Remaining\t80%\t2026-11-12T08:00:00Z\nGemini 4 Argon\tWeekly Limit Remaining\t88%\t2026-11-12T08:00:00Z\n'
+        ok = 'Gemini Models\tFive Hour Limit Remaining\t90%\t2026-11-08T08:00:00Z\nGemini Models\tWeekly Limit Remaining\t80%\t2026-11-12T08:00:00Z\n'
         with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE=ok):
-            assert pick() == 'sa', ('沒設上限時阿公第 6 件被擋', pick())     # 照看板順序：阿公的步驟在前，今天已 5 件也照派
-            with patch.dict(m.LIMITS, {'gemini4.0argon': 5, 'gemini3.8flash': 30}):
+            assert pick() == 'sc', ('沒設上限時 Carbon 第 6 件被擋', pick())     # 照看板順序：Carbon 在前，今天已 5 件也照派
+            with patch.dict(m.LIMITS, {'gemini4carbon': 5, 'gemini4hydrogen': 30}):
                 assert pick() is None, ('設了上限（CODENV_AGY_LIMITS）要擋', pick())
-        # Hydrogen 5 小時剩 3%：先不派 Hydrogen，阿公照派；Hydrogen 每週也一樣
+        # Gemini 5 小時剩 3% 或每週剩 4%：Carbon 與 Hydrogen 共用 Gemini 池，兩者皆應暫停（即使舊 Argon 桶還有 88%）
         for row in ['Gemini Models\tFive Hour Limit Remaining\t3%\t2026-11-08T08:00:00Z', 'Gemini Models\tWeekly Limit Remaining\t4%\t2026-11-12T08:00:00Z']:
             with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE=row + '\nGemini 4 Argon\tWeekly Limit Remaining\t88%\t2026-11-12T08:00:00Z'):
-                assert pick() == 'sa', '阿公沒被 Hydrogen 的額度連累'
-        Path(temp / 'collab.json').write_text(json.dumps({'goals': [dict(goals[0], steps=goals[0]['steps'][1:])], 'items': []}, ensure_ascii=False))
-        for row in ['Gemini Models\tFive Hour Limit Remaining\t3%\t2026-11-08T08:00:00Z']:
-            with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE=row):
-                assert pick() is None, 'Hydrogen 5 小時額度剩 3% 仍派了'
-        # 剩 5% 不算低於 5%；查不到（空輸出）不擋
-        with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE='Gemini Models\tFive Hour Limit Remaining\t5%\t2026-11-08T08:00:00Z'):
-            assert pick() == 'sf', '剛好 5% 不該擋'
+                assert pick() is None, 'Gemini 額度低於 5% 時 Carbon 與 Hydrogen 皆應暫停'
+        # 剩 5% 不算低於 5%；查不到（空輸出）不擋；舊 Argon 桶剩 4% 不再影響 Carbon
+        with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE='Gemini Models\tFive Hour Limit Remaining\t5%\t2026-11-08T08:00:00Z\nGemini 4 Argon\tWeekly Limit Remaining\t4%\t2026-11-12T08:00:00Z'):
+            assert pick() == 'sc', '剛好 5% 不該擋，且舊 Argon 4% 不得影響 Carbon'
         with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE=''):
-            assert pick() == 'sf', '查不到額度時不該擋'
-        # 阿公只看每週：每週剩 4% 擋阿公
-        Path(temp / 'collab.json').write_text(json.dumps({'goals': [dict(goals[0], steps=goals[0]['steps'][:1])], 'items': []}, ensure_ascii=False))
-        with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE='Gemini 4 Argon\tWeekly Limit Remaining\t4%\t2026-11-12T08:00:00Z'):
-            assert pick() is None, '阿公每週剩 4% 仍派了'
+            assert pick() == 'sc', '查不到額度時不該擋'
+        # 單獨留 Hydrogen 測剛好 5% 與低於 5%
+        Path(temp / 'collab.json').write_text(json.dumps({'goals': [dict(goals[0], steps=goals[0]['steps'][1:])], 'items': []}, ensure_ascii=False))
+        with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE='Gemini Models\tFive Hour Limit Remaining\t3%\t2026-11-08T08:00:00Z'):
+            assert pick() is None, 'Hydrogen 5 小時額度剩 3% 仍派了'
+        with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE='Gemini Models\tFive Hour Limit Remaining\t5%\t2026-11-08T08:00:00Z'):
+            assert pick() == 'sf', 'Hydrogen 剛好 5% 不該擋'
+        # 舊 owner gemini4.0argon 保留相容別名：仍指向 Carbon、共用 Gemini 池與 gemini4carbon 上限
+        assert m.AGENTS['gemini4.0argon'] == 'gemini-4-carbon-high'
+        legacy_goals = [{'id': 'g2', 'title': 'legacy', 'status': 'active', 'steps': [
+            {'id': 'sa', 'text': '舊別名步驟', 'state': 'todo', 'owner': 'gemini4.0argon'}]}]
+        Path(temp / 'collab.json').write_text(json.dumps({'goals': legacy_goals, 'items': []}, ensure_ascii=False))
+        with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE=ok):
+            assert pick() == 'sa', '舊別名 gemini4.0argon 應照常派給 Carbon'
+            with patch.dict(m.LIMITS, {'gemini4carbon': 5}):
+                assert pick() is None, 'gemini4carbon 上限應一併約束舊別名 gemini4.0argon'
+        with patch.dict(m.ENV, CODENV_AGY_USAGE_FAKE='Gemini Models\tWeekly Limit Remaining\t4%\t2026-11-12T08:00:00Z'):
+            assert pick() is None, '舊別名 gemini4.0argon 共用 Gemini 池剩 4% 應暫停'
     elif case == 'C51':
         import json
         from contextlib import redirect_stdout, redirect_stderr

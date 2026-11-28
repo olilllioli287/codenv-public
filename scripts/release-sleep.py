@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 import sys
 from typing import Iterable
@@ -18,8 +19,8 @@ CONTINUATION = re.compile(r"^(?:DriverReason|DriverDetails):")
 HEADER = re.compile(r"^PM ASL data store:")
 SUMMARY_HEADER = re.compile(r"^Time stamp\s+Domain")
 SUMMARY_UUID = re.compile(r"^UUID:")
-SLEEP_WAKE_SUMMARY = re.compile(r"^Sleep/Wakes since boot:")
-TOTAL_SLEEP_WAKE_SUMMARY = re.compile(r"^Total Sleep/Wakes since boot:")
+SLEEP_WAKE_SUMMARY = re.compile(r"^Sleep/Wakes since boot(?::| at )")
+TOTAL_SLEEP_WAKE_SUMMARY = re.compile(r"^Total Sleep/Wakes since boot(?::| at )")
 ASSERTION_FOOTER = re.compile(r"^Assertion status system-wide:")
 
 
@@ -29,9 +30,13 @@ def warn(message: str) -> int:
     return 0
 
 
-def parse_arguments(argv: list[str]) -> tuple[int, int]:
+def parse_arguments(argv: list[str]) -> tuple[str, object]:
+    if len(argv) == 1 and argv[0] == "--check":
+        return "check", None
+    if len(argv) == 2 and argv[0] == "--batch":
+        return "batch", argv[1]
     if len(argv) != 4 or argv[0] != "--start" or argv[2] != "--end":
-        raise ValueError("用法：release-sleep.py --start <epoch秒> --end <epoch秒>")
+        raise ValueError("用法：release-sleep.py --start <epoch秒> --end <epoch秒> | --check | --batch <區間檔>")
     try:
         start = int(argv[1], 10)
         end = int(argv[3], 10)
@@ -41,10 +46,12 @@ def parse_arguments(argv: list[str]) -> tuple[int, int]:
         raise ValueError("結束時間早於開始時間")
     # 預先確認結束時間可格式化，避免睡眠紀錄無法解析時也輸出 traceback。
     epoch_datetime(end)
-    return start, end
+    return "single", (start, end)
 
 
-def epoch_datetime(value: int) -> dt.datetime:
+def epoch_datetime(value: int | float) -> dt.datetime:
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("epoch 秒必須是有限數字")
     try:
         return dt.datetime(1970, 1, 1, tzinfo=UTC) + dt.timedelta(seconds=value)
     except OverflowError as error:
@@ -55,9 +62,12 @@ def format_timestamp(value: dt.datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M:%S %z")
 
 
-def parse_events(lines: Iterable[str]) -> list[tuple[dt.datetime, str, dt.datetime]]:
+def parse_log(
+    lines: Iterable[str],
+) -> tuple[list[tuple[dt.datetime, str, dt.datetime]], dt.datetime]:
     events: list[tuple[dt.datetime, int, str, dt.datetime]] = []
     record_count = 0
+    earliest_ts: dt.datetime | None = None
     in_summary = False
     summary_uuid_seen = False
     in_assertion_footer = False
@@ -87,10 +97,9 @@ def parse_events(lines: Iterable[str]) -> list[tuple[dt.datetime, str, dt.dateti
             if summary_uuid_seen:
                 if not TIMESTAMP.match(line):
                     raise ValueError(f"第 {line_number} 行摘要格式不符")
-                # 摘要列也可能長得像 Sleep/Wake，但不是原始事件紀錄。
+                # 每個 sleep cycle 表頭（Time stamp／===／UUID:）後緊接第一筆真實事件紀錄，不可略過。
                 in_summary = False
                 summary_uuid_seen = False
-                continue
             else:
                 continue
 
@@ -110,6 +119,8 @@ def parse_events(lines: Iterable[str]) -> list[tuple[dt.datetime, str, dt.dateti
         timestamp = local_timestamp.astimezone(UTC)
 
         record_count += 1
+        if earliest_ts is None or timestamp < earliest_ts:
+            earliest_ts = timestamp
         event_match = EVENT.match(match.group(2).strip())
         if not event_match:
             continue
@@ -123,21 +134,27 @@ def parse_events(lines: Iterable[str]) -> list[tuple[dt.datetime, str, dt.dateti
 
     if in_summary:
         raise ValueError("pmset 摘要資料不完整")
-    if record_count == 0:
+    if record_count == 0 or earliest_ts is None:
         raise ValueError("pmset 記錄為空或沒有有效時間戳")
 
     events.sort(key=lambda event: (event[0], event[1]))
-    return [
-        (timestamp, kind, local_timestamp)
-        for timestamp, _, kind, local_timestamp in events
-    ]
+    return (
+        [
+            (timestamp, kind, local_timestamp)
+            for timestamp, _, kind, local_timestamp in events
+        ],
+        earliest_ts,
+    )
 
 
-def find_sleep_interval(
+def parse_events(lines: Iterable[str]) -> list[tuple[dt.datetime, str, dt.datetime]]:
+    events, _ = parse_log(lines)
+    return events
+
+
+def build_sleep_intervals(
     events: list[tuple[dt.datetime, str, dt.datetime]],
-    start: dt.datetime,
-    end: dt.datetime,
-) -> tuple[dt.datetime, dt.datetime | None] | None:
+) -> list[tuple[dt.datetime, dt.datetime, dt.datetime | None, dt.datetime | None]]:
     sleeping_since: tuple[dt.datetime, dt.datetime] | None = None
     intervals: list[
         tuple[dt.datetime, dt.datetime, dt.datetime | None, dt.datetime | None]
@@ -155,38 +172,133 @@ def find_sleep_interval(
     if sleeping_since is not None:
         intervals.append((sleeping_since[0], sleeping_since[1], None, None))
 
+    return intervals
+
+
+def find_sleep_interval_in(
+    intervals: list[tuple[dt.datetime, dt.datetime, dt.datetime | None, dt.datetime | None]],
+    start: dt.datetime,
+    end: dt.datetime,
+) -> tuple[dt.datetime, dt.datetime | None] | None:
     for sleep_time, sleep_display, wake_time, wake_display in intervals:
+        if start == end:
+            if sleep_time == start:
+                return sleep_display, wake_display
+            if sleep_time < start and wake_time is not None and wake_time >= start:
+                return sleep_display, wake_display
+            continue
         # 入睡事件在考卷區間內就算睡過，即使醒來發生於區間結束之後。
         if start <= sleep_time < end:
             return sleep_display, wake_display
-        # 開跑前已睡著時，必須在考卷區間內有真正 Wake 才算睡過。
-        if sleep_time < start and wake_time is not None and start <= wake_time < end:
+        # 開跑前已睡著且有確認 Wake，只要醒來時間不早於區間起點即有重疊（含涵蓋整段短題）。
+        if sleep_time < start and wake_time is not None and wake_time >= start:
             return sleep_display, wake_display
     return None
 
 
+def find_sleep_interval(
+    events: list[tuple[dt.datetime, str, dt.datetime]],
+    start: dt.datetime,
+    end: dt.datetime,
+) -> tuple[dt.datetime, dt.datetime | None] | None:
+    return find_sleep_interval_in(build_sleep_intervals(events), start, end)
+
+
+def evaluate_query(
+    intervals: list[tuple[dt.datetime, dt.datetime, dt.datetime | None, dt.datetime | None]],
+    earliest_ts: dt.datetime,
+    start: dt.datetime,
+    end: dt.datetime,
+) -> tuple[str, str, str]:
+    interval = find_sleep_interval_in(intervals, start, end)
+    if interval is not None:
+        sleep_time, wake_time = interval
+        wake_text = (
+            format_timestamp(wake_time)
+            if wake_time
+            else format_timestamp(end.astimezone(sleep_time.tzinfo))
+        )
+        return ("SLEPT", format_timestamp(sleep_time), wake_text)
+    if earliest_ts > start:
+        return (
+            "UNCOVERED",
+            f"pmset 紀錄最早時間（{format_timestamp(earliest_ts)}）晚於查詢起點（{format_timestamp(start)}），可能已輪替",
+            "",
+        )
+    return ("AWAKE", "", "")
+
+
 def main(argv: list[str]) -> int:
     try:
-        start_epoch, end_epoch = parse_arguments(argv)
-        start = epoch_datetime(start_epoch)
-        end = epoch_datetime(end_epoch)
-        events = parse_events(sys.stdin)
-        interval = find_sleep_interval(events, start, end)
+        mode, payload = parse_arguments(argv)
+        events, earliest_ts = parse_log(sys.stdin)
     except (OSError, ValueError) as error:
         return warn(str(error))
 
-    if interval is None:
-        print("AWAKE")
+    if mode == "check":
+        print(f"OK\t{int(earliest_ts.timestamp())}")
         return 0
 
-    sleep_time, wake_time = interval
-    wake_text = (
-        format_timestamp(wake_time)
-        if wake_time
-        else format_timestamp(end.astimezone(sleep_time.tzinfo))
-    )
-    print(f"SLEPT\t{format_timestamp(sleep_time)}\t{wake_text}")
-    return 0
+    intervals = build_sleep_intervals(events)
+
+    if mode == "single":
+        assert isinstance(payload, tuple)
+        start_epoch, end_epoch = payload
+        try:
+            start = epoch_datetime(start_epoch)
+            end = epoch_datetime(end_epoch)
+        except ValueError as error:
+            return warn(str(error))
+        status, arg1, arg2 = evaluate_query(intervals, earliest_ts, start, end)
+        if status == "SLEPT":
+            print(f"SLEPT\t{arg1}\t{arg2}")
+        elif status == "UNCOVERED":
+            return warn(arg1)
+        else:
+            print("AWAKE")
+        return 0
+
+    if mode == "batch":
+        assert isinstance(payload, str)
+        try:
+            with open(payload, "r", encoding="utf-8") as fh:
+                query_lines = fh.readlines()
+        except OSError as error:
+            return warn(f"無法讀取批次區間檔：{error}")
+
+        for raw in query_lines:
+            line = raw.rstrip("\r\n")
+            if not line.strip():
+                continue
+            parts = line.split("\t")
+            if len(parts) != 3:
+                bad_id = parts[0] if parts else "?"
+                print(f"{bad_id}\tERROR\t區間格式錯誤")
+                continue
+            item_id, raw_start, raw_end = parts
+            try:
+                start_val = float(raw_start)
+                end_val = float(raw_end)
+                if not math.isfinite(start_val) or not math.isfinite(end_val) or start_val <= 0 or end_val < start_val:
+                    raise ValueError("時間區間無效")
+                start_dt = epoch_datetime(start_val)
+                end_dt = epoch_datetime(end_val)
+            except ValueError as error:
+                clean = str(error).replace("\t", " ").replace("\n", " ")
+                print(f"{item_id}\tERROR\t{clean}")
+                continue
+
+            status, arg1, arg2 = evaluate_query(intervals, earliest_ts, start_dt, end_dt)
+            if status == "SLEPT":
+                print(f"{item_id}\tSLEPT\t{arg1}\t{arg2}")
+            elif status == "UNCOVERED":
+                clean = arg1.replace("\t", " ").replace("\n", " ")
+                print(f"{item_id}\tERROR\t{clean}")
+            else:
+                print(f"{item_id}\tAWAKE")
+        return 0
+
+    return warn("未知模式")
 
 
 if __name__ == "__main__":

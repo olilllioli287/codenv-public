@@ -8,6 +8,74 @@ struct ChatPrefsPage: View {
     @ObservedObject var board = CollabBoardModel.shared
     @ObservedObject private var sourceUpdate = SourceUpdate.shared
     @State private var eventLogOn = EventLog.enabled
+    @State private var commanderPermissionResetToken = 0
+
+    /// 依引擎與選項套用總指揮新聊天室預設權限（抽成靜態純流程供設定頁與單測共用）：
+    /// 選到放行一切的值（Claude／Codex：bypassPermissions；Copilot／agy：auto 或 bypassPermissions）時必須先確認；
+    /// 取消時不寫入 Prefs、不記 EventLog，回傳 false 讓呼叫端還原 Picker 顯示。
+    @discardableResult
+    static func applyCommanderPermissionSelection(
+        engine: PermissionMode.Engine,
+        newMode: String?,
+        currentMode: String?,
+        write: (String?, PermissionMode.Engine) -> Void,
+        confirm: (PermissionMode.Engine, String) -> Bool = confirmCommanderFullBypass
+    ) -> Bool {
+        if newMode == currentMode { return true }
+        if let mode = newMode, PermissionMode.isFullBypass(engine: engine, mode: mode) {
+            guard confirm(engine, mode) else { return false }
+        }
+        write(newMode, engine)
+        return true
+    }
+
+    static func confirmCommanderFullBypass(engine: PermissionMode.Engine, mode: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = PermissionMode.confirmTitle(engine: engine, mode: mode)
+        alert.informativeText = PermissionMode.confirmMessage(engine: engine, mode: mode)
+        alert.alertStyle = .warning
+        let cancel = alert.addButton(withTitle: L("取消"))
+        cancel.keyEquivalent = "\u{1b}"
+        let proceed = alert.addButton(withTitle: PermissionMode.confirmButtonTitle(engine: engine, mode: mode))
+        proceed.keyEquivalent = ""
+        proceed.hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private func generalDefaultLabel(for engine: PermissionMode.Engine) -> String {
+        let effective = PermissionMode.effectiveGeneralDefault(p.permissionMode)
+        return PermissionMode.displayName(engine: engine, mode: effective)
+    }
+
+    private func commanderPermissionPicker(for engine: PermissionMode.Engine) -> some View {
+        let autoLabel = PermissionMode.isSilentAuto(engine: engine, mode: "auto")
+            ? L("全都不問（auto，放行所有指令與專案外寫檔）")
+            : L("自動（auto）")
+        return Picker(engine.displayName, selection: Binding(
+            get: { p.commanderChatPermission(for: engine) ?? "" },
+            set: { newTag in
+                let newMode: String? = newTag.isEmpty ? nil : newTag
+                let currentMode = p.commanderChatPermission(for: engine)
+                let accepted = Self.applyCommanderPermissionSelection(
+                    engine: engine,
+                    newMode: newMode,
+                    currentMode: currentMode,
+                    write: { mode, targetEngine in
+                        p.setCommanderChatPermissionFromSettings(mode, for: targetEngine)
+                    }
+                )
+                if !accepted {
+                    commanderPermissionResetToken &+= 1
+                }
+            }
+        )) {
+            Text(L("跟一般新聊天室一樣（＝目前：\(generalDefaultLabel(for: engine))）")).tag("")
+            Text(L("每次都問（default）")).tag("default")
+            Text(autoLabel).tag("auto")
+            Text(L("全部不問（bypassPermissions）")).tag("bypassPermissions")
+        }
+        .id("commander-perm-\(engine.rawValue)-\(commanderPermissionResetToken)")
+    }
 
     private var models: [ModelChoice] { ModelChoice.known.filter { $0.value != "default" } }
 
@@ -70,15 +138,14 @@ struct ChatPrefsPage: View {
             Section(L("協作看板")) {
                 Toggle(L("Claude 開的目標自動生效"), isOn: Binding(get: { board.autoApprove }, set: { board.setAutoApprove($0) }))
                 Text(L("打開時，Claude 用 codenv-todo 開的目標直接是「進行中」，不用你在看板上按「同意」。「使用者驗收」那一步還是只有你本人能勾；agy 的每日件數上限、退回三次就卡住、來回太多次的警告都照舊。這個設定 Claude 不能用指令改。")).font(.caption).foregroundStyle(.secondary)
-                Toggle(L("施工步驟自動交給阿公審查"), isOn: Binding(get: { board.autoReview }, set: { board.setAutoReview($0) }))
-                Text(L("開啟後，一般施工步驟標完成時若 Git 有變更，先由 gemini-4-argon-high 檢查 diff；通過才完成，退回會附原因送回施工方。決定、外部模型、出版與使用者驗收步驟不會自動審查；退回超過 3 次才停下交給你。會使用阿公額度，預設關閉。"))
+                Toggle(L("施工步驟自動交給 Carbon 審查"), isOn: Binding(get: { board.autoReview }, set: { board.setAutoReview($0) }))
+                Text(L("開啟後，一般施工步驟標完成時若 Git 有變更，先由 gemini-4-carbon-high 檢查 diff；通過才完成，退回會附原因送回施工方。決定、外部模型、出版與使用者驗收步驟不會自動審查；退回超過 3 次才停下交給你。會使用 agy Gemini 額度，預設關閉。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section(L("總指揮")) {
-                Picker(L("總指揮開的聊天室預設權限"), selection: Binding(get: { p.commanderChatPermission ?? "default" }, set: { p.commanderChatPermission = $0 == "default" ? nil : $0 })) {
-                    Text(L("跟一般新聊天室一樣（預設）")).tag("default")
-                    Text(L("自動（Codex、Claude；Copilot、agy 聊天室會顯示成「全都不問」，並真的全部放行）")).tag("auto")
-                    Text(L("全部不問")).tag("bypassPermissions")
+                Text(L("總指揮開的聊天室預設權限（各引擎）")).font(.subheadline).foregroundStyle(.secondary)
+                ForEach(PermissionMode.Engine.settingOrder, id: \.self) { engine in
+                    commanderPermissionPicker(for: engine)
                 }
                 Text(L("選了之後，總指揮用 codenv-todo new／handoff 開的聊天室一開始就是這個模式，等於把放寬權限交給總指揮。總指揮聊天室和你自己開的聊天室不受影響；已存在的聊天室不會改。"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -180,8 +247,15 @@ struct ChatPrefsPage: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section(L("程式碼學習專區")) {
+                Picker(L("程式碼區 AI 位置"), selection: $p.codeLabAIOnRight) {
+                    Text(L("右（預設）")).tag(true)
+                    Text(L("左")).tag(false)
+                }
+                .pickerStyle(.segmented)
                 Picker(L("版面"), selection: $p.codeLabLayout) {
-                    ForEach(CodeLabView.Mode.allCases, id: \.rawValue) { m in Text(m.detail).tag(m.rawValue) }
+                    ForEach(CodeLabView.Mode.allCases, id: \.rawValue) { m in
+                        Text(m.detail(aiOnRight: p.codeLabAIOnRight)).tag(m.rawValue)
+                    }
                 }
                 .pickerStyle(.radioGroup)
                 Text(L("每個練習也可以在程式碼區上面的「版面」臨時換。執行完按任意鍵回到程式碼，按著 ⌘、⌥、⌃ 的不算（可以先 ⌘ C 複製）；換畫面和視窗版面會同時收起執行畫面。")).font(.caption).foregroundStyle(.secondary)
@@ -243,17 +317,19 @@ struct PetPrefsPage: View {
     }
 
     private func sizeRow(_ title: String, _ size: Binding<NSSize>, key: String) -> some View {
-        HStack {
+        HStack(spacing: 12) {
             Text(title)
             Spacer()
-            Stepper(value: Binding(get: { Double(size.wrappedValue.width) }, set: { size.wrappedValue.width = $0; PetSlot.setSize(size.wrappedValue, forKey: key) }), in: 80...600, step: 2) {
+            HStack(spacing: 4) {
                 Text(L("寬 \(Int(size.wrappedValue.width))")).monospacedDigit()
+                Stepper(L("寬 \(Int(size.wrappedValue.width))"), value: Binding(get: { Double(size.wrappedValue.width) }, set: { size.wrappedValue.width = $0; PetSlot.setSize(size.wrappedValue, forKey: key) }), in: 80...600, step: 2)
+                    .labelsHidden()
             }
-            .fixedSize()
-            Stepper(value: Binding(get: { Double(size.wrappedValue.height) }, set: { size.wrappedValue.height = $0; PetSlot.setSize(size.wrappedValue, forKey: key) }), in: 60...500, step: 2) {
+            HStack(spacing: 4) {
                 Text(L("高 \(Int(size.wrappedValue.height))")).monospacedDigit()
+                Stepper(L("高 \(Int(size.wrappedValue.height))"), value: Binding(get: { Double(size.wrappedValue.height) }, set: { size.wrappedValue.height = $0; PetSlot.setSize(size.wrappedValue, forKey: key) }), in: 60...500, step: 2)
+                    .labelsHidden()
             }
-            .fixedSize()
         }
     }
 }

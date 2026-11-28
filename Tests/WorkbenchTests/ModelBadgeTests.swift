@@ -39,6 +39,7 @@ final class ModelBadgeTests: XCTestCase {
 
     func testExistingCommandsRegression() {
         assertCommand("agy --model gemini-4-argon-high", tag: "Gemini 4 Argon・high", tab: .gemini, text: "Argon・high")
+        assertCommand("agyp --model gemini-4-carbon-high", tag: "Gemini 4 Carbon・high", tab: .gemini, text: "Carbon・high")
         assertCommand("agy --model gemini-4-hydrogen-xhigh", tag: "Gemini 4 Hydrogen・xhigh", tab: .gemini, text: "Hydrogen・xhigh")
         assertCommand("codex -m gpt-6-luna", tag: "Codex gpt-6-luna", tab: .chatgpt, text: "Luna 6")
         assertCommand("copilot -p hi", tag: "Copilot", tab: .copilot, text: "")

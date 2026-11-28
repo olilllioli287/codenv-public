@@ -12,15 +12,14 @@ final class AgyBridge {
     /// 選單上的 Gemini 模型（agy models 列得出來的；思考強度已經在名字裡）
     static let models: [(id: String, name: String)] = [
         ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen"),
-        ("gemini-4-argon-high", "Gemini 4 Argon"),
+        ("gemini-4-carbon-high", "Gemini 4 Carbon"),
         ("claude-opus-5-5-high", "Claude Opus 5.5"),
         ("claude-sonnet-5-5-high", "Claude Sonnet 5.5"),
         ("gemini-3.8-flash-high", "Gemini 3.8 Flash"), // 舊聊天室仍可顯示
-        ("gemini-pro-orchestrator-g1-pro", "Orchestrator (Argon)"),
         ("gpt-oss-120b-medium", "GPT-OSS 120B"),
     ]
     /// 固定模型名稱本身已決定強度，不能套用尾碼拉桿。
-    static let fixedModels: Set<String> = ["gemini-pro-orchestrator-g1-pro", "gpt-oss-120b-medium"]
+    static let fixedModels: Set<String> = ["gpt-oss-120b-medium"]
     static func name(_ model: String) -> String { models.first { base($0.id) == base(model) }?.name ?? model }
     /// 一般 agy 模型可用的強度；Hydrogen 另外支援 xhigh。
     static let levels = ["low", "medium", "high"]
@@ -55,6 +54,37 @@ final class AgyBridge {
         default: level = "high"
         }
         return prefix + "gemini-4-hydrogen-" + level
+    }
+
+    /// 舊存檔中的 agy Argon 模型遷移到對應強度的 Carbon（Carbon 無 xhigh，降階為 high；無尾碼、未知尾碼與舊 Orchestrator (Argon) 皆退回 high）。
+    /// 同時支援帶 "agy:" 前綴（state.json／Prefs）與純模型 ID（ChatSession／AgyBridge 執行期防禦），保留原前綴有無；非 Argon 模型回傳 nil。
+    static func carbonModel(forLegacyArgon model: String) -> String? {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        let hasPrefix = lower.hasPrefix("agy:")
+        let rawID = hasPrefix ? String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        let id = rawID.lowercased()
+        let prefix = hasPrefix ? "agy:" : ""
+
+        if id == "gemini-pro-orchestrator-g1-pro" || id == "gemini-pro-orchestrator-argon" {
+            return prefix + "gemini-4-carbon-high"
+        }
+
+        let oldBase = "gemini-4-argon"
+        guard id == oldBase || id.hasPrefix(oldBase + "-") else { return nil }
+        let suffix = id == oldBase ? "" : String(id.dropFirst(oldBase.count + 1))
+        let supported = levels(for: "gemini-4-carbon-high")
+        let level = supported.contains(suffix) ? suffix : "high"
+        return prefix + "gemini-4-carbon-" + level
+    }
+
+    /// 遷移後若舊 effort 不在目標模型支援清單內則清為 nil（由模型尾碼決定強度），避免拉桿越界或 resolve 靜默失配。
+    static func sanitizedEffort(for model: String, effort: String?) -> String? {
+        guard let raw = effort?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let lower = raw.lowercased()
+        let id = model.lowercased().hasPrefix("agy:") ? String(model.dropFirst(4)) : model
+        return levels(for: id).contains(lower) ? lower : nil
     }
 
     /// agy 功能有沒有打開（設定頁；預設開）（提醒只告知、不擋功能，見 AgyNotice.swift）。沒打開時：模型清單不列 agy、不查 agy 用量、不用 agy 猜下一句、看板不自動叫 agy

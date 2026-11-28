@@ -182,9 +182,7 @@ enum EventLog {
     static func copyRecentThreeDays(done: @escaping (Int) -> Void) {
         recentThreeDaysText { combined, count in
             if !combined.isEmpty {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(combined, forType: .string)
+                AppPasteboard.copy(combined)
             }
             done(count)
         }

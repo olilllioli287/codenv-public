@@ -60,12 +60,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         EventLog.start()
         // 同一個資料夾只准一個 codenv：兩個各自載入再輪流寫整份 state.json 會互蓋，第二個還會刪掉第一個的 browser socket（Astra 11/5）
         // 鎖在獨立的 codenv.lock（不鎖會被原子替換的 state.json）；程序結束或當掉時系統自動放開。不同 --state-dir 照樣能並行
-        // --state-dir 後面沒給資料夾：不能悄悄落回正式資料（後面又把它當測試實例），直接報錯結束
-        if let i = args.firstIndex(of: "--state-dir"), i + 1 >= args.count || args[i + 1].hasPrefix("--") {
-            FileHandle.standardError.write(Data("codenv：--state-dir 後面要接資料夾\n".utf8))
+        // --state-dir 與 --store-op 啟動前守門（防直接啟動 AppDelegate 繞過）
+        let validatedStateDir: URL?
+        switch TestHarnessStateDirGuard.validateLaunchArguments(args) {
+        case .rejected(let why):
+            FileHandle.standardError.write(Data("codenv：\(why)\n".utf8))
             exit(2)
+        case .allowed(let dir):
+            validatedStateDir = dir
         }
-        let dataDir = args.firstIndex(of: "--state-dir").flatMap { $0 + 1 < args.count ? URL(fileURLWithPath: args[$0 + 1], isDirectory: true) : nil } ?? Edition.supportDir
+        let dataDir = validatedStateDir ?? Edition.supportDir
         if !Self.lockDataDir(dataDir) {
             EventLog.log(L("啟動"), L("這個資料夾已經有另一個 codenv 在用，這次不開：\(dataDir.path)"))
             FileHandle.standardError.write(Data("codenv：\(dataDir.path) 已經有另一個 codenv 在用\n".utf8))
@@ -79,8 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 拖進來的暫存圖片，超過一天的清掉。要拿到資料夾的鎖之後才清（沒拿到鎖的第二個實例會馬上結束）；
         // 這個暫存資料夾所有實例共用，測試實例（--state-dir）不碰，不然測試會刪掉正式實例的草稿還指著的檔案
         if !args.contains("--state-dir") { TerminalPane.cleanDropFolder(folder: TerminalPane.dropFolder, stateDir: dataDir) }      // 草稿／寄件匣還指著的不刪
-        if let i = args.firstIndex(of: "--state-dir"), i + 1 < args.count {
-            store = Store(directory: URL(fileURLWithPath: args[i + 1], isDirectory: true))
+        if let dir = validatedStateDir {
+            store = Store(directory: dir)
         } else {
             store = Store()
         }
@@ -94,6 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workspace = Workspace(store: store, theme: appearance.theme, webUnloadSeconds: webUnloadSeconds)
         focusWatch = FocusWatch(store: store, workspace: workspace)   // 查焦點自己跳格（FocusWatch.swift）
         installChatTestHooks(args)
+        // 用量監視器（用量紀錄、額度快照都靠它）一啟動就建起來，不靠某個畫面剛好用到它才建：
+        // 左下角改版後側欄不再碰它，沒有聊天輸入框的視窗就不會開始寫用量紀錄與額度快照（C74）。
+        _ = UsageMonitor.shared
         appearance.onChange = { [weak self] in
             guard let self else { return }
             self.workspace.applyTheme(self.appearance.theme)
@@ -266,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for pane in workspace.panes.values { (pane as? ChatPane)?.flushDraft() }
         main.saveFrame()   // ⌘ Q 時的位置，下次照這個開
         for p in workspace.panes.values { p.terminate() }
+        UnattendedModeController.shared.shutdown()
         main.lidKeeper?.shutdown()
         main.floatingTerminal.terminate()
         flushScreenChangeLog()
@@ -328,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func checkForUpdates() { UpdateCheck.shared.check(manual: true) }
     @objc func showEventConsole() { EventConsoleWindowController.shared.present() }
     @objc func showFeedback() { Feedback.present() }
+    @objc func showBugReport() { main.showBugReport() }
 
     @objc func newConversation() { main.newConversation() }
     @objc func newBrowser() { main.newBrowser() }
@@ -442,6 +451,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Feedback.available {
             helpMenu.addItem(withTitle: L("回報問題…"), action: #selector(showFeedback), keyEquivalent: "")
         }
+        if BugReport.available {
+            helpMenu.addItem(withTitle: L("回報 codenv 問題…"), action: #selector(showBugReport), keyEquivalent: "")
+        }
         helpItem.submenu = helpMenu
         NSApp.helpMenu = helpMenu
         NSApp.mainMenu = menu
@@ -450,12 +462,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 // --state-dir 一定要接路徑：各處只看「有沒有 --state-dir」就放行測試開關，漏接路徑時資料夾卻會退回正式資料，
 // 等於在正式資料上跑測試（agy Argon 11/6 審查）。在這裡一次擋掉，不開
-if let i = CommandLine.arguments.firstIndex(of: "--state-dir") {
-    let a = CommandLine.arguments
-    if i + 1 >= a.count || a[i + 1].isEmpty || a[i + 1].hasPrefix("-") {
-        FileHandle.standardError.write(Data("codenv：--state-dir 後面要接資料夾路徑，這次不開\n".utf8))
-        exit(2)
-    }
+if case .invalid(let why) = UnattendedPathGuard.parseStateDirArgument() {
+    FileHandle.standardError.write(Data("codenv：\(why)，這次不開\n".utf8))
+    exit(2)
+}
+// 啟動前最早一層守門：
+// 1. 帶 --state-dir 時拒絕缺值、空字串、全空白、'-' 開頭、符號連結或正式支援資料夾。
+// 2. 帶 --store-op 時必須搭配有效的 --state-dir，否則於任何 App／Store／EventLog 初始化前拒絕並退出。
+if case .rejected(let why) = TestHarnessStateDirGuard.validateLaunchArguments(CommandLine.arguments) {
+    FileHandle.standardError.write(Data("codenv：\(why)，這次不開\n".utf8))
+    exit(2)
 }
 if CommandLine.arguments.contains("--drop-focus-probe") {
     guard let s = CommandLine.arguments.firstIndex(of: "--state-dir"), s + 1 < CommandLine.arguments.count,
@@ -464,6 +480,20 @@ if CommandLine.arguments.contains("--drop-focus-probe") {
     }
     let state = URL(fileURLWithPath: CommandLine.arguments[s + 1], isDirectory: true)
     exit(ChatInputBar.runDropFocusProbe(in: state, output: CommandLine.arguments[p + 1]) ? 0 : 1)
+}
+if CommandLine.arguments.contains("--bug-report-probe") {
+    guard let s = CommandLine.arguments.firstIndex(of: "--state-dir"), s + 1 < CommandLine.arguments.count,
+          let p = CommandLine.arguments.firstIndex(of: "--bug-report-probe"), p + 1 < CommandLine.arguments.count else {
+        FileHandle.standardError.write(Data("codenv：--bug-report-probe 需要 --state-dir 與 JSON 輸出路徑\n".utf8)); exit(2)
+    }
+    let state = URL(fileURLWithPath: CommandLine.arguments[s + 1], isDirectory: true)
+    let formal: URL
+    if let f = CommandLine.arguments.firstIndex(of: "--formal-support-dir"), f + 1 < CommandLine.arguments.count {
+        formal = URL(fileURLWithPath: CommandLine.arguments[f + 1], isDirectory: true)
+    } else {
+        formal = Edition.supportDir
+    }
+    exit(BugReport.runProbe(in: state, output: CommandLine.arguments[p + 1], formalSupportDir: formal) ? 0 : 1)
 }
 if CommandLine.arguments.contains("--quote-selftest") { exit(QuoteTextTests.run() ? 0 : 1) }
 
@@ -504,6 +534,49 @@ if let i = CommandLine.arguments.firstIndex(of: "--local-steer-selftest"), i + 1
    let s = CommandLine.arguments.firstIndex(of: "--state-dir"), s + 1 < CommandLine.arguments.count {
     exit(LocalBridge.runSteerSelfTest(in: URL(fileURLWithPath: CommandLine.arguments[s + 1], isDirectory: true),
                                       out: CommandLine.arguments[i + 1]) ? 0 : 1)
+}
+if let i = CommandLine.arguments.firstIndex(of: "--unattended-probe"), i + 1 < CommandLine.arguments.count {
+    guard let s = CommandLine.arguments.firstIndex(of: "--state-dir"), s + 1 < CommandLine.arguments.count else {
+        FileHandle.standardError.write(Data("codenv：--unattended-probe 需要 --state-dir\n".utf8))
+        exit(2)
+    }
+    let formal: URL
+    if let f = CommandLine.arguments.firstIndex(of: "--formal-support-dir"), f + 1 < CommandLine.arguments.count {
+        formal = URL(fileURLWithPath: CommandLine.arguments[f + 1], isDirectory: true)
+    } else {
+        formal = Edition.supportDir
+    }
+    exit(UnattendedProbe.run(in: URL(fileURLWithPath: CommandLine.arguments[s + 1], isDirectory: true),
+                             outputPath: CommandLine.arguments[i + 1],
+                             formalSupportDir: formal) ? 0 : 1)
+}
+if let i = CommandLine.arguments.firstIndex(of: "--dump-history-records"), i + 1 < CommandLine.arguments.count {
+    guard let s = CommandLine.arguments.firstIndex(of: "--state-dir"), s + 1 < CommandLine.arguments.count else {
+        FileHandle.standardError.write(Data("codenv：--dump-history-records 需要 --state-dir\n".utf8))
+        exit(2)
+    }
+    let stateRoot = URL(fileURLWithPath: CommandLine.arguments[s + 1], isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+    let targetURL = URL(fileURLWithPath: CommandLine.arguments[i + 1]).standardizedFileURL.resolvingSymlinksInPath()
+    let rootPrefix = stateRoot.path.hasSuffix("/") ? stateRoot.path : stateRoot.path + "/"
+    guard targetURL.path.hasPrefix(rootPrefix), FileManager.default.fileExists(atPath: targetURL.path) else {
+        FileHandle.standardError.write(Data("codenv：--dump-history-records 目標檔必須存在且位於 --state-dir 內\n".utf8))
+        exit(2)
+    }
+    let limit: Int
+    if let lIdx = CommandLine.arguments.firstIndex(of: "--history-limit"), lIdx + 1 < CommandLine.arguments.count,
+       let parsed = Int(CommandLine.arguments[lIdx + 1]), parsed > 0 {
+        limit = parsed
+    } else {
+        limit = 400
+    }
+    let paged = CommandLine.arguments.contains("--paged")
+    let payload = ChatPane.dumpHistoryRecordsForTest(url: targetURL, limit: limit, paged: paged)
+    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(Data([0x0a]))
+        exit(0)
+    }
+    exit(1)
 }
 
 let app = KeyStatsApp.shared   // 按鍵統計：按鍵先經過它（KeyStats.swift）

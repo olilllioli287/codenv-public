@@ -20,6 +20,11 @@ final class OutboxPersistence {
         var transcriptOffsets: [String: UInt64]
         // 寫入時間：超過 plaintextTTL 就只留遮罩版（07-30）。舊檔沒有這欄 → 當成已過期。
         var createdAt: Date? = nil
+        // 總指揮派工帳本擴充（舊檔無此欄時均為 nil，視為一般使用者寄件匣）
+        var isCommanderDispatch: Bool? = nil
+        var assignerID: UUID? = nil
+        var waitMode: Bool? = nil
+        var scrubbedAt: Date? = nil
     }
 
     /// outbox 明文（「仍要送出」才會有）最多留這麼久，之後只留遮罩版（跟非 Claude 引擎寫進 jsonl 的規則相同）
@@ -32,16 +37,25 @@ final class OutboxPersistence {
     }()
     static func masked(_ s: String) -> String { KeyScan.redact(s, strongOnly: true) }
 
-    /// 超過存活上限的紀錄改成遮罩版（有改才寫檔）。遮罩版仍能跟紀錄比對：非 Claude 引擎寫進 jsonl 的就是這個樣子。
-    func scrubExpired(now: Date = Date()) throws {
+    /// 紀錄是否已逾明文保存期限或已經遮罩（兩者皆禁止原樣重送派工）。
+    static func isExpired(_ record: Record, now: Date = Date(), ttl: TimeInterval = OutboxPersistence.ttl) -> Bool {
+        if record.scrubbedAt != nil { return true }
+        guard let created = record.createdAt else { return true }
+        return now.timeIntervalSince(created) >= ttl
+    }
+
+    /// 超過存活上限的紀錄改成遮罩版（有改才寫檔並寫入 scrubbedAt）。遮罩版仍能跟紀錄比對：非 Claude 引擎寫進 jsonl 的就是這個樣子。
+    func scrubExpired(now: Date = Date(), ttl: TimeInterval = OutboxPersistence.ttl) throws {
         var records = try read()
         var changed = false
         for i in records.indices {
-            if let t = records[i].createdAt, now.timeIntervalSince(t) < Self.ttl { continue }
+            if let t = records[i].createdAt, now.timeIntervalSince(t) < ttl { continue }
             let text = Self.masked(records[i].text), wire = Self.masked(records[i].wireText)
             let quotes = records[i].quotes.map { MessageQuote(qid: $0.qid, role: $0.role, text: Self.masked($0.text)) }
             if text != records[i].text || wire != records[i].wireText || quotes != records[i].quotes {
-                records[i].text = text; records[i].wireText = wire; records[i].quotes = quotes; changed = true
+                records[i].text = text; records[i].wireText = wire; records[i].quotes = quotes
+                if records[i].scrubbedAt == nil { records[i].scrubbedAt = now }
+                changed = true
             }
         }
         if changed { try save(records) }
@@ -94,8 +108,55 @@ final class OutboxPersistence {
         try FileManager.default.moveItem(at: fileURL, to: bad)
     }
 
+    /// 永久刪除聊天室時，若該聊天室仍有派工寄件匣（或檔案讀不懂），改名隔離至 `outbox/<uuid>.deleted-<時間>.json`，絕不靜默刪掉原文。
+    @discardableResult
+    func quarantineDeleted(now: Date = Date()) throws -> URL? {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+        let shouldIsolate: Bool
+        do {
+            let records = try read()
+            shouldIsolate = records.contains { $0.isCommanderDispatch == true }
+        } catch {
+            shouldIsolate = true
+        }
+        guard shouldIsolate else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let tag = f.string(from: now) + "-" + UUID().uuidString.prefix(6).lowercased()
+        let stem = fileURL.deletingPathExtension().lastPathComponent
+        let dest = fileURL.deletingLastPathComponent().appendingPathComponent("\(stem).deleted-\(tag).json")
+        try FileManager.default.moveItem(at: fileURL, to: dest)
+        return dest
+    }
+
+    /// 掃描 `directory/outbox/` 底下全部含 `isCommanderDispatch == true` 或讀不懂的對話寄件匣（供啟動孤兒補建對帳）。
+    static func scanCommanderDispatches(in directory: URL) -> [(conversationID: UUID, records: [Record], unreadable: Bool)] {
+        let outboxDir = directory.appendingPathComponent("outbox", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: outboxDir.path) else { return [] }
+        var results: [(conversationID: UUID, records: [Record], unreadable: Bool)] = []
+        for name in entries.sorted() {
+            guard !name.hasPrefix("."), name.hasSuffix(".json") else { continue }
+            let stem = String(name.dropLast(5))
+            guard let id = UUID(uuidString: stem) else { continue }
+            let store = OutboxPersistence(directory: directory, conversationID: id)
+            do {
+                let records = try store.read()
+                let dispatches = records.filter { $0.isCommanderDispatch == true }
+                if !dispatches.isEmpty {
+                    results.append((id, dispatches, false))
+                }
+            } catch {
+                results.append((id, [], true))
+            }
+        }
+        return results
+    }
+
+    @discardableResult
     func append(id: String, text: String, wireText: String, quotes: [MessageQuote], filePaths: [String],
-                images: [(data: Data, mediaType: String)], transcriptURLs: [URL], imageDrafts: [DraftPersistence.Image] = []) throws {
+                images: [(data: Data, mediaType: String)], transcriptURLs: [URL], imageDrafts: [DraftPersistence.Image] = [],
+                isCommanderDispatch: Bool? = nil, assignerID: UUID? = nil, waitMode: Bool? = nil, createdAt: Date = Date()) throws -> [String: UInt64] {
         var records = try read()
         guard !id.isEmpty, !records.contains(where: { $0.id == id.lowercased() }) else { throw CocoaError(.fileWriteFileExists) }
         var offsets: [String: UInt64] = [:]
@@ -116,8 +177,10 @@ final class OutboxPersistence {
         }
         // 不套 KeyScan.redact：wireText 要跟實際送出的字完全一致，才能拿去比對「已送達」，遮了會重送或誤判沒送到；只有使用者在金鑰卡片選「仍要送出」才會留明文，送達後即刪（金鑰管理，總指揮 11/8 裁決）
         records.append(Record(id: id.lowercased(), text: text, wireText: wireText, quotes: quotes,
-                              filePaths: filePaths, images: saved, transcriptOffsets: offsets, createdAt: Date()))
+                              filePaths: filePaths, images: saved, transcriptOffsets: offsets, createdAt: createdAt,
+                              isCommanderDispatch: isCommanderDispatch, assignerID: assignerID, waitMode: waitMode, scrubbedAt: nil))
         try save(records)
+        return offsets
     }
 
     /// 有沒有讀不懂而隔離的寄件匣檔，或還留著的圖片資料夾：有的話這段對話不能被當成空草稿清掉（agy Argon 11/6）
@@ -125,6 +188,23 @@ final class OutboxPersistence {
         let dir = fileURL.deletingLastPathComponent(), prefix = fileURL.lastPathComponent + ".bad"
         if let imgs = try? FileManager.default.contentsOfDirectory(atPath: imageDirectory.path), !imgs.isEmpty { return true }   // 空資料夾不算
         return (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.contains { $0.hasPrefix(prefix) } ?? false
+    }
+
+    enum OutboxRemovalError: LocalizedError {
+        case unreadableDirectory(fileName: String)
+        case unreadablePreserved(fileName: String, filePath: String, underlying: Error)
+        case deleteFailed(fileName: String, underlying: Error)
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadableDirectory(let fileName):
+                return "寄件匣路徑 \(fileName) 為資料夾，無法安全刪除"
+            case .unreadablePreserved(_, let filePath, _):
+                return "寄件匣檔案損壞無法讀取，為避免丟失同一聊天室的其他待送訊息，未刪除；檔案：\(filePath)（請人工檢查／備份後處理）"
+            case .deleteFailed(let fileName, let underlying):
+                return "無法刪除寄件匣檔案 \(fileName)（\(underlying.localizedDescription)）"
+            }
+        }
     }
 
     func remove(ids: Set<String>) throws {
@@ -135,6 +215,47 @@ final class OutboxPersistence {
         guard !removed.isEmpty else { return }
         try save(records.filter { !ids.contains($0.id) })
         cleanImages(removed)
+    }
+
+    /// 安全移除指定派工紀錄；絕不靜默吞錯，且永遠不刪除讀不懂的整份寄件匣檔。
+    /// 一個聊天室共用同一份 `outbox/<uuid>.json`（`[Record]` 陣列）：
+    /// - 檔案可讀時只移除 `ids` 對應紀錄並原樣保留其餘紀錄（全部清完才刪空檔）；
+    /// - 檔案損壞／結構異常／權限不可讀時一律 fail-closed 保留原檔不刪，避免連帶丟失同一聊天室其他待送訊息／派工原文；
+    /// - 目標為資料夾或寫刪失敗時一律拋出錯誤。
+    func removeDispatchRecords(ids: Set<String>) throws {
+        let lowered = Set(ids.map { $0.lowercased() })
+        guard !lowered.isEmpty else { return }
+        let fileName = fileURL.lastPathComponent
+        let filePath = fileURL.path
+        var st = stat()
+        if lstat(filePath, &st) != 0 {
+            if errno == ENOENT { return }
+            let posix = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            throw OutboxRemovalError.deleteFailed(fileName: fileName, underlying: posix)
+        }
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFDIR {
+            throw OutboxRemovalError.unreadableDirectory(fileName: fileName)
+        }
+        if fileType != S_IFREG {
+            throw OutboxRemovalError.unreadablePreserved(fileName: fileName, filePath: filePath, underlying: CocoaError(.fileReadCorruptFile))
+        }
+        do {
+            let records = try read()
+            let removed = records.filter { lowered.contains($0.id) }
+            guard !removed.isEmpty else { return }
+            do {
+                try save(records.filter { !lowered.contains($0.id) })
+            } catch {
+                throw OutboxRemovalError.deleteFailed(fileName: fileName, underlying: error)
+            }
+            cleanImages(removed)
+        } catch let err as OutboxRemovalError {
+            throw err
+        } catch {
+            // 共用寄件匣檔讀不懂時一律不刪，避免丟失同一聊天室其他待送訊息或派工原文。
+            throw OutboxRemovalError.unreadablePreserved(fileName: fileName, filePath: filePath, underlying: error)
+        }
     }
 
     private func cleanImages(_ removed: [Record]) {
@@ -162,8 +283,8 @@ final class OutboxPersistence {
     }
 
     /// 每個紀錄行最多確認一則。只比對 user 的實際文字區塊，不把 assistant／tool_result 裡的引文當送達。
-    func reconcile(transcriptURLs: [URL]) throws -> [Record] {
-        try scrubExpired()
+    func reconcile(transcriptURLs: [URL], now: Date = Date(), ttl: TimeInterval = OutboxPersistence.ttl) throws -> [Record] {
+        try scrubExpired(now: now, ttl: ttl)
         let original = try read()
         guard !original.isEmpty else { return [] }
         var pending = original
@@ -190,20 +311,30 @@ final class OutboxPersistence {
                                 pending[i].transcriptOffsets[path] = max(pending[i].transcriptOffsets[path] ?? 0, position)
                             }
                         }
-                        guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                              obj["type"] as? String == "user", obj["isCompactSummary"] as? Bool != true,
-                              let message = obj["message"] as? [String: Any] else { continue }
+                        guard let rawObj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+                        let obj: [String: Any]
+                        let matchedUUIDs: Set<String>
+                        if rawObj["type"] as? String == "attachment",
+                           let normalized = ChatPane.normalizeQueuedCommandAttachment(rawObj) {
+                            obj = normalized.record
+                            matchedUUIDs = normalized.uuids
+                        } else if rawObj["type"] as? String == "user", rawObj["isCompactSummary"] as? Bool != true {
+                            obj = rawObj
+                            matchedUUIDs = Set([(rawObj["uuid"] as? String)?.lowercased()].compactMap { $0 })
+                        } else {
+                            continue
+                        }
+                        guard let message = obj["message"] as? [String: Any] else { continue }
                         let blocks = message["content"] as? [[String: Any]] ?? []
                         if blocks.contains(where: { $0["type"] as? String == "tool_result" }) { continue }
                         let text = (message["content"] as? String) ?? blocks.compactMap {
                             $0["type"] as? String == "text" ? $0["text"] as? String : nil
                         }.joined(separator: "\n")
-                        let uuid = (obj["uuid"] as? String)?.lowercased()
                         let eligible = pending.indices.filter { offset >= (pending[$0].transcriptOffsets[path] ?? 0) }
-                        let match = eligible.first { pending[$0].id == uuid } ?? eligible.first { i in
+                        let match = eligible.first { matchedUUIDs.contains(pending[$0].id) } ?? eligible.first { i in
                             let record = pending[i]
                             // 有 UUID 必須對 UUID；無 UUID 的橋接紀錄才用送出後的文字＋圖片比對。
-                            guard uuid == nil, textEligibleIDs.contains(record.id),
+                            guard matchedUUIDs.isEmpty, textEligibleIDs.contains(record.id),
                                   !record.wireText.isEmpty || !record.images.isEmpty,
                                   // 非 Claude 引擎寫 jsonl 前已把金鑰遮成末四碼，所以原文與遮罩版都算相等（07-30）
                                   text == record.wireText || text == Self.masked(record.wireText) else { return false }

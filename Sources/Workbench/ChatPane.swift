@@ -115,6 +115,11 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
 
 /// 聊天介面的一格：上面是對話內容（網頁畫面 Resources/chat），下面是原生輸入框
 final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
+    static func shouldFocusInputAfterQuoteChange(previousCount: Int, nextCount: Int,
+                                                 sourceIsUserClick: Bool, inputLocked: Bool) -> Bool {
+        sourceIsUserClick && !inputLocked && nextCount > previousCount
+    }
+
     /// CodeLab 左側純點擊只在 App 活躍且所在視窗為 key 時交接輸入焦點；探針可注入隔離狀態。
     static var allowPlainClickFocus: (Bool, Bool) -> Bool = { appActive, keyWindow in appActive && keyWindow }
     /// --lid-interrupt-sessions 測試期間觀察聊天室送訊息呼叫；正式流程不設定此回呼。
@@ -124,6 +129,7 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
     private var web: DropWebView?
     var hasWeb: Bool { web != nil }
     var pendingNoticeCount: Int { lastNotices.count }   // 測試用：還沒被看到、記著的提示數
+    var quoteCount: Int { quotes.count }                // 唯讀存取目前引用筆數（供探針與單測實際量測）
     /// 測試用（--web-probe）：畫面上的文字；網頁不在或還沒好就回說明
     func testWebText(_ done: @escaping (String) -> Void) {
         guard CommandLine.arguments.contains("--state-dir") else { return }
@@ -142,6 +148,14 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
     private(set) var codeLab: CodeLabView?
     private let codeDivider = CodeLabDivider()
     private var codeShare: CGFloat = CGFloat(appDefaults.object(forKey: "codeLabShare") as? Double ?? 0.55)
+    /// 測試用唯讀存取（--codelab layoutb）：不影響正常路徑
+    var codeShareForTest: CGFloat { codeShare }
+    var isChatHiddenForTest: Bool { web?.isHidden ?? true }
+    var chatWebFrameForTest: NSRect {
+        guard let web, !web.isHidden else { return .zero }
+        return web.frame
+    }
+    var codeDividerFrameForTest: NSRect { codeDivider.isHidden ? .zero : codeDivider.frame }
     private var theme: Theme
     private var ready = false
     private var unloadingWeb = false
@@ -156,6 +170,213 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
     /// 背景替這段對話跑的模型（nil＝沒有）：右側欄「使用中」用
     var onBackgroundModel: ((String?) -> Void)?
     var onStatus: ((ChatStatus) -> Void)?
+    /// 派工跨重啟頂部提示列模型（純資料，供原生 banner 與單元測試共用）。
+    struct DispatchBannerModel: Equatable {
+        let messageID: String
+        let sequence: Int
+        let state: CommanderDispatchState
+        let text: String
+        let resumeButtonTitle: String?
+        let requiresForceConfirm: Bool
+        let discardButtonTitle: String
+        let isArchived: Bool
+    }
+
+    static func dispatchBannerModel(for dispatches: [CommanderDispatch], isArchived: Bool = false) -> DispatchBannerModel? {
+        let actionable = dispatches.filter { $0.effectiveState.isActionable }
+        guard let latest = actionable.max(by: { lhs, rhs in
+            let lTime = lhs.createdAt ?? .distantPast
+            let rTime = rhs.createdAt ?? .distantPast
+            if lTime != rTime { return lTime < rTime }
+            return lhs.sequence < rhs.sequence
+        }) else {
+            return nil
+        }
+        let state = latest.effectiveState
+        let archivedSuffix = isArchived ? L("（已封存，請先取消封存）") : ""
+        switch state {
+        case .interruptedUnacked:
+            return DispatchBannerModel(
+                messageID: latest.messageID.lowercased(),
+                sequence: latest.sequence,
+                state: state,
+                text: L("派工 #\(latest.sequence) 在重啟前尚未送出\(archivedSuffix)"),
+                resumeButtonTitle: isArchived ? nil : L("續跑"),
+                requiresForceConfirm: false,
+                discardButtonTitle: L("放棄"),
+                isArchived: isArchived
+            )
+        case .interruptedMidTurn:
+            return DispatchBannerModel(
+                messageID: latest.messageID.lowercased(),
+                sequence: latest.sequence,
+                state: state,
+                text: L("派工 #\(latest.sequence) 在重啟時做到一半被中斷（可能已部分執行，請檢查後手動重派）\(archivedSuffix)"),
+                resumeButtonTitle: nil,
+                requiresForceConfirm: false,
+                discardButtonTitle: L("標為已處理"),
+                isArchived: isArchived
+            )
+        case .interruptedUncertain:
+            return DispatchBannerModel(
+                messageID: latest.messageID.lowercased(),
+                sequence: latest.sequence,
+                state: state,
+                text: L("派工 #\(latest.sequence) 送達狀態不確定（可能已執行）\(archivedSuffix)"),
+                resumeButtonTitle: isArchived ? nil : L("強制續跑"),
+                requiresForceConfirm: true,
+                discardButtonTitle: L("放棄"),
+                isArchived: isArchived
+            )
+        case .expired:
+            return DispatchBannerModel(
+                messageID: latest.messageID.lowercased(),
+                sequence: latest.sequence,
+                state: state,
+                text: L("派工 #\(latest.sequence) 原文已超過 24 小時保存期限，無法直接重送"),
+                resumeButtonTitle: nil,
+                requiresForceConfirm: false,
+                discardButtonTitle: L("已過期・放棄"),
+                isArchived: isArchived
+            )
+        default:
+            return nil
+        }
+    }
+
+    /// 單點純函式組裝總指揮自動化派工訊息與最終 wireText，供 Step 1 落盤 outbox 與 Step 3c 送入引擎共用，保證兩邊逐字一致。
+    struct AutomatedMessagePayload: Equatable {
+        let displayText: String
+        let wrappedText: String
+        let wireText: String
+        let nameNoteKey: String?
+    }
+
+    static func wrapAutomatedNotice(_ text: String, source: String, noticeID: String = UUID().uuidString.lowercased()) -> String {
+        let encodedSource = Data(source.utf8).base64EncodedString()
+        return "⟦codenv-auto-notice:\(noticeID):\(encodedSource):begin⟧\n" + text + "\n⟦codenv-auto-notice:\(noticeID):end⟧"
+    }
+
+    static func assembleAutomatedMessage(
+        header: String,
+        body: String,
+        worktreePath: String?,
+        automatedSource: String,
+        noticeID: String = UUID().uuidString.lowercased(),
+        nameNote: (note: String, name: String)? = nil
+    ) -> AutomatedMessagePayload {
+        let dispatchText = CommanderWorktree.dispatchText(body, worktreePath: worktreePath)
+        let displayText = QuoteText.neutralize(header + dispatchText)
+        let wrappedText = wrapAutomatedNotice(QuoteText.neutralize(displayText), source: automatedSource, noticeID: noticeID)
+        let wireText: String
+        let nameKey: String?
+        if let nameNote, !wrappedText.hasPrefix("/") {
+            wireText = wrappedText + "\n\n" + nameNote.note
+            nameKey = nameNote.name
+        } else {
+            wireText = wrappedText
+            nameKey = nil
+        }
+        return AutomatedMessagePayload(displayText: displayText, wrappedText: wrappedText, wireText: wireText, nameNoteKey: nameKey)
+    }
+
+    /// 聊天室頂部系統派工提示列（本機使用者親手點按，不經 socket）。
+    var onDispatchBannerAction: ((_ messageID: String, _ forceUncertain: Bool, _ discard: Bool) -> Void)?
+    /// 測試用：覆寫強制續跑確認對話框結果，避免無頭單元測試跳出模態視窗。
+    var testDispatchForceConfirmHandler: ((DispatchBannerModel) -> Bool)?
+    private(set) var currentDispatchBannerModel: DispatchBannerModel?
+    private var dispatchBannerView: NSView?
+    private var dispatchBannerLabel: NSTextField?
+    private var dispatchResumeButton: NSButton?
+    private var dispatchDiscardButton: NSButton?
+    private static let dispatchBannerHeight: CGFloat = 34
+
+    func updateDispatchBanner(dispatches: [CommanderDispatch], isArchived: Bool = false) {
+        let model = Self.dispatchBannerModel(for: dispatches, isArchived: isArchived)
+        guard model != currentDispatchBannerModel else { return }
+        currentDispatchBannerModel = model
+        guard let model else {
+            dispatchBannerView?.isHidden = true
+            needsLayout = true
+            return
+        }
+        ensureDispatchBannerView()
+        dispatchBannerLabel?.stringValue = model.text
+        if let title = model.resumeButtonTitle {
+            dispatchResumeButton?.title = title
+            dispatchResumeButton?.isHidden = false
+        } else {
+            dispatchResumeButton?.isHidden = true
+        }
+        dispatchDiscardButton?.title = model.discardButtonTitle
+        dispatchBannerView?.isHidden = false
+        needsLayout = true
+    }
+
+    private func ensureDispatchBannerView() {
+        guard dispatchBannerView == nil else { return }
+        let bar = NSView(frame: .zero)
+        bar.wantsLayer = true
+        bar.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.16).cgColor
+        let label = NSTextField(labelWithString: "")
+        label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let resumeBtn = NSButton(title: L("續跑"), target: self, action: #selector(handleDispatchResumeClick))
+        resumeBtn.bezelStyle = .rounded
+        resumeBtn.controlSize = .small
+        let discardBtn = NSButton(title: L("放棄"), target: self, action: #selector(handleDispatchDiscardClick))
+        discardBtn.bezelStyle = .rounded
+        discardBtn.controlSize = .small
+        let stack = NSStackView(views: [label, resumeBtn, discardBtn])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -12),
+            stack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+        ])
+        addSubview(bar)
+        dispatchBannerView = bar
+        dispatchBannerLabel = label
+        dispatchResumeButton = resumeBtn
+        dispatchDiscardButton = discardBtn
+    }
+
+    @objc private func handleDispatchResumeClick() {
+        guard let model = currentDispatchBannerModel, model.resumeButtonTitle != nil else { return }
+        if model.requiresForceConfirm {
+            let confirmed: Bool
+            if let handler = testDispatchForceConfirmHandler {
+                confirmed = handler(model)
+            } else {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = L("強制續跑可能重複執行")
+                alert.informativeText = L("原派工送達狀態不確定（送出後、收到確認前遇到 codenv 重啟），強制續跑可能重複執行或重複改檔。請先確認工作區狀態，確定仍要送出原派工嗎？")
+                alert.addButton(withTitle: L("強制續跑"))
+                alert.addButton(withTitle: L("取消"))
+                confirmed = alert.runModal() == .alertFirstButtonReturn
+            }
+            guard confirmed else { return }
+            onDispatchBannerAction?(model.messageID, true, false)
+        } else {
+            onDispatchBannerAction?(model.messageID, false, false)
+        }
+    }
+
+    @objc private func handleDispatchDiscardClick() {
+        guard let model = currentDispatchBannerModel else { return }
+        onDispatchBannerAction?(model.messageID, false, true)
+    }
+
+    /// 供單元測試直接觸發頂部派工提示列按鈕（不經 socket，走同一套確認與授權路徑）。
+    func triggerDispatchBannerResumeForTest() { handleDispatchResumeClick() }
+    func triggerDispatchBannerDiscardForTest() { handleDispatchDiscardClick() }
+
     /// 指派訊息實際回送與該輪結果，交由 Workspace 的總指揮派工追蹤器處理。
     var onCommanderDispatchEvent: ((String, [String: Any]) -> Void)?
     /// 第一次送出時給標題用
@@ -312,11 +533,17 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         guard window != nil, !checkedOutbox, let outbox = session.outboxPersistence else { return }
         checkedOutbox = true
         let inFlight = session.inFlightIDs
-        do { try restoreOutbox(try outbox.reconcile(transcriptURLs: session.allTranscripts.map(\.url)).filter { !inFlight.contains($0.id) }, from: outbox) }
+        do {
+            // 排除 isCommanderDispatch == true 的派工寄件匣，避免把派工原文倒進使用者輸入框造成誤重送。
+            let pending = try outbox.reconcile(transcriptURLs: session.allTranscripts.map(\.url))
+                .filter { !inFlight.contains($0.id) && $0.isCommanderDispatch != true }
+            try restoreOutbox(pending, from: outbox)
+        }
         catch { notice(L("寄件匣讀取或更新失敗，已保留原檔，請檢查 outbox 資料夾。")) }
     }
 
     private func restoreOutbox(_ records: [OutboxPersistence.Record], from outbox: OutboxPersistence) throws {
+        let records = records.filter { $0.isCommanderDispatch != true }
         guard !records.isEmpty else { return }
         // 不覆蓋既有草稿、不拿焦點，也不把這些紀錄交回發送佇列。
         guard !inputBar.hasPendingInput else {
@@ -509,12 +736,32 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         inputBar.onPendingInputChange?()
         if syncWeb, let data = try? JSONEncoder().encode(items), let json = String(data: data, encoding: .utf8) { js("wb.restoreQuotes(\(json))") }
     }
+
+    /// 測試／內部路徑直接模擬網頁收到一次「quotes」訊息。
+    func testApplyQuoteMessage(items: [MessageQuote], sourceIsUserClick: Bool) {
+        guard CommandLine.arguments.contains("--state-dir") || NSClassFromString("XCTestCase") != nil else { return }
+        let previousCount = quotes.count
+        setQuotes(items)
+        if Self.shouldFocusInputAfterQuoteChange(previousCount: previousCount, nextCount: items.count,
+                                                 sourceIsUserClick: sourceIsUserClick, inputLocked: inputBar.isLocked) {
+            focusInputAfterQuoteAdd()
+        }
+    }
     /// 換模型前那個模型的紀錄檔：新的模型看不到前面的對話，下一則送出時附一行告訴它去哪裡讀
     private var carryFrom: URL?
     private var carryName: String?      // 換之前的模型叫什麼（輸入框右下角顯示的名字，交接時寫給新模型看）
 
     var focusTarget: NSView { inputBar.textView }
     var petReserve: NSSize = .zero { didSet { if petReserve != oldValue { needsLayout = true } } }
+    /// 測試用（--codelab pet=<寬度>）：僅測試掛鉤設為非 nil；正式路徑永遠為 nil、不影響既有行為。
+    var testPetReserveWidth: CGFloat? { didSet { needsLayout = true } }
+    var effectivePetReserveForTest: NSSize {
+        if let w = testPetReserveWidth {
+            let clamped = max(0, w)
+            return NSSize(width: clamped, height: max(petReserve.height, clamped > 0 ? 180 : 0))
+        }
+        return petReserve
+    }
     private var lastPetInset = NSSize.zero
 
     static var chatFolder: URL {
@@ -642,7 +889,7 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
                     self.js(uncertain.contains(m.uuid) ? "wb.unsend(\(Self.jsString(m.uuid)))" : "wb.userTaken(\(Self.jsString(m.uuid)))")
                 }
                 let ids = Set(lost.map(\.uuid))
-                try self.restoreOutbox(pending.filter { ids.contains($0.id) }, from: outbox)
+                try self.restoreOutbox(pending.filter { ids.contains($0.id) && $0.isCommanderDispatch != true }, from: outbox)
             } catch {
                 for m in lost { self.js("wb.unsend(\(Self.jsString(m.uuid)))") }
                 self.notice(L("寄件匣讀取或更新失敗，已保留原檔，請檢查 outbox 資料夾。"))
@@ -671,12 +918,13 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         scaleSink = UIScale.shared.$factor.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.applyScale() }
         // 輸入框下面那行的上下文大小：數字一變（回覆的 usage、壓縮完）就跟著更新
         ctxSink = ContextMonitor.shared.$tokens.receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshContext() }
-        // 設定頁換了程式碼顏色：馬上套用
+        // 設定頁換了程式碼顏色或程式碼區 AI 位置：馬上套用
         prefsSink = Prefs.shared.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.applyTheme(self.theme)
                 self.inputBar.needsLayout = true
+                self.needsLayout = true
             }
         }
     }
@@ -714,6 +962,7 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
             hiddenSince = nil
             unloadingWeb = false
             if web != nil, ready { lastNotices.removeAll() }   // 隱藏時記著的提示已經在這頁上了，現在看得到＝看過
+            deliverPendingMigrationNoticeIfVisible()
             restoreOutboxIfNeeded()
             if codeLab?.mode != .noAI { ensureWeb() }
         }
@@ -874,27 +1123,121 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         return json
     }
 
+    struct CodeLabLayoutResult: Equatable {
+        let codeFrame: NSRect
+        let dividerFrame: NSRect
+        let chatX: CGFloat
+        let chatWidth: CGFloat
+        let inputX: CGFloat
+        let inputWidth: CGFloat
+        let chatHidden: Bool
+    }
+
+    /// 計算 CodeLab 開啟時程式碼區、分隔條、聊天區與輸入框的座標（純邏輯，只換 x 座標不重建 view）。
+    static func computeCodeLabLayout(
+        boundsWidth: CGFloat,
+        boundsHeight: CGFloat = 600,
+        codeShare: CGFloat,
+        aiOnRight: Bool,
+        petReserveWidth: CGFloat,
+        noAI: Bool
+    ) -> CodeLabLayoutResult {
+        if noAI {
+            return CodeLabLayoutResult(
+                codeFrame: NSRect(x: 0, y: 0, width: boundsWidth, height: boundsHeight),
+                dividerFrame: .zero,
+                chatX: 0,
+                chatWidth: 0,
+                inputX: 0,
+                inputWidth: 0,
+                chatHidden: true
+            )
+        }
+        if aiOnRight {
+            let splitX = (boundsWidth * codeShare).rounded()
+            let codeWidth = max(0, splitX - 3)
+            let codeFrame = NSRect(x: 0, y: 0, width: codeWidth, height: boundsHeight)
+            let dividerFrame = NSRect(x: splitX - 3, y: 0, width: 6, height: boundsHeight)
+            let chatX = splitX + 3
+            let chatWidth = max(0, boundsWidth - chatX)
+            let inputWidth = max(0, chatWidth - petReserveWidth)
+            return CodeLabLayoutResult(
+                codeFrame: codeFrame,
+                dividerFrame: dividerFrame,
+                chatX: chatX,
+                chatWidth: chatWidth,
+                inputX: chatX,
+                inputWidth: inputWidth,
+                chatHidden: false
+            )
+        }
+        // AI 在左（舊版）：逐區與原版相同
+        let splitX = (boundsWidth * (1 - codeShare)).rounded()
+        let dividerFrame = NSRect(x: splitX - 3, y: 0, width: 6, height: boundsHeight)
+        let codeFrame = NSRect(x: splitX + 3, y: 0, width: max(0, boundsWidth - splitX - 3), height: boundsHeight)
+        let chatWidth = max(0, splitX - 3)
+        return CodeLabLayoutResult(
+            codeFrame: codeFrame,
+            dividerFrame: dividerFrame,
+            chatX: 0,
+            chatWidth: chatWidth,
+            inputX: 0,
+            inputWidth: chatWidth,
+            chatHidden: false
+        )
+    }
+
+    /// 拖曳分隔條時依局部 x 座標與 AI 位置換算程式區佔比（夾在 0.25–0.75）。
+    static func codeShareForDividerDrag(localX: CGFloat, boundsWidth: CGFloat, aiOnRight: Bool) -> CGFloat {
+        let ratio = localX / max(1, boundsWidth)
+        let raw = aiOnRight ? ratio : (1 - ratio)
+        return max(0.25, min(0.75, raw))
+    }
+
     override func layout() {
         super.layout()
         // 有桌寵空位：輸入框讓出右邊；對話區高度不變（空位疊在它右下角），只有內容最底下多留一段，最新的字停在桌寵上面
-        let r = petReserve
-        // 有程式碼區：左邊聊天、右邊程式碼（中間那條可以拖）
-        var cw = bounds.width
+        let r = testPetReserveWidth != nil ? effectivePetReserveForTest : petReserve
         // 不用 AI 的版面：程式碼區佔滿整格，聊天先收起來（換回別的版面就回來）
         let noAI = codeLab?.mode == .noAI
         if window != nil, web == nil, !noAI { ensureWeb() }
         web?.isHidden = noAI
         [inputBar, codeDivider].forEach { $0.isHidden = noAI }
-        if noAI, let lab = codeLab { lab.frame = bounds; return }
+        let bannerH: CGFloat = (dispatchBannerView?.isHidden == false && !noAI) ? Self.dispatchBannerHeight : 0
         if let lab = codeLab {
-            cw = (bounds.width * (1 - codeShare)).rounded()
-            codeDivider.frame = NSRect(x: cw - 3, y: 0, width: 6, height: bounds.height)
-            lab.frame = NSRect(x: cw + 3, y: 0, width: max(0, bounds.width - cw - 3), height: bounds.height)
-            cw -= 3
+            let plan = Self.computeCodeLabLayout(
+                boundsWidth: bounds.width,
+                boundsHeight: bounds.height,
+                codeShare: codeShare,
+                aiOnRight: Prefs.shared.codeLabAIOnRight,
+                petReserveWidth: r.width,
+                noAI: noAI
+            )
+            lab.frame = plan.codeFrame
+            if plan.chatHidden { dispatchBannerView?.isHidden = true; return }
+            codeDivider.frame = plan.dividerFrame
+            let h = inputBar.fittingHeight(width: plan.inputWidth)
+            inputBar.frame = NSRect(x: plan.inputX, y: 0, width: plan.inputWidth, height: h)
+            if bannerH > 0 {
+                dispatchBannerView?.frame = NSRect(x: plan.chatX, y: max(h, bounds.height - bannerH), width: plan.chatWidth, height: bannerH)
+            }
+            web?.frame = NSRect(x: plan.chatX, y: h, width: plan.chatWidth, height: max(0, bounds.height - h - bannerH))
+            crashOverlay?.frame = web?.frame ?? .zero
+            let inset = r == .zero ? NSSize.zero : NSSize(width: r.width, height: max(0, r.height - h))
+            if inset != lastPetInset {
+                lastPetInset = inset
+                js("wb.setPetInset(\(Int(inset.width)), \(Int(inset.height)))")
+            }
+            return
         }
-        let h = inputBar.fittingHeight(width: cw - (codeLab == nil ? r.width : 0))
-        inputBar.frame = NSRect(x: 0, y: 0, width: cw - (codeLab == nil ? r.width : 0), height: h)
-        web?.frame = NSRect(x: 0, y: h, width: cw, height: max(0, bounds.height - h))
+        // 不開 CodeLab 的路徑：無提示列時與原版逐像素相同
+        let cw = bounds.width
+        let h = inputBar.fittingHeight(width: cw - r.width)
+        inputBar.frame = NSRect(x: 0, y: 0, width: cw - r.width, height: h)
+        if bannerH > 0 {
+            dispatchBannerView?.frame = NSRect(x: 0, y: max(h, bounds.height - bannerH), width: cw, height: bannerH)
+        }
+        web?.frame = NSRect(x: 0, y: h, width: cw, height: max(0, bounds.height - h - bannerH))
         crashOverlay?.frame = web?.frame ?? .zero
         let inset = r == .zero ? NSSize.zero : NSSize(width: r.width, height: max(0, r.height - h))
         if inset != lastPetInset {
@@ -903,7 +1246,7 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         }
     }
 
-    /// 開右邊的程式碼區（程式放在 directory）
+    /// 開程式碼區（程式放在 directory）
     func attachCodeLab(directory: String, key: String) {
         guard codeLab == nil else { return }
         let lab = CodeLabView(directory: directory, key: key, theme: theme)
@@ -920,11 +1263,23 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         codeDivider.onDrag = { [weak self] x in
             guard let self else { return }
             let local = self.convert(NSPoint(x: x, y: 0), from: nil).x
-            self.codeShare = max(0.25, min(0.75, 1 - local / max(1, self.bounds.width)))
+            self.codeShare = Self.codeShareForDividerDrag(
+                localX: local,
+                boundsWidth: self.bounds.width,
+                aiOnRight: Prefs.shared.codeLabAIOnRight
+            )
             appDefaults.set(Double(self.codeShare), forKey: "codeLabShare")
             self.needsLayout = true
         }
         needsLayout = true
+    }
+
+    /// 測試用（--codelab dragdiv=<local x>）：將 ChatPane 局部座標轉為視窗座標，呼叫同一個 codeDivider.onDrag。
+    func testDragCodeDivider(local x: CGFloat) {
+        let winX = convert(NSPoint(x: x, y: 0), to: nil).x
+        codeDivider.onDrag?(winX)
+        appDefaults.synchronize()
+        layoutSubtreeIfNeeded()
     }
 
     func applyTheme(_ t: Theme) {
@@ -1382,10 +1737,11 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
 
     /// 模型選單與隔離探針共用的使用者點選入口。
     func selectModelFromMenu(_ value: String) {
+            let effectiveValue = AgyBridge.carbonModel(forLegacyArgon: value) ?? value
             let previousModel = self.selectedModelIdentity
             let wasCodex = self.session.codexModel != nil
-            self.applyModel(value)
-            self.onModelChange?(value == "default" ? nil : value)
+            self.applyModel(effectiveValue)
+            self.onModelChange?(effectiveValue == "default" ? nil : effectiveValue)
             self.refreshPanel()
             if previousModel != self.selectedModelIdentity {
                 self.setModelName()
@@ -1444,8 +1800,10 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
             session.localEndpoint = nil
             session.model = nil
         } else if let v = value, v.hasPrefix("agy:") {
-            // Gemini（agy）：換成另一個程式，模型也只能開的時候指定
-            let m = String(v.dropFirst(4))
+            // Gemini（agy）：換成另一個程式，模型也只能開的時候指定；若傳入舊 Argon 字串則於執行期自動正規化為 Carbon
+            let rawModel = String(v.dropFirst(4))
+            let migrated = AgyBridge.carbonModel(forLegacyArgon: rawModel)
+            let m = migrated ?? rawModel
             if session.agyModel != m || session.codexModel != nil || session.copilotModel != nil || session.mlxModel != nil || session.appleModel != nil { session.terminate() }
             session.codexModel = nil
             session.copilotModel = nil
@@ -1454,6 +1812,10 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
             session.agyModel = m
             session.localEndpoint = nil
             session.model = nil
+            if migrated != nil {
+                let safeEffort = AgyBridge.sanitizedEffort(for: m, effort: session.effort)
+                if safeEffort != session.effort { session.setEffort(safeEffort) }
+            }
         } else if value?.hasPrefix("local:apple:") == true {
             // Apple 模型：從別的換過來要重開（不是同一套）
             if session.appleModel == nil { session.terminate() }
@@ -1502,6 +1864,14 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
     private var lastBlockedNotice = Date.distantPast
     @discardableResult
     private func send(text: String, images: [(data: Data, mediaType: String)], now: Bool = false, messageID: String? = nil, restore: Bool = true, deliveryTimeout: TimeInterval? = 60, onDelivery: ((Bool) -> Void)? = nil, automatedSource: String? = nil) -> Bool {
+        let uuid = messageID?.lowercased() ?? UUID().uuidString.lowercased()
+        let activeDispatchContext: DispatchDeliveryContext? = {
+            guard automatedSource != nil,
+                  let ctx = DispatchDeliveryContext.current,
+                  ctx.messageID == uuid else { return nil }
+            ctx.markConsumed()
+            return ctx
+        }()
         // 不在這裡清 lastNotices：網頁卸載時程式代送會把使用者還沒看到的錯誤提示清掉；放上畫面後才清
         // 送出前再確認一次：這段對話如果正在別處進行，不要兩邊同時寫同一份紀錄
         if !session.isRunning, session.forkFrom == nil, liveElsewhere() != nil {
@@ -1524,11 +1894,10 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         // 斜線指令（/compact…）整則要以「/」開頭 Claude 才認得：不附任何額外內容（引用也不附，輸入框裡的引用留著給下一則），也不消耗要附一次的東西
         let isSlash = text.hasPrefix("/")
         let selectedQuotes = restore && !isSlash ? quotes : []
-        let bang = isSlash ? nil : takeBangAttachment()
+        let bang = (isSlash || activeDispatchContext != nil) ? nil : takeBangAttachment()
         let dataURLs = images.map { "data:\($0.mediaType);base64,\($0.data.base64EncodedString())" }
-        let uuid = messageID?.lowercased() ?? UUID().uuidString.lowercased()
         var takenNotice: String?
-        if !isSlash, let id = conversationID, let n = CollabBoardModel.takeNotices(for: id) { takenNotice = n }
+        if !isSlash, activeDispatchContext == nil, let id = conversationID, let n = CollabBoardModel.takeNotices(for: id) { takenNotice = n }
         // Claude 還在做：先排在下面，等它真的讀進去（回送）再移進對話
         let queued = session.isRunning && session.status != .idle
         if let d = try? JSONSerialization.data(withJSONObject: ["text": text, "images": dataURLs, "uuid": uuid, "queued": queued, "now": now, "bang": bang?.count ?? 0, "quotes": selectedQuotes.map(\.preview), "notice": takenNotice ?? "", "automatedSource": automatedSource ?? ""] as [String: Any]), let s = String(data: d, encoding: .utf8) {
@@ -1539,22 +1908,20 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         // 程式碼區開著：附一行告訴 Claude 你在看哪個檔案哪一行（畫面上的泡泡只顯示你打的字）
         // 使用者自己打的字裡若有〔codenv 開頭的字樣，先中和：不然重載歷史時會被當成附加區塊的開頭，從那裡截掉
         var full = QuoteText.append(to: QuoteText.neutralize(text), quotes: selectedQuotes)
-        if !isSlash, let line = codeLab?.contextLine() { full += "\n\n" + line }
+        if !isSlash, activeDispatchContext == nil, let line = codeLab?.contextLine() { full += "\n\n" + line }
         // 看板／監督提示仍送進同一則模型輸入，但用界標讓聊天畫面與歷史紀錄能獨立顯示。
         if let n = takenNotice {
             let noticeID = UUID().uuidString.lowercased()
             full = "⟦codenv-notice:\(noticeID):begin⟧\n\(n)\n⟦codenv-notice:\(noticeID):end⟧\n\n" + full
         }
-        if let source = automatedSource {
-            let noticeID = UUID().uuidString.lowercased()
-            let encodedSource = Data(source.utf8).base64EncodedString()
-            full = "⟦codenv-auto-notice:\(noticeID):\(encodedSource):begin⟧\n" + full + "\n⟦codenv-auto-notice:\(noticeID):end⟧"
+        if let source = automatedSource, activeDispatchContext == nil {
+            full = Self.wrapAutomatedNotice(full, source: source)
         }
         if let b = bang { full = b.text + full }      // 前面用 ! 跑的指令結果（只附這一次；畫面上泡泡不顯示，旁邊有小標）
         // 剛換到另一家的模型：附上交接（最近的對話＋精簡全文檔，ModelCarry.swift）。又換回原本那個就不用附。
         // 換到 Apple 模型不附（它做不了事，不用交接）
         let carried = carryFrom
-        if !isSlash, let from = carryFrom {
+        if !isSlash, activeDispatchContext == nil, let from = carryFrom {
             carryFrom = nil
             if from != session.transcriptURL, session.appleModel == nil,
                let note = ModelCarry.note(from: from, session: session.claudeSession, model: carryName, limit: 6000, canRead: true) {
@@ -1565,7 +1932,11 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         Self.lidInterruptSendObserver?(session.claudeSession, text, automatedSource, now)
         if !session.send(text: full, images: images, uuid: uuid, now: now, displayText: text, quotes: selectedQuotes,
                          filePaths: restore ? inputBar.draftFilePaths : [], imageDrafts: restore ? inputBar.draftImages : [],
-                         deliveryTimeout: deliveryTimeout, onDelivery: onDelivery) {
+                         deliveryTimeout: deliveryTimeout, onDelivery: onDelivery,
+                         outboxAlreadyPersisted: activeDispatchContext?.outboxAlreadyPersisted ?? false,
+                         preassembledWireText: activeDispatchContext?.preassembledWireText,
+                         preassembledNameNoteKey: activeDispatchContext?.preassembledNameNoteKey,
+                         onBeforeWrite: activeDispatchContext.map { ctx in { ctx.enterSendingBoundary() } }) {
             // 沒送出去（啟動失敗、claude 剛好結束）：! 指令結果和模型交接還沒用掉，放回去，重送時才不會漏
             if let b = bang { for i in b.indices where i < bangRecords.count { bangRecords[i].attached = false }; saveBang(); inputBar.bangCount = bangRecords.filter { !$0.attached && !$0.running }.count }
             carryFrom = carried
@@ -1782,6 +2153,38 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         else if web != nil, window != nil, !lastNotices.contains(s) { lastNotices.append(s) }
     }
 
+    private var pendingMigrationNotice: (text: String, onShown: () -> Void)?
+    private(set) var migrationNoticeDisplayedCountForTest = 0
+    var hasPendingMigrationNoticeForTest: Bool { pendingMigrationNotice != nil }
+
+    /// 掛載一次性的舊模型遷移提示：只在該格真正進入可見視窗且網頁就緒、送出 wb.notice 後才呼叫 onShown 清除持久化標記。
+    func showOneTimeMigrationNotice(_ text: String, onShown: @escaping () -> Void) {
+        pendingMigrationNotice = (text, onShown)
+        deliverPendingMigrationNoticeIfVisible()
+    }
+
+    /// 僅當格子位於視窗內且網頁就緒時送出並消耗一次性遷移提示；背景建格先保留，待使用者切入畫面才顯示。
+    @discardableResult
+    func deliverPendingMigrationNoticeIfVisible() -> Bool {
+        guard window != nil, web != nil, ready, let pending = pendingMigrationNotice else { return false }
+        pendingMigrationNotice = nil
+        migrationNoticeDisplayedCountForTest += 1
+        js("wb.notice(\(Self.jsString(pending.text)))")
+        pending.onShown()
+        return true
+    }
+
+    /// 僅供單元測試於無頭環境模擬網頁已就緒時驗證一次性遷移提示的可見時機與去重生命週期。
+    @discardableResult
+    func testDeliverPendingMigrationNoticeAssumingWebReady() -> Bool {
+        guard window != nil, let pending = pendingMigrationNotice else { return false }
+        pendingMigrationNotice = nil
+        migrationNoticeDisplayedCountForTest += 1
+        if web != nil, ready { js("wb.notice(\(Self.jsString(pending.text)))") }
+        pending.onShown()
+        return true
+    }
+
     private func removePendingControl(_ id: String) {
         pendingControlLines.removeAll { line in
             guard let data = line.data(using: .utf8),
@@ -1877,12 +2280,19 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
             }
         case "quotes":
             guard let items = o["items"] as? [[String: Any]] else { return }
-            setQuotes(items.compactMap { item in
+            let previousCount = quotes.count
+            let next: [MessageQuote] = items.compactMap { item in
                 guard let qid = item["qid"] as? String, !qid.isEmpty,
                       let role = item["role"] as? String, ["user", "assistant"].contains(role),
                       let text = item["text"] as? String else { return nil }
                 return MessageQuote(qid: qid, role: role, text: text)
-            })
+            }
+            setQuotes(next)
+            let sourceIsUserClick = (o["source"] as? String) == "user-click"
+            if Self.shouldFocusInputAfterQuoteChange(previousCount: previousCount, nextCount: next.count,
+                                                     sourceIsUserClick: sourceIsUserClick, inputLocked: inputBar.isLocked) {
+                focusInputAfterQuoteAdd()
+            }
         case "ready":
             let docId = (o["docId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             if let docId, docId == webDocId { return }
@@ -1904,6 +2314,7 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
                 self.lastNotices.forEach { self.js("wb.notice(\(Self.jsString($0)))") }
                 // 格子在視窗裡才算看過、清掉；背景重建的不清，等切回來（Codex 11/6）。清掉才不會每次重載都再出現（agy Opus 11/6）
                 if self.window != nil { self.lastNotices.removeAll() }
+                self.deliverPendingMigrationNoticeIfVisible()
                 if let anchor = self.scrollAnchor {
                     self.scrollAnchor = nil
                     self.js("wb.restoreAnchor(\(anchor))")
@@ -1971,35 +2382,301 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
     private var followTimer: Timer?
     private var followPartial = Data()
 
-    /// 這行是使用者／Claude 的訊息嗎（先用字串粗篩，不用每行都解析）
+    struct HistoryBatchResult {
+        let lines: [String]
+        let seenUserUUIDs: Set<String>
+        let seenQueuedUUIDs: Set<String>
+        let convertedLineIndices: Set<Int>
+    }
+
+    private static let userKey = Data("\"type\":\"user\"".utf8)
+    private static let userKeySpaced = Data("\"type\": \"user\"".utf8)
+    private static let assistantKey = Data("\"type\":\"assistant\"".utf8)
+    private static let assistantKeySpaced = Data("\"type\": \"assistant\"".utf8)
+    private static let queuedCommandKey = Data("\"queued_command\"".utf8)
+
+    /// 這行是使用者／Claude 的訊息嗎（先用位元組粗篩，含中途吸收的 queued_command 使用者訊息）
     private static func isMessage(_ raw: Data.SubSequence) -> Bool {
-        guard raw.count > 20, let s = String(data: raw, encoding: .utf8) else { return false }
-        return s.contains("\"type\":\"user\"") || s.contains("\"type\":\"assistant\"")
+        isMessageBytes(raw)
     }
 
     /// 紀錄檔（~/.claude/projects/*.jsonl）是不可信資料（沙盒內的 Claude 寫得進去）：拼進 JS 前先解析成 JSON 物件、再重新編碼，
     /// 不是合法 JSON 物件的行丟掉；重新編碼後的字串才嵌進 wb.history(...)，原始行裡夾帶的東西進不了 JS
-    static func safeHistoryLine(_ line: String) -> String? {
-        guard let d = line.data(using: .utf8), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-              let out = try? JSONSerialization.data(withJSONObject: o), let r = String(data: out, encoding: .utf8) else { return nil }
+    static func safeHistoryLine(_ line: String, annotateReplyTime: Bool = false, now: Date = Date()) -> String? {
+        guard let d = line.data(using: .utf8), var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        if annotateReplyTime {
+            o = ReplyTimeFormat.annotateRecord(o, now: now)
+        }
+        guard let out = try? JSONSerialization.data(withJSONObject: o), let r = String(data: out, encoding: .utf8) else { return nil }
         return r
     }
 
-    private static let userKey = Data("\"type\":\"user\"".utf8)
-    private static let assistantKey = Data("\"type\":\"assistant\"".utf8)
-    private static func isMessageBytes(_ raw: Data.SubSequence) -> Bool {
-        raw.count > 20 && (raw.range(of: userKey) != nil || raw.range(of: assistantKey) != nil)
+    private static func normalizedUUID(_ value: Any?) -> String? {
+        guard let s = value as? String else { return nil }
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed.lowercased()
+    }
+
+    /// 判斷並轉換「Claude 工作中吸收的使用者 queued_command 附件」為標準 type: "user" 紀錄。
+    /// 只接受 type == "attachment"、attachment.type == "queued_command"、commandMode == "prompt"、無 origin 且 prompt 非空；
+    /// task-notification 與 origin.kind == "peer" 等一律回傳 nil，不顯示成使用者泡泡。
+    static func normalizeQueuedCommandAttachment(_ obj: [String: Any]) -> (record: [String: Any], uuids: Set<String>)? {
+        guard obj["type"] as? String == "attachment",
+              obj["isSidechain"] as? Bool != true,
+              obj["isMeta"] as? Bool != true,
+              let att = obj["attachment"] as? [String: Any],
+              att["type"] as? String == "queued_command",
+              att["commandMode"] as? String == "prompt" else { return nil }
+
+        // 有 origin（例如 origin.kind == "peer" 的跨聊天室訊息）不當成使用者泡泡
+        if let origin = att["origin"], !(origin is NSNull) { return nil }
+        if let origin = obj["origin"], !(origin is NSNull) { return nil }
+
+        let content: Any
+        if let text = att["prompt"] as? String {
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            content = text
+        } else if let blocks = att["prompt"] as? [[String: Any]] {
+            let hasContent = blocks.contains { block in
+                switch block["type"] as? String {
+                case "text":
+                    return !((block["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                case "image":
+                    return block["source"] is [String: Any]
+                default:
+                    return false
+                }
+            }
+            guard hasContent else { return nil }
+            content = blocks
+        } else {
+            return nil
+        }
+
+        let sourceUUID = normalizedUUID(att["source_uuid"])
+            ?? normalizedUUID(att["sourceUuid"])
+            ?? normalizedUUID(obj["source_uuid"])
+            ?? normalizedUUID(obj["sourceUuid"])
+        let topUUID = normalizedUUID(obj["uuid"])
+        let canonicalUUID = sourceUUID ?? topUUID
+        let uuids = Set([sourceUUID, topUUID].compactMap { $0 })
+
+        var record: [String: Any] = [
+            "type": "user",
+            "message": ["role": "user", "content": content],
+        ]
+        if let canonicalUUID { record["uuid"] = canonicalUUID }
+        if let ts = obj["timestamp"] as? String, !ts.isEmpty { record["timestamp"] = ts }
+        if let cwd = obj["cwd"] as? String, !cwd.isEmpty { record["cwd"] = cwd }
+        return (record, uuids)
+    }
+
+    /// 判斷這筆 type: "user" 紀錄是否會實際顯示成使用者泡泡，若是則回傳可供去重比對的 UUID 集合。
+    private static func visibleUserUUIDs(in obj: [String: Any]) -> Set<String> {
+        guard obj["type"] as? String == "user",
+              obj["isMeta"] as? Bool != true,
+              obj["isSidechain"] as? Bool != true,
+              obj["isVisibleInTranscriptOnly"] as? Bool != true,
+              obj["isCompactSummary"] as? Bool != true else { return [] }
+        if let parent = obj["parent_tool_use_id"], !(parent is NSNull) { return [] }
+        guard let msg = obj["message"] as? [String: Any], let content = msg["content"] else { return [] }
+        if let text = content as? String {
+            if text.isEmpty { return [] }
+        } else if let blocks = content as? [[String: Any]] {
+            if blocks.contains(where: { $0["type"] as? String == "tool_result" }) { return [] }
+            let hasVisible = blocks.contains { b in
+                (b["type"] as? String == "text" && !((b["text"] as? String)?.isEmpty ?? true))
+                    || (b["type"] as? String == "image" && b["source"] != nil)
+            }
+            if !hasVisible { return [] }
+        } else {
+            return []
+        }
+        return Set([
+            normalizedUUID(obj["uuid"]),
+            normalizedUUID(obj["source_uuid"]),
+            normalizedUUID(obj["sourceUuid"]),
+        ].compactMap { $0 })
+    }
+
+    static func isMessageBytes(_ raw: Data.SubSequence) -> Bool {
+        guard raw.count > 20 else { return false }
+        if raw.range(of: userKey) != nil || raw.range(of: assistantKey) != nil ||
+           raw.range(of: userKeySpaced) != nil || raw.range(of: assistantKeySpaced) != nil {
+            return true
+        }
+        guard raw.range(of: queuedCommandKey) != nil,
+              let obj = (try? JSONSerialization.jsonObject(with: Data(raw))) as? [String: Any] else { return false }
+        return normalizeQueuedCommandAttachment(obj) != nil
+    }
+
+    /// 歷史批次前處理：驗證 JSON、將符合條件的 queued_command 轉成 type: "user"，並與同批／既有 type: "user" 以 source_uuid／uuid 去重。
+    static func prepareHistoryLines(
+        _ rawLines: [String],
+        existingUserUUIDs: Set<String> = [],
+        existingQueuedUUIDs: Set<String> = []
+    ) -> HistoryBatchResult {
+        var parsed: [[String: Any]] = []
+        parsed.reserveCapacity(rawLines.count)
+        for line in rawLines {
+            guard let data = line.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+            parsed.append(obj)
+        }
+
+        // 第一輪先收齊這批裡所有會顯示的 type: "user" UUID，避免 attachment 排在 user 前面時重複顯示。
+        var knownUserUUIDs = existingUserUUIDs
+        for obj in parsed where obj["type"] as? String == "user" {
+            knownUserUUIDs.formUnion(visibleUserUUIDs(in: obj))
+        }
+
+        var outLines: [String] = []
+        outLines.reserveCapacity(parsed.count)
+        var convertedIndices = Set<Int>()
+        var seenUserUUIDs = knownUserUUIDs
+        var seenQueuedUUIDs = existingQueuedUUIDs
+
+        for obj in parsed {
+            let type = obj["type"] as? String
+            if type == "attachment" {
+                guard let (record, uuids) = normalizeQueuedCommandAttachment(obj) else { continue }
+                if !uuids.isEmpty, (!uuids.isDisjoint(with: knownUserUUIDs) || !uuids.isDisjoint(with: seenQueuedUUIDs)) {
+                    continue
+                }
+                guard let encoded = try? JSONSerialization.data(withJSONObject: record),
+                      let encodedStr = String(data: encoded, encoding: .utf8) else { continue }
+                convertedIndices.insert(outLines.count)
+                outLines.append(encodedStr)
+                seenQueuedUUIDs.formUnion(uuids)
+                seenUserUUIDs.formUnion(uuids)
+                continue
+            }
+            if type == "user" {
+                let uIDs = visibleUserUUIDs(in: obj)
+                // 跨頁時若較新頁已由 queued_command 顯示過同一則訊息，較舊頁的回送 user 行不再重複顯示。
+                if !uIDs.isEmpty, !uIDs.isDisjoint(with: existingQueuedUUIDs) {
+                    continue
+                }
+                seenUserUUIDs.formUnion(uIDs)
+            }
+            guard let encoded = try? JSONSerialization.data(withJSONObject: obj),
+                  let encodedStr = String(data: encoded, encoding: .utf8) else { continue }
+            outLines.append(encodedStr)
+        }
+        return HistoryBatchResult(
+            lines: outLines,
+            seenUserUUIDs: seenUserUUIDs,
+            seenQueuedUUIDs: seenQueuedUUIDs,
+            convertedLineIndices: convertedIndices
+        )
+    }
+
+    /// 給純邏輯測試與 --dump-history-records 使用：走與 loadHistory／loadOlder 相同的讀取與去重管線。
+    static func dumpHistoryRecordsForTest(url: URL, limit: Int = 400, paged: Bool = false) -> [String: Any] {
+        func summarize(_ line: String, fromQueued: Bool) -> [String: Any]? {
+            guard let data = line.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+            let type = obj["type"] as? String ?? ""
+            let uuid = normalizedUUID(obj["uuid"]) ?? ""
+            let timestamp = obj["timestamp"] as? String ?? ""
+            var text = ""
+            var imageCount = 0
+            var imageMediaTypes: [String] = []
+            if let msg = obj["message"] as? [String: Any], let content = msg["content"] {
+                if let s = content as? String {
+                    text = s
+                } else if let blocks = content as? [[String: Any]] {
+                    var texts: [String] = []
+                    for b in blocks {
+                        switch b["type"] as? String {
+                        case "text":
+                            if let t = b["text"] as? String { texts.append(t) }
+                        case "image":
+                            imageCount += 1
+                            let mt = (b["source"] as? [String: Any])?["media_type"] as? String ?? ""
+                            imageMediaTypes.append(mt)
+                        default: break
+                        }
+                    }
+                    text = texts.joined(separator: "\n")
+                }
+            }
+            return [
+                "type": type,
+                "uuid": uuid,
+                "timestamp": timestamp,
+                "text": text,
+                "imageCount": imageCount,
+                "imageMediaTypes": imageMediaTypes,
+                "fromQueuedCommand": fromQueued,
+                "raw": obj,
+            ]
+        }
+
+        let reader = ChainReader([(url, "Claude")])
+        let safeLimit = max(1, limit)
+        var seenUserUUIDs = Set<String>()
+        var seenQueuedUUIDs = Set<String>()
+        var allSummaries: [[String: Any]] = []
+        var pages: [[String: Any]] = []
+        var pageIndex = 0
+        var hasMore = false
+
+        repeat {
+            let taken = reader.take(safeLimit, where: Self.isMessageBytes)
+            hasMore = reader.hasMore
+            let prepared = Self.prepareHistoryLines(taken, existingUserUUIDs: seenUserUUIDs, existingQueuedUUIDs: seenQueuedUUIDs)
+            seenUserUUIDs = prepared.seenUserUUIDs
+            seenQueuedUUIDs = prepared.seenQueuedUUIDs
+
+            var pageSummaries: [[String: Any]] = []
+            var pageUUIDs: [String] = []
+            for (idx, line) in prepared.lines.enumerated() {
+                guard let safe = Self.safeHistoryLine(line),
+                      let item = summarize(safe, fromQueued: prepared.convertedLineIndices.contains(idx)) else { continue }
+                pageSummaries.append(item)
+                if let u = item["uuid"] as? String, !u.isEmpty { pageUUIDs.append(u) }
+            }
+            if paged {
+                // loadOlder 往前讀的較舊頁會插在前面，維持整份紀錄舊到新順序。
+                allSummaries = pageSummaries + allSummaries
+                pages.append([
+                    "pageIndex": pageIndex,
+                    "count": pageSummaries.count,
+                    "hasMore": hasMore,
+                    "uuids": pageUUIDs,
+                ])
+                pageIndex += 1
+            } else {
+                allSummaries = pageSummaries
+                break
+            }
+        } while hasMore
+
+        var payload: [String: Any] = [
+            "count": allSummaries.count,
+            "hasMore": hasMore,
+            "records": allSummaries,
+            "seenUserUUIDs": seenUserUUIDs.sorted(),
+            "seenQueuedUUIDs": seenQueuedUUIDs.sorted(),
+        ]
+        if paged { payload["pages"] = pages }
+        return payload
     }
 
     /// 從紀錄檔尾巴往前讀：第一次讀最後 400 則，往上捲再接著往前讀 300 則（長對話幾百 MB，不整份掃）
     private var older: ChainReader?
     private let olderQueue = DispatchQueue(label: "AI 工作台 載入紀錄")
+    private var historySeenUserUUIDs = Set<String>()
+    private var historySeenQueuedUUIDs = Set<String>()
 
     private func loadHistory(docId: String?, _ done: @escaping () -> Void) {
         guard let web else { done(); return }
         let reader = ChainReader(session.allTranscripts)
         followOffset = reader.size
         followPartial = Data()
+        historySeenUserUUIDs.removeAll()
+        historySeenQueuedUUIDs.removeAll()
         let bangs = bangRecords
         guard reader.hasMore || !bangs.isEmpty else { done(); return }
         older = reader
@@ -2008,14 +2685,18 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
             let t0 = Date()
             let taken = reader.take(Self.historyLimit, where: Self.isMessageBytes)
             let more = reader.hasMore
-            let merged = self?.mergeBang(taken, records: bangs, hi: .distantFuture, more: more) ?? (lines: taken, lo: Date.distantPast)
-            let lines = merged.lines.compactMap(Self.safeHistoryLine)
+            let prepared = Self.prepareHistoryLines(taken)
+            let merged = self?.mergeBang(prepared.lines, records: bangs, hi: .distantFuture, more: more) ?? (lines: prepared.lines, lo: Date.distantPast)
+            let now = Date()
+            let lines = merged.lines.compactMap { Self.safeHistoryLine($0, annotateReplyTime: true, now: now) }
             let code = lines.isEmpty ? nil : "wb.history([" + lines.joined(separator: ",") + "])"
             let tPick = Date()
             DispatchQueue.main.async {
                 guard let self, let web, self.web === web, self.webDocId == docId else { return }
                 self.bangFloor = merged.lo
                 self.followOffset = reader.size
+                self.historySeenUserUUIDs = prepared.seenUserUUIDs
+                self.historySeenQueuedUUIDs = prepared.seenQueuedUUIDs
                 if let code {
                     self.sentAny = true
                     web.evaluateJavaScript(code) { [weak self, weak web] _, err in
@@ -2040,15 +2721,20 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
     private func loadOlder() {
         guard let reader = older else { js("wb.noMoreAbove()"); return }
         let bangs = bangRecords, hi = bangFloor
+        let existingUser = historySeenUserUUIDs, existingQueued = historySeenQueuedUUIDs
         olderQueue.async { [weak self] in
             let taken = reader.take(300, where: Self.isMessageBytes)
             let more = reader.hasMore
-            let merged = self?.mergeBang(taken, records: bangs, hi: hi, more: more) ?? (lines: taken, lo: Date.distantPast)
-            let lines = merged.lines.compactMap(Self.safeHistoryLine)
+            let prepared = Self.prepareHistoryLines(taken, existingUserUUIDs: existingUser, existingQueuedUUIDs: existingQueued)
+            let merged = self?.mergeBang(prepared.lines, records: bangs, hi: hi, more: more) ?? (lines: prepared.lines, lo: Date.distantPast)
+            let now = Date()
+            let lines = merged.lines.compactMap { Self.safeHistoryLine($0, annotateReplyTime: true, now: now) }
             let code = lines.isEmpty ? "wb.noMoreAbove()" : "wb.historyPrepend([" + lines.joined(separator: ",") + "], \(more))"
             DispatchQueue.main.async {
                 guard let self, self.older === reader else { return }
                 self.bangFloor = merged.lo
+                self.historySeenUserUUIDs.formUnion(prepared.seenUserUUIDs)
+                self.historySeenQueuedUUIDs.formUnion(prepared.seenQueuedUUIDs)
                 self.js(code)
             }
         }
@@ -2149,10 +2835,19 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         // 最後一行可能還沒寫完：留到下次
         if let last = chunk.lastIndex(of: 0x0a) {
             followPartial = chunk[(last + 1)...]
-            let lines = chunk[..<last].split(separator: 0x0a).compactMap { raw -> String? in
-                guard Self.isMessage(raw), (try? JSONSerialization.jsonObject(with: raw)) != nil else { return nil }
+            let rawLines = chunk[..<last].split(separator: 0x0a).compactMap { raw -> String? in
+                guard Self.isMessage(raw) else { return nil }
                 return String(data: raw, encoding: .utf8)
             }
+            let prepared = Self.prepareHistoryLines(
+                rawLines,
+                existingUserUUIDs: historySeenUserUUIDs,
+                existingQueuedUUIDs: historySeenQueuedUUIDs
+            )
+            historySeenUserUUIDs.formUnion(prepared.seenUserUUIDs)
+            historySeenQueuedUUIDs.formUnion(prepared.seenQueuedUUIDs)
+            let now = Date()
+            let lines = prepared.lines.compactMap { Self.safeHistoryLine($0, annotateReplyTime: true, now: now) }
             if !lines.isEmpty { js("wb.historyAppend([" + lines.joined(separator: ",") + "])") }
         } else {
             followPartial = chunk
@@ -2191,12 +2886,13 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
 
     /// 在這格裡點了輸入框以外（對話內容）：輸入框失效。點在輸入框、縮圖、按鈕、/ 選單上不算
     /// 每次點擊加一：點了對話內容又馬上點回輸入框時，前一次排好的「把焦點交給網頁」要作廢
-    private var clickGeneration = 0
+    private(set) var clickGeneration = 0
     /// 探針只在隔離視窗收結果；正式執行時為 nil。
     var focusPlainClickProbeCompletion: ((Bool, String) -> Void)?
     func clickedInside(_ e: NSEvent) {
         clickGeneration += 1
         let gen = clickGeneration
+        if let lab = codeLab, !lab.isHidden, lab.bounds.contains(lab.convert(e.locationInWindow, from: nil)) { return }
         let inBar = inputBar.bounds.contains(inputBar.convert(e.locationInWindow, from: nil))
         let inMenu = !inputBar.slash.isHidden && inputBar.slash.bounds.contains(inputBar.slash.convert(e.locationInWindow, from: nil))
         guard !inBar, !inMenu else { return }
@@ -2212,6 +2908,14 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
         guard codeLab != nil, !inputBar.isLocked, let w = window,
               Self.allowPlainClickFocus(NSApp.isActive, w.isKeyWindow) else { return false }
         clickGeneration += 1      // 取消 clickedInside 排定的「把焦點交回對話網頁」
+        return focusInput()
+    }
+
+    @discardableResult
+    private func focusInputAfterQuoteAdd() -> Bool {
+        guard !inputBar.isLocked, let w = window,
+              Self.allowPlainClickFocus(NSApp.isActive, w.isKeyWindow) else { return false }
+        clickGeneration += 1
         return focusInput()
     }
 

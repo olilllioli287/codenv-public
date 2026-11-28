@@ -29,6 +29,7 @@ final class ChatSession {
     var conversationTag: String?
     /// 模型已經知道的聊天室名稱（沒帶過是 nil）。Claude 開程序時用 --append-system-prompt 帶，其他家和改名之後在下一則訊息後面附一行（ChatPane.send），送出成功才記
     var announcedName: String?
+    private var announcedUnattended = false
     static let nameMarker = "〔codenv 聊天室名稱〕"
     /// 給模型的一句話（不用 L()：這是提示詞）。要它被問到直接照答，不要依內容編
     static func nameNote(_ name: String, topic: String? = nil) -> String {
@@ -121,6 +122,11 @@ final class ChatSession {
     var onCommands: (([SlashCommand]) -> Void)?
     var onModel: ((String) -> Void)?
     var onEffortNotice: ((String) -> Void)?
+    static func claudePermissionArguments(permissionMode: String?, generalDefault: String?, extraArgs: [String] = []) -> [String] {
+        guard let mode = permissionMode ?? generalDefault, !extraArgs.contains("--permission-mode") else { return [] }
+        return ["--permission-mode", mode]
+    }
+
     /// 權限模式（default、acceptEdits、plan、auto）；nil＝照設定頁。Claude 回報換了（例如計畫通過後離開 plan）也會通知
     var permissionMode: String?
     /// Claude 包在 nono 沙盒裡跑（NonoSandbox.swift）；下次開程序才生效
@@ -332,6 +338,14 @@ final class ChatSession {
         return fam.prefix(1).uppercased() + fam.dropFirst() + (ver.isEmpty ? "" : " " + ver)
     }
 
+    /// 解析本次啟動 agy 實際傳給 `--model` 的參數，於執行期最後一道防線將殘留的舊 Argon 轉成對應 Carbon。
+    var resolvedAgyLaunchModel: String? {
+        guard let m = agyModel else { return nil }
+        let effectiveModel = AgyBridge.carbonModel(forLegacyArgon: m) ?? m
+        let effectiveEffort = effectiveModel != m ? AgyBridge.sanitizedEffort(for: effectiveModel, effort: effort) : effort
+        return AgyBridge.resolve(effectiveModel, effort: effectiveEffort)
+    }
+
     @discardableResult
     func start() -> Bool {
         if isRunning, agy?.requiresRestart == true { terminate() }
@@ -344,9 +358,14 @@ final class ChatSession {
         }
         let id = claudeSession.uuidString.lowercased()
         announcedName = nil      // 新的程序還沒聽過名字（Claude 下面用系統提示帶；其他家等第一則訊息附）
+        announcedUnattended = false
         // Gemini（agy）：另一套參數，沒有 --name、--debug-file、Artifact 這些 claude 才認得的
         if let m = agyModel {
-            let run = AgyBridge.resolve(m, effort: effort)
+            let effectiveModel = AgyBridge.carbonModel(forLegacyArgon: m) ?? m
+            let effectiveEffort = effectiveModel != m ? AgyBridge.sanitizedEffort(for: effectiveModel, effort: effort) : effort
+            if effectiveModel != m { agyModel = effectiveModel }
+            if effectiveEffort != effort { effort = effectiveEffort }
+            let run = AgyBridge.resolve(effectiveModel, effort: effectiveEffort)
             let args = AgyBridge.arguments(model: run, mode: permissionMode ?? Prefs.shared.permissionMode,
                                            conversation: AgyBridge.conversation(for: claudeSession))
             // 系統說沒網路就先不開 agy（不然它會開瀏覽器登入頁）；只看已知狀態，不卡主執行緒。ChatPane 送出前已經擋過一次
@@ -475,18 +494,21 @@ final class ChatSession {
         // 名字也放進系統提示（不進紀錄檔、不會出現在泡泡）：--resume 也每次重帶；改名後改在下一則訊息附一行
         let role = roleProvider?()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let protectsSharedMemory = Prefs.shared.childMemoryWriteGuard && !(isCommanderChatProvider?() ?? false)
-        if (!shownName.isEmpty || !role.isEmpty || protectsSharedMemory), !Self.extraArgs.contains("--append-system-prompt") {
+        if !Self.extraArgs.contains("--append-system-prompt") {
             var notes = [shownName.isEmpty ? "" : Self.nameNote(shownName, topic: currentTopic), role].filter { !$0.isEmpty }
             if protectsSharedMemory { notes.append(Self.memoryDraftInstruction(for: shownName)) }
+            let unattendedCtrl = UnattendedModeController.shared
+            notes.append(UnattendedModeStore.startupSystemPromptNote(mode: unattendedCtrl.mode, stateFilePath: unattendedCtrl.stateFile.path))
             let note = notes.joined(separator: "\n\n")
             args += ["--append-system-prompt", note]
+            announcedUnattended = true
             if !shownName.isEmpty { announcedName = Self.nameKey(shownName, currentTopic) }
         }
         // 除錯紀錄（設定裡打開）：一個 claude 一個檔，查 MCP 斷線等問題用
         if Prefs.shared.claudeDebugLog, !Self.extraArgs.contains("--debug-file"), let f = Self.debugLogPath(name: shownName.isEmpty ? String(id.prefix(8)) : shownName) {
             args += ["--debug-file", f]
         }
-        if let mode = permissionMode ?? Prefs.shared.permissionMode, !Self.extraArgs.contains("--permission-mode") { args += ["--permission-mode", mode] }
+        args += Self.claudePermissionArguments(permissionMode: permissionMode, generalDefault: Prefs.shared.permissionMode, extraArgs: Self.extraArgs)
         // 每段對話獨立帶 --settings：compact-guard hooks、本聊天室的共用記憶限制，或兩者皆有。
         if !Self.extraArgs.contains("--settings"),
            let s = Self.claudeSettingsPath(conversationID: conversationTag ?? id,
@@ -597,6 +619,8 @@ final class ChatSession {
             if let i = kv.firstIndex(of: "=") { env[String(kv[..<i])] = String(kv[kv.index(after: i)...]) }
         }
         if let t = conversationTag { env["CODENV_CONVERSATION"] = t }
+        // 所有子程序引擎（Claude／Agy／Codex／Copilot）統一帶無人看管狀態檔路徑（絕不影響權限邊界）
+        env["CODENV_UNATTENDED_FILE"] = UnattendedModeController.shared.stateFile.path
         // 隔離測試的假 Claude 也要寫到 --claude-home 指定的暫存紀錄資料夾。
         if Self.testClaude != nil {
             env["AI_WORKBENCH_TEST_CWD"] = directory
@@ -688,39 +712,75 @@ final class ChatSession {
 
     /// 送出使用者的訊息（文字＋圖片 PNG/JPEG）。uuid 用來對回 Claude 讀進去的那份回送；
     /// now：Claude 還在做的話叫它停下目前這一步、先讀這則（終端機的 ⌃ Enter）
+    /// outboxAlreadyPersisted：派工 Step 1 已先落盤 outbox，略過二次 append 避開 fileWriteFileExists。
+    /// onBeforeWrite：Step 3b 送出邊界（落盤 sending）在寫入任何位元組至引擎之前呼叫；回傳 false 時中止送出。
     @discardableResult
-    func send(text: String, images: [(data: Data, mediaType: String)], uuid: String, now: Bool = false, displayText: String? = nil, quotes: [MessageQuote] = [], filePaths: [String] = [], imageDrafts: [DraftPersistence.Image] = [], deliveryTimeout: TimeInterval? = 60, onDelivery: ((Bool) -> Void)? = nil) -> Bool {
+    func send(
+        text: String,
+        images: [(data: Data, mediaType: String)],
+        uuid: String,
+        now: Bool = false,
+        displayText: String? = nil,
+        quotes: [MessageQuote] = [],
+        filePaths: [String] = [],
+        imageDrafts: [DraftPersistence.Image] = [],
+        deliveryTimeout: TimeInterval? = 60,
+        onDelivery: ((Bool) -> Void)? = nil,
+        outboxAlreadyPersisted: Bool = false,
+        preassembledWireText: String? = nil,
+        preassembledNameNoteKey: String? = nil,
+        onBeforeWrite: (() -> Bool)? = nil
+    ) -> Bool {
         guard start() else { return false }
         let uuid = uuid.lowercased()   // 寄件匣、unacked、回送比對、插話一律小寫（呼叫端現在都給小寫，這裡保險）
         let wasBusy = status != .idle
         // 聊天室名稱：模型還不知道這個名字（第一則、或剛改名）才在後面附一行，之後不重複。
         // 開程序時 Claude 已用系統提示帶過（start 會記 announcedName）；斜線指令後面不能接字；Apple 和本機模型每次組系統提示時直接帶名字
         let original = text
-        var text = text
-        let nameNote = text.hasPrefix("/") || appleModel != nil || mlxModel != nil ? nil : pendingNameNote()
-        if let n = nameNote { text += "\n\n" + n.note }
+        var text = preassembledWireText ?? text
+        let nameNote: (note: String, name: String)?
+        var attachedUnattendedNote = false
+        if preassembledWireText != nil {
+            nameNote = nil
+        } else {
+            nameNote = text.hasPrefix("/") || appleModel != nil || mlxModel != nil ? nil : pendingNameNote()
+            if let n = nameNote { text += "\n\n" + n.note }
+            if !announcedUnattended, !text.hasPrefix("/"), appleModel == nil, mlxModel == nil {
+                let unattendedCtrl = UnattendedModeController.shared
+                if unattendedCtrl.mode == .unattended {
+                    text += "\n\n" + UnattendedModeStore.startupSystemPromptNote(mode: unattendedCtrl.mode, stateFilePath: unattendedCtrl.stateFile.path)
+                    attachedUnattendedNote = true
+                }
+            }
+        }
         var content: [[String: Any]] = images.map {
             ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.data.base64EncodedString()]]
         }
         if !text.isEmpty { content.append(["type": "text", "text": text]) }
         guard !content.isEmpty else { return false }
-        do {
-            // 先保存送出快照，再交給任何後端；讀不懂既有寄件匣時 append 會拋錯，不能覆蓋原檔。
-            // 沒有寄件匣（沒有對話編號的格子）：照舊直接送，不要整個聊天室送不出去（agy Sonnet 11/6）
-            if let outboxPersistence {
-                do {
-                    try outboxPersistence.append(id: uuid, text: displayText ?? original, wireText: text, quotes: quotes,
-                                                 filePaths: filePaths, images: images, transcriptURLs: allTranscripts.map(\.url), imageDrafts: imageDrafts)
-                } catch where outboxPersistence.isUnreadable {
-                    // 既有寄件匣讀不懂（壞檔、資料夾搬家後路徑對不上）：原檔改名留著，開新的一份再存，不卡死送出
-                    try outboxPersistence.quarantine()
-                    onOutboxError?(L("舊的寄件匣讀不懂，已改名保留（outbox 資料夾裡的 .bad 檔），這則照常送出。"))
-                    try outboxPersistence.append(id: uuid, text: displayText ?? original, wireText: text, quotes: quotes,
-                                                 filePaths: filePaths, images: images, transcriptURLs: allTranscripts.map(\.url), imageDrafts: imageDrafts)
+        if !outboxAlreadyPersisted {
+            do {
+                // 先保存送出快照，再交給任何後端；讀不懂既有寄件匣時 append 會拋錯，不能覆蓋原檔。
+                // 沒有寄件匣（沒有對話編號的格子）：照舊直接送，不要整個聊天室送不出去（agy Sonnet 11/6）
+                if let outboxPersistence {
+                    do {
+                        try outboxPersistence.append(id: uuid, text: displayText ?? original, wireText: text, quotes: quotes,
+                                                     filePaths: filePaths, images: images, transcriptURLs: allTranscripts.map(\.url), imageDrafts: imageDrafts)
+                    } catch where outboxPersistence.isUnreadable {
+                        // 既有寄件匣讀不懂（壞檔、資料夾搬家後路徑對不上）：原檔改名留著，開新的一份再存，不卡死送出
+                        try outboxPersistence.quarantine()
+                        onOutboxError?(L("舊的寄件匣讀不懂，已改名保留（outbox 資料夾裡的 .bad 檔），這則照常送出。"))
+                        try outboxPersistence.append(id: uuid, text: displayText ?? original, wireText: text, quotes: quotes,
+                                                     filePaths: filePaths, images: images, transcriptURLs: allTranscripts.map(\.url), imageDrafts: imageDrafts)
+                    }
                 }
+            } catch {
+                onOutboxError?(L("寄件匣存不進去，這則沒有送出。輸入已保留，請檢查磁碟或權限後再試。"))
+                return false
             }
-        } catch {
-            onOutboxError?(L("寄件匣存不進去，這則沒有送出。輸入已保留，請檢查磁碟或權限後再試。"))
+        }
+        // Step 3b：在寫入任何位元組給引擎前落盤送出邊界；失敗表示尚未送出，直接中止交由呼叫端回滾。
+        if let onBeforeWrite, !onBeforeWrite() {
             return false
         }
         // 本機／Apple 會在 write 裡同步回送，必須先登記，不能在回送後才加入 unacked。
@@ -745,7 +805,12 @@ final class ChatSession {
             emit(["type": "result", "subtype": "error_during_execution", "is_error": true, "result": L("訊息沒有送到（Claude 剛好結束了），請再送一次。")])
             return false
         }
-        if let n = nameNote { announcedName = n.name }
+        if preassembledWireText != nil {
+            if let key = preassembledNameNoteKey { announcedName = key }
+        } else if let n = nameNote {
+            announcedName = n.name
+        }
+        if attachedUnattendedNote { announcedUnattended = true }
         // ⌃ Enter：不看 status 決定送不送（它可能慢一拍，以為閒著就只會排隊）；真的閒著 claude 會回 nothing_waiting，沒影響。
         // 本來就閒著的不重試（訊息會直接被讀，只是要等幾秒才回送）
         if now { sendNow(uuid, tries: wasBusy ? 0 : 5) }
@@ -1151,7 +1216,8 @@ final class ChatSession {
                 }
                 if let retry = agy.takeRetryRequest() { scheduleAgyRetry(agy, retry) }
             } else if let codex { codex.incoming(obj) } else if let copilot { copilot.incoming(obj) } else {
-                let (event, _) = terminalTurnTracker.observe(obj)
+                let (observed, _) = terminalTurnTracker.observe(obj)
+                let event = ReplyTimeFormat.stampLiveResult(observed)
                 let eventLine = (try? JSONSerialization.data(withJSONObject: event)).flatMap { String(data: $0, encoding: .utf8) } ?? line
                 if swallowRename(event) { track(event); if let n = pendingName, status == .idle, silentRenames == 0 { sendRename(n) }; continue }
                 track(event); onLine?(eventLine, event)
@@ -1163,7 +1229,8 @@ final class ChatSession {
 
     /// 自己做出來的事件（agy 翻好的）交給畫面，跟 claude 吐的一樣處理
     private func emit(_ raw: [String: Any]) {
-        let (obj, _) = terminalTurnTracker.observe(raw)
+        let (observed, _) = terminalTurnTracker.observe(raw)
+        let obj = ReplyTimeFormat.stampLiveResult(observed)
         guard let d = try? JSONSerialization.data(withJSONObject: obj), let line = String(data: d, encoding: .utf8) else { return }
         if mlx != nil || apple != nil, obj["type"] as? String != "stream_event" { Self.log?.write(Data("← ".utf8) + d + Data([0x0a])) }
         track(obj)
@@ -1270,7 +1337,25 @@ final class ChatSession {
 
 /// 權限模式循環：bypassPermissions 放在一般模式之後，選取時另行確認。
 enum PermissionMode {
-    enum Engine: String { case claude, codex, agy, copilot }
+    enum Engine: String, CaseIterable {
+        case claude, codex, agy, copilot
+
+        static let settingOrder: [Engine] = [.claude, .codex, .copilot, .agy]
+
+        var displayName: String {
+            switch self {
+            case .claude: return "Claude"
+            case .codex: return "Codex"
+            case .copilot: return "Copilot"
+            case .agy: return "agy"
+            }
+        }
+    }
+
+    static let knownModes: Set<String> = ["plan", "default", "acceptEdits", "auto", "bypassPermissions"]
+    static let allowedCommanderDefaultModes: Set<String> = ["default", "auto", "bypassPermissions"]
+
+    static func isValidMode(_ mode: String) -> Bool { knownModes.contains(mode) }
 
     /// 聊天室的模型分類 → 權限引擎（只有這四種有權限模式）
     static func engine(category: String) -> Engine? { Engine(rawValue: category) }
@@ -1278,6 +1363,50 @@ enum PermissionMode {
     /// Copilot 與 agy 的 auto 實際行為是「全部放行」（含任意指令、寫專案外），不是 Codex／Claude 那種「自動」，顯示成「全都不問」
     static func isSilentAuto(engine: Engine, mode: String) -> Bool {
         mode == "auto" && (engine == .agy || engine == .copilot)
+    }
+
+    /// 該引擎在此模式下是否為「放行一切」（設定頁切換前都必須跳確認視窗）。
+    static func isFullBypass(engine: Engine, mode: String) -> Bool {
+        mode == "bypassPermissions" || isSilentAuto(engine: engine, mode: mode)
+    }
+
+    /// 一般新聊天室預設（Prefs.permissionMode）的有效模式：無效或 nil 收緊為 "default"。
+    static func effectiveGeneralDefault(_ generalDefault: String?) -> String {
+        guard let generalDefault, isValidMode(generalDefault) else { return "default" }
+        return generalDefault
+    }
+
+    /// 聊天室的有效權限（§10.1）：存檔非 nil 且有效用存檔值，存檔 nil 走一般預設，無法辨識收緊為 "default"。
+    static func effectiveMode(stored: String?, generalDefault: String?) -> String {
+        if let stored { return isValidMode(stored) ? stored : "default" }
+        return effectiveGeneralDefault(generalDefault)
+    }
+
+    /// 同引擎權限寬鬆度排序（§10.2）：
+    /// - Claude／Codex：plan(0) < default(1) < acceptEdits(2) < auto(3) < bypassPermissions(4)
+    /// - Copilot／agy：plan(0) < default(1) < acceptEdits(2) < auto(3) == bypassPermissions(3)
+    static func rank(engine: Engine, mode: String) -> Int? {
+        switch mode {
+        case "plan": return 0
+        case "default": return 1
+        case "acceptEdits": return 2
+        case "auto": return 3
+        case "bypassPermissions": return (engine == .copilot || engine == .agy) ? 3 : 4
+        default: return nil
+        }
+    }
+
+    /// 共用確認視窗標題、內文與確認鈕（ChatPane 與 SettingsPages 共用）。
+    static func confirmTitle(engine: Engine, mode: String) -> String {
+        isSilentAuto(engine: engine, mode: mode) ? L("開啟「全都不問」？") : L("開啟「全部不問」？")
+    }
+
+    static func confirmMessage(engine: Engine, mode: String) -> String {
+        isSilentAuto(engine: engine, mode: mode) ? confirmText : bypassConfirmText(engineName: engine.displayName)
+    }
+
+    static func confirmButtonTitle(engine: Engine, mode: String) -> String {
+        isSilentAuto(engine: engine, mode: mode) ? L("全都不問") : L("全部不問")
     }
 
     /// 不帶符號的模式名稱（資訊卡、codenv-todo 輸出用）
@@ -1339,6 +1468,93 @@ enum PermissionMode {
         default: return L("權限模式：依目前引擎設定")
         }
     }
+}
+
+/// 沿用權限時的舊格快照（與 Store 解耦，讓純函式可直接以矩陣單測驗證）。
+struct PermissionPredecessor: Equatable {
+    let title: String
+    let modelCategory: String
+    let permissionMode: String?
+
+    init(title: String, modelCategory: String, permissionMode: String?) {
+        self.title = title
+        self.modelCategory = modelCategory
+        self.permissionMode = permissionMode
+    }
+
+    init(_ conversation: Conversation) {
+        self.title = conversation.title
+        self.modelCategory = conversation.modelCategory
+        self.permissionMode = conversation.permissionMode
+    }
+}
+
+/// `resolveNewChatPermission` 回傳值：`mode` 一律是明確有效字串（絕不為 nil），`source` 供 JSON 回傳、CLI 顯示與 EventLog 共用。
+struct ResolvedChatPermission: Equatable {
+    let mode: String
+    let source: String
+}
+
+/// 總指揮新建（`codenv-todo new`）與交接（`codenv-todo handoff`）單一權限決策函式（規格 §4、§6、§10）：
+/// - 回傳的 `mode` 一律為明確字串（截斷 `ChatSession` 的 `?? Prefs.permissionMode` fallback）。
+/// - 同引擎沿用：直接取舊格有效權限（舊格 nil 先轉有效值再明確寫入；絕不與預設取較寬）；舊格值無法辨識則收緊為 `"default"`。
+/// - 跨引擎沿用：不沿用舊格，套用新引擎設定預設值，來源標 `"引擎不同，用預設"`。
+/// - 無舊格或舊格非四引擎（local／apple）：套用新引擎設定預設值（預設為 default 且無放寬時來源標 `"每次都問"`）。
+func resolveNewChatPermission(
+    engine: PermissionMode.Engine,
+    predecessor: PermissionPredecessor?,
+    engineDefault: String?,
+    generalDefault: String?
+) -> ResolvedChatPermission {
+    func resolveDefault(crossEngine: Bool) -> ResolvedChatPermission {
+        let mode: String
+        let followGeneral: Bool
+        if let engineDefault {
+            mode = PermissionMode.allowedCommanderDefaultModes.contains(engineDefault) ? engineDefault : "default"
+            followGeneral = false
+        } else {
+            mode = PermissionMode.effectiveGeneralDefault(generalDefault)
+            followGeneral = true
+        }
+        if crossEngine {
+            return ResolvedChatPermission(mode: mode, source: "引擎不同，用預設")
+        }
+        if mode == "default" {
+            return ResolvedChatPermission(mode: "default", source: "每次都問")
+        }
+        if followGeneral {
+            return ResolvedChatPermission(mode: mode, source: "預設（跟一般新聊天室）")
+        }
+        return ResolvedChatPermission(mode: mode, source: "預設")
+    }
+
+    guard let predecessor,
+          let oldEngine = PermissionMode.engine(category: predecessor.modelCategory) else {
+        return resolveDefault(crossEngine: false)
+    }
+
+    if oldEngine != engine {
+        return resolveDefault(crossEngine: true)
+    }
+
+    let trimmedTitle = predecessor.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let oldTitle = trimmedTitle.isEmpty ? "舊格" : trimmedTitle
+
+    if let stored = predecessor.permissionMode {
+        guard PermissionMode.isValidMode(stored) else {
+            return ResolvedChatPermission(mode: "default", source: "沿用舊格（\(oldTitle)：值無法辨識，用最嚴）")
+        }
+        let source = PermissionMode.isSilentAuto(engine: engine, mode: stored)
+            ? "沿用舊格（\(oldTitle)，全都不問）"
+            : "沿用舊格（\(oldTitle)）"
+        return ResolvedChatPermission(mode: stored, source: source)
+    }
+
+    let effectiveOld = PermissionMode.effectiveGeneralDefault(generalDefault)
+    let source = PermissionMode.isSilentAuto(engine: engine, mode: effectiveOld)
+        ? "沿用舊格（\(oldTitle)，全都不問）"
+        : "沿用舊格（\(oldTitle)）"
+    return ResolvedChatPermission(mode: effectiveOld, source: source)
 }
 
 /// 模型選單的一項（Claude 啟動時回報的清單）

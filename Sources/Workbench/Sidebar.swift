@@ -24,6 +24,8 @@ struct SidebarActions {
     var schedule: (UUID) -> Void = { _ in }
     /// 右鍵「在沙盒裡跑（nono）」開關
     var toggleSandbox: (UUID) -> Void = { _ in }
+    /// 私人版「回報 codenv 問題進看板」（BugReport.swift）
+    var reportBug: () -> Void = {}
 }
 
 struct SidebarView: View {
@@ -59,7 +61,7 @@ struct SidebarView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            IconRail(mode: Binding(get: { store.area }, set: { store.switchArea($0) }), openSettings: actions.openSettings, toggleCollab: actions.toggleCollab)
+            IconRail(mode: Binding(get: { store.area }, set: { store.switchArea($0) }), openSettings: actions.openSettings, toggleCollab: actions.toggleCollab, reportBug: actions.reportBug)
             Divider().opacity(0.4)
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
@@ -67,6 +69,9 @@ struct SidebarView: View {
                     Text(mode == "codelab" ? "codelab" : "codenv").font(InterfaceFont.swiftUIFont(size: 20 * s, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.7)
                     Spacer()
+                    if mode != "codelab" {
+                        UnattendedModePill()
+                    }
                     // 收起側欄的按鈕拿掉了：只靠 F3（或選單的 ⌃ ⌘ S）
                 }
                 .padding(.horizontal, 16)
@@ -154,8 +159,8 @@ struct SidebarView: View {
                     .padding(.bottom, 16)
                 }
                 }
-                // 最下面固定一塊（用量剩餘＋記憶體）：兩區、兩種清單模式都在
-                SidebarFooter()
+                // 最下面固定一塊全機活動摘要：兩區、兩種清單模式都在
+                SidebarFooter(store: store)
             }
         }
         .frame(minWidth: 250)
@@ -235,7 +240,7 @@ struct SidebarView: View {
                         let interrupted = chiefInterrupted || InterruptedIndicatorPresentation.aggregate(covered, archived: store.isArchived)
                         CommanderRow(name: session.name,
                                      chief: session.chief.flatMap { store.conversation($0)?.title } ?? L("尚未指定總指揮聊天室"),
-                                     count: covered.count, running: commanderIsRunning(covered, activeIDs: activeIDs), working: covered.contains { store.status[$0.id] == .working }, interrupted: interrupted, selected: store.currentSession == session.id) {
+                                     count: covered.count, running: commanderIsRunning(covered, activeIDs: activeIDs), working: covered.contains { store.status[$0.id] == .working }, interrupted: interrupted, nameColor: session.nameColor, probeSessionID: session.id, selected: store.currentSession == session.id) {
                             store.scope = nil
                             store.selectSession(session.id)
                             if let shown = store.selected { store.clearInterrupted(shown) }
@@ -249,11 +254,12 @@ struct SidebarView: View {
                     if !others.isEmpty {
                         sectionHeader(L("其他版面")).padding(.top, 8)
                         ForEach(others) { session in
-                            CommanderRow(name: session.name, selected: store.currentSession == session.id) {
+                            CommanderRow(name: session.name, nameColor: session.nameColor, probeSessionID: session.id, selected: store.currentSession == session.id) {
                                 store.scope = nil
                                 store.selectSession(session.id)
                                 if let shown = store.selected { store.clearInterrupted(shown) }
                             }
+                            .contextMenu { otherLayoutMenu(session) }
                         }
                     }
                 }
@@ -284,6 +290,7 @@ struct SidebarView: View {
         Button(L("改名")) { renamingCommander = session; commanderRenameText = session.name }
         Button(L("刪除總指揮…"), role: .destructive) { deletingCommander = session }
         Divider()
+        nameColorMenu(session)
         Menu(L("總指揮類型")) {
             let inferred = store.inferredKind(session)
             Button((session.commanderKind == nil ? "✓ " : "") + L("自動（依群組：\(inferred == "multi" ? L("多個子專案") : L("單一專案"))）")) { store.setCommanderKind(session.id, nil) }
@@ -307,6 +314,24 @@ struct SidebarView: View {
                 }, set: { included in
                     store.setCommanderGroup(session.id, group: g.id, included: included)
                 }))
+            }
+        }
+    }
+
+    /// 「其他版面」列專屬右鍵選單：只提供「名稱顏色」，不露出刪除總指揮等總指揮專屬項目。
+    @ViewBuilder
+    private func otherLayoutMenu(_ session: SessionLayout) -> some View {
+        nameColorMenu(session)
+    }
+
+    @ViewBuilder
+    private func nameColorMenu(_ session: SessionLayout) -> some View {
+        Menu(L("名稱顏色")) {
+            let items = CommanderRowMenuSpec.colorItems(currentKey: session.nameColor)
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                Button((item.checked ? "✓ " : "") + item.title) {
+                    store.setSessionNameColor(session.id, item.key)
+                }
             }
         }
     }
@@ -708,44 +733,168 @@ private struct InterruptedRing: View {
     }
 }
 
-/// 總指揮列：名稱、聊天室副標、涵蓋數量與程序燈號；一般版面只顯示名稱
-private struct CommanderRow: View {
+private struct CommanderRowMetricsPreferenceKey: PreferenceKey {
+    static var defaultValue = CommanderRowLayoutMetrics()
+    static func reduce(value: inout CommanderRowLayoutMetrics, nextValue: () -> CommanderRowLayoutMetrics) {
+        let next = nextValue()
+        if let m = next.layoutMode { value.layoutMode = m }
+        if let f = next.rowFrame { value.rowFrame = f }
+        if let f = next.nameFrame { value.nameFrame = f }
+        if let f = next.chiefFrame { value.chiefFrame = f }
+        if let f = next.countFrame { value.countFrame = f }
+        if let f = next.indicatorFrame { value.indicatorFrame = f }
+        if let w = next.chiefAvailableWidth { value.chiefAvailableWidth = w }
+    }
+}
+
+/// 總指揮列：名稱、聊天室副標、涵蓋數量與程序燈號；一般版面只顯示名稱。
+/// 寬度夠時維持一行（壓扁偏好），放不下完整名稱＋副標＋數量時自動改為兩行。
+struct CommanderRow: View {
     @Environment(\.uiScale) private var s
+    @Environment(\.commanderRowProbe) private var probe
     let name: String
     var chief: String? = nil
     var count: Int? = nil
     var running = false
     var working = false       // 涵蓋的聊天室有在工作中：綠點呼吸閃爍
     var interrupted = false   // 總指揮自己或任一未封存子聊天室在休眠時被中斷
+    var nameColor: String? = nil
+    var probeSessionID: UUID? = nil
     let selected: Bool
     var action: () -> Void
     @State private var hover = false
 
+    private var nameForegroundColor: Color {
+        CommanderNameColor.resolvedColor(for: nameColor)
+    }
+
+    private var indicatorState: String {
+        InterruptedIndicatorPresentation.commander(working: working, interrupted: interrupted, running: running)
+    }
+
+    private var indicatorWidth: CGFloat {
+        indicatorState == "interrupted" ? InterruptedIndicatorPresentation.diameter * s : 6 * s
+    }
+
+    @ViewBuilder
+    private var indicatorSymbol: some View {
+        if indicatorState == "working" {
+            PulseDot(color: .green, size: 6 * s)
+        } else if indicatorState == "interrupted" {
+            InterruptedRing()
+        } else {
+            Circle()
+                .fill(running ? Color.green : Color(nsColor: Theme.secondaryTextColor).opacity(0.35))
+                .frame(width: 6 * s, height: 6 * s)
+        }
+    }
+
+    @ViewBuilder
+    private func countLabel(_ value: Int) -> some View {
+        Text("\(value)")
+            .font(InterfaceFont.swiftUIFont(size: 11 * s))
+            .monospacedDigit()
+            .foregroundStyle(Color(nsColor: Theme.secondaryTextColor))
+            .lineLimit(1)
+            .fixedSize()
+            .background(probeReader { frame in CommanderRowLayoutMetrics(countFrame: frame) })
+    }
+
+    @ViewBuilder
+    private func probeReader(_ make: @escaping (CGRect) -> CommanderRowLayoutMetrics) -> some View {
+        if probe != nil && probeSessionID != nil {
+            GeometryReader { g in
+                Color.clear.preference(key: CommanderRowMetricsPreferenceKey.self, value: make(g.frame(in: .named("commander-row"))))
+            }
+        }
+    }
+
     var body: some View {
         HStack {
-            // 名稱和總指揮聊天室同一行，列高約 22 點
-            HStack(spacing: 7 * s) {
+            // 燈號放在 ViewThatFits 外面（外層 HStack(alignment: .top)），並垂直置中於第一行名稱高度
+            HStack(alignment: .top, spacing: 7 * s) {
                 if chief != nil {
-                    if InterruptedIndicatorPresentation.commander(working: working, interrupted: interrupted, running: running) == "working" { PulseDot(color: .green, size: 6 * s) }
-                    else if InterruptedIndicatorPresentation.commander(working: working, interrupted: interrupted, running: running) == "interrupted" { InterruptedRing() }
-                    else { Circle().fill(running ? Color.green : Color(nsColor: Theme.secondaryTextColor).opacity(0.35)).frame(width: 6 * s, height: 6 * s) }
+                    Text("A")
+                        .font(InterfaceFont.swiftUIFont(size: 13 * s, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .hidden()
+                        .frame(width: indicatorWidth)
+                        .overlay {
+                            indicatorSymbol
+                                .background(probeReader { frame in CommanderRowLayoutMetrics(indicatorFrame: frame) })
+                        }
                 }
-                Text(name).font(InterfaceFont.swiftUIFont(size: 13 * s, weight: .semibold)).lineLimit(1).layoutPriority(1)
                 if let chief {
-                    Text(chief).font(InterfaceFont.swiftUIFont(size: 11 * s)).foregroundStyle(Color(nsColor: Theme.secondaryTextColor)).lineLimit(1).truncationMode(.tail)
+                    ViewThatFits(in: .horizontal) {
+                        // 一行分支：名稱與副標皆以完整寬度參與判斷，放得下時維持單行壓扁呈現
+                        HStack(spacing: 7 * s) {
+                            Text(name)
+                                .font(InterfaceFont.swiftUIFont(size: 13 * s, weight: .semibold))
+                                .foregroundStyle(nameForegroundColor)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .background(probeReader { frame in CommanderRowLayoutMetrics(layoutMode: "single-line", nameFrame: frame) })
+                            Text(chief)
+                                .font(InterfaceFont.swiftUIFont(size: 11 * s))
+                                .foregroundStyle(Color(nsColor: Theme.secondaryTextColor))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .background(probeReader { frame in CommanderRowLayoutMetrics(chiefFrame: frame, chiefAvailableWidth: frame.width) })
+                            Spacer(minLength: 4)
+                            if let count { countLabel(count) }
+                        }
+                        // 兩行分支：第一行名稱＋數量，第二行副標自然對齊名稱左緣
+                        VStack(alignment: .leading, spacing: 2 * s) {
+                            HStack(spacing: 7 * s) {
+                                Text(name)
+                                    .font(InterfaceFont.swiftUIFont(size: 13 * s, weight: .semibold))
+                                    .foregroundStyle(nameForegroundColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .background(probeReader { frame in CommanderRowLayoutMetrics(layoutMode: "two-line", nameFrame: frame) })
+                                Spacer(minLength: 4)
+                                if let count { countLabel(count) }
+                            }
+                            Text(chief)
+                                .font(InterfaceFont.swiftUIFont(size: 11 * s))
+                                .foregroundStyle(Color(nsColor: Theme.secondaryTextColor))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .background(probeReader { frame in CommanderRowLayoutMetrics(chiefFrame: frame) })
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(probeReader { frame in CommanderRowLayoutMetrics(chiefAvailableWidth: frame.width) })
+                    }
+                } else {
+                    HStack(spacing: 7 * s) {
+                        Text(name)
+                            .font(InterfaceFont.swiftUIFont(size: 13 * s, weight: .semibold))
+                            .foregroundStyle(nameForegroundColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .background(probeReader { frame in CommanderRowLayoutMetrics(layoutMode: "plain", nameFrame: frame) })
+                        Spacer(minLength: 4)
+                        if let count { countLabel(count) }
+                    }
                 }
-                Spacer(minLength: 4)
-                if let count { Text("\(count)").font(InterfaceFont.swiftUIFont(size: 11 * s)).monospacedDigit().foregroundStyle(Color(nsColor: Theme.secondaryTextColor)) }
             }
             .padding(.horizontal, 8 * s).padding(.vertical, 3 * s)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(selected ? 0.12 : (hover ? 0.06 : 0))))
+            .background(probeReader { frame in CommanderRowLayoutMetrics(rowFrame: frame) })
+            .coordinateSpace(name: "commander-row")
             .contentShape(Rectangle())
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .accessibilityAddTraits(.isButton)
         .onHover { hover = $0 }
+        .onPreferenceChange(CommanderRowMetricsPreferenceKey.self) { metrics in
+            if let probe, let sid = probeSessionID {
+                probe.record(sid, metrics: metrics)
+            }
+        }
     }
 }
 
@@ -813,6 +962,7 @@ struct IconRail: View {
     @Binding var mode: String
     var openSettings: () -> Void
     var toggleCollab: () -> Void = {}
+    var reportBug: () -> Void = {}
     @ObservedObject private var collab = CollabBoardModel.shared
     @ObservedObject private var rightPanel = RightPanelModel.shared
     var body: some View {
@@ -836,6 +986,9 @@ struct IconRail: View {
                 .popover(isPresented: $collab.inboxOpen, arrowEdge: .trailing) {
                     Scaled { InboxView(openFullBoard: { collab.inboxOpen = false; toggleCollab() }) }
                 }
+            if BugReport.available {
+                RailIcon(name: "ladybug", help: L("回報 codenv 問題進看板"), active: false, action: reportBug)
+            }
             RailIcon(name: "gearshape", help: L("設定（⌘ ,）"), active: false, action: openSettings)
         }
         .padding(.top, 44)

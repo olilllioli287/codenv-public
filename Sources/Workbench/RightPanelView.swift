@@ -85,6 +85,57 @@ final class RightPanelModel: ObservableObject {
     private(set) var projectPath: String?
     private var testGitRoot: String?
     private var testGitRepos: [String]?
+    private var selectionSyncBag = Set<AnyCancellable>()
+    private var lastSyncedActive: UUID?
+    private var lastSyncedSession: UUID?
+    private var hasSyncedSelection = false
+
+    /// 依 Store 目前現用聊天室同步右欄／關聯圖選取（紫框）：
+    /// 僅在初次綁定、現用聊天室改變或切換 Session 時重算紫框（在圖裡就移到該節點，不在圖裡或為 nil 就清掉）；
+    /// 兩者皆未變時保留使用者在圖上手動點選的節點，避免無關版面操作重設選取。
+    func syncSelection(from store: Store, force: Bool = false) {
+        let active = store.selected
+        let session = store.currentSession
+        let next: UUID?
+        if force || !hasSyncedSelection {
+            next = GraphSelection.nodeID(forActive: active, in: RPData.graphConversationNodeIDs(store))
+        } else {
+            next = GraphSelection.syncedSelection(
+                currentSelection: selectedChat,
+                previousActive: lastSyncedActive,
+                active: active,
+                previousSession: lastSyncedSession,
+                session: session,
+                in: RPData.graphConversationNodeIDs(store)
+            )
+        }
+        hasSyncedSelection = true
+        lastSyncedActive = active
+        lastSyncedSession = session
+        if selectedChat != next { selectedChat = next }
+    }
+
+    /// 綁定現用聊天室變化的單一來源（`Store.selectionSynced`），讓關聯圖紫框自動跟著切。
+    func bindSelection(to store: Store) {
+        selectionSyncBag.removeAll()
+        hasSyncedSelection = false
+        lastSyncedActive = nil
+        lastSyncedSession = nil
+        store.selectionSynced
+            .sink { [weak self, weak store] _ in
+                guard let self, let store else { return }
+                self.syncSelection(from: store)
+            }
+            .store(in: &selectionSyncBag)
+        syncSelection(from: store, force: true)
+    }
+
+    func unbindSelection() {
+        selectionSyncBag.removeAll()
+        hasSyncedSelection = false
+        lastSyncedActive = nil
+        lastSyncedSession = nil
+    }
 
     private init() {
         tab = RightTab(rawValue: appDefaults.string(forKey: "rightPanelTab") ?? "") ?? .windows
@@ -355,6 +406,50 @@ extension Store {
 
 // MARK: 容器
 
+enum RightTabBarLayout {
+    static let tabItemSpacing: CGFloat = 3
+    static let tabHorizontalPadding: CGFloat = 8
+    static let pawBaseWidth: CGFloat = 26
+
+    static func pawButtonWidth(uiScale: CGFloat) -> CGFloat {
+        pawBaseWidth * max(0.5, uiScale)
+    }
+
+    /// 計算每個分頁同時顯示「圖示＋文字」時，整條分頁列所需的最小寬度。
+    /// 分頁列由各分頁等寬平分剩餘空間，最寬那格放得下才顯示文字，窄時自動縮成純圖示＋tooltip。
+    static func minimumWidthForLabels(
+        tabs: [RightTab] = RightTab.allCases,
+        uiScale: CGFloat,
+        font: NSFont? = nil
+    ) -> CGFloat {
+        guard !tabs.isEmpty else { return pawButtonWidth(uiScale: uiScale) }
+        let scale = max(0.5, uiScale)
+        let resolvedFont = font
+            ?? InterfaceFont.font(size: 11 * scale)
+            ?? NSFont.systemFont(ofSize: 11 * scale, weight: .semibold)
+        var maxTabWidth: CGFloat = 0
+        for tab in tabs {
+            let iconW = NSImage(systemSymbolName: tab.icon, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11 * scale, weight: .regular))?
+                .size.width ?? (14 * scale)
+            let labelW = NSAttributedString(string: tab.label, attributes: [.font: resolvedFont]).size().width
+            let tabW = ceil(iconW) + tabItemSpacing + ceil(labelW) + tabHorizontalPadding
+            if tabW > maxTabWidth { maxTabWidth = tabW }
+        }
+        return ceil(maxTabWidth * CGFloat(tabs.count) + pawButtonWidth(uiScale: scale))
+    }
+
+    static func showsLabels(
+        barWidth: CGFloat,
+        uiScale: CGFloat,
+        tabs: [RightTab] = RightTab.allCases,
+        font: NSFont? = nil
+    ) -> Bool {
+        guard barWidth > 0 else { return false }
+        return barWidth >= minimumWidthForLabels(tabs: tabs, uiScale: uiScale, font: font)
+    }
+}
+
 struct RightPanelView: View {
     @Environment(\.uiScale) private var s
     @Environment(\.colorScheme) private var colorScheme
@@ -392,30 +487,43 @@ struct RightPanelView: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(RightTab.allCases) { t in
-                Button { model.tab = t } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: t.icon).font(.system(size: 11 * s))
-                        Text(t.label).font(InterfaceFont.swiftUIFont(size: 11 * s, weight: model.tab == t ? .semibold : .regular)).lineLimit(1).fixedSize()
+        GeometryReader { proxy in
+            let showLabels = RightTabBarLayout.showsLabels(barWidth: proxy.size.width, uiScale: s)
+            HStack(spacing: 0) {
+                ForEach(RightTab.allCases) { t in
+                    Button { model.tab = t } label: {
+                        HStack(spacing: showLabels ? RightTabBarLayout.tabItemSpacing : 0) {
+                            Image(systemName: t.icon).font(.system(size: 11 * s))
+                            if showLabels {
+                                Text(t.label)
+                                    .font(InterfaceFont.swiftUIFont(size: 11 * s, weight: model.tab == t ? .semibold : .regular))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                        }
+                        .foregroundStyle(model.tab == t ? Color.accentColor : Color(nsColor: Theme.secondaryTextColor))
+                        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        .overlay(alignment: .bottom) {
+                            if model.tab == t { Rectangle().fill(Color.accentColor).frame(height: 2) }
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .foregroundStyle(model.tab == t ? Color.accentColor : Color(nsColor: Theme.secondaryTextColor))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .overlay(alignment: .bottom) {
-                        if model.tab == t { Rectangle().fill(Color.accentColor).frame(height: 2) }
-                    }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .help(t.label)
+                    .accessibilityLabel(t.label)
+                }
+                Button { model.petSlotOn.toggle() } label: {
+                    Image(systemName: "pawprint\(model.petSlotOn ? ".fill" : "")").font(.system(size: 10 * s))
+                        .foregroundStyle(model.petSlotOn ? Color.accentColor : Color(nsColor: Theme.secondaryTextColor))
+                        .frame(width: RightTabBarLayout.pawButtonWidth(uiScale: s))
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(model.petSlotOn ? L("收起最下面的桌寵空位") : L("留一塊桌寵空位在最下面"))
             }
-            Button { model.petSlotOn.toggle() } label: {
-                Image(systemName: "pawprint\(model.petSlotOn ? ".fill" : "")").font(.system(size: 10 * s))
-                    .foregroundStyle(model.petSlotOn ? Color.accentColor : Color(nsColor: Theme.secondaryTextColor))
-                    .frame(width: 26 * s).frame(maxHeight: .infinity).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(model.petSlotOn ? L("收起最下面的桌寵空位") : L("留一塊桌寵空位在最下面"))
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .frame(height: 32 * s)
     }
@@ -503,6 +611,7 @@ struct RPWindowsTab: View {
     @State private var windowBox = WindowGrabber.Box()
     @State private var dividerDragStart: CGFloat?
     @State private var panelHeight: CGFloat = 0
+    @State private var panelWidth: CGFloat = 0
     @State private var graphLayoutOpen = false
     private let tick = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
     private let progressTick = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
@@ -514,13 +623,14 @@ struct RPWindowsTab: View {
         let chatCount = graphHeader?.count ?? chats?.count ?? 0
         let isCommander = graphHeader?.isCommander ?? chats?.isCommander ?? false
         let sessionID = graphHeader?.sessionID ?? chats?.sessionID
+        let effectiveWidth = panelWidth > 0 ? panelWidth : panelModel.width
         VStack(spacing: 0) {
             running
                 .frame(height: upperRegionHeight, alignment: .top)
                 .clipped()
             divider
             header(L("聊天室 (\(chatCount))"), trailing: isCommander ? AnyView(modeToggle(isCommander)) : nil)
-            if isCommander && !panelModel.chatGraph { columns }
+            if isCommander && !panelModel.chatGraph && RightPanelLayout.showsColumnHeaders(panelWidth: effectiveWidth, uiScale: s) { columns }
             if showGraph {
                 ChatGraphRepresentable(store: store, workspace: workspace,
                                        onSummon: { id in if let sid = sessionID { store.summonConversation(id, inSession: sid) } },
@@ -586,7 +696,12 @@ struct RPWindowsTab: View {
             Divider()
             portsBar
         }
-        .background(GeometryReader { proxy in Color.clear.onAppear { panelHeight = proxy.size.height }.onChange(of: proxy.size.height) { _, new in panelHeight = new } })
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { panelHeight = proxy.size.height; panelWidth = proxy.size.width }
+                .onChange(of: proxy.size.height) { _, new in panelHeight = new }
+                .onChange(of: proxy.size.width) { _, new in panelWidth = new }
+        })
         .background(WindowGrabber(box: windowBox))
         .sheet(item: Binding(get: { panelModel.infoChat.map { InfoTarget(id: $0) } }, set: { if $0 == nil { panelModel.infoChat = nil } })) { t in
             ChatInfoForm(store: store, id: t.id) { panelModel.infoChat = nil; listFocused = true }
@@ -649,9 +764,9 @@ struct RPWindowsTab: View {
     }
 
     private var columns: some View {
-        HStack(spacing: 5 * s) {
-            Text(L("記憶體")).frame(width: RightPanelLayout.memoryColumnWidth * s, alignment: .trailing).accessibilityIdentifier("rightPanelMemoryHeader")
-            Text(L("上下文")).frame(width: RightPanelLayout.contextColumnWidth * s, alignment: .trailing).accessibilityIdentifier("rightPanelContextHeader")
+        HStack(spacing: RightPanelLayout.columnSpacing * s) {
+            Text(L("記憶體")).lineLimit(1).frame(width: RightPanelLayout.memoryColumnWidth * s, alignment: .trailing).accessibilityIdentifier("rightPanelMemoryHeader")
+            Text(L("上下文")).lineLimit(1).frame(width: RightPanelLayout.contextColumnWidth * s, alignment: .trailing).accessibilityIdentifier("rightPanelContextHeader")
         }
         .font(InterfaceFont.swiftUIFont(size: 9.5 * s)).foregroundStyle(Color(nsColor: Theme.secondaryTextColor))
         .padding(.trailing, RightPanelLayout.chatColumnTrailingInset)
@@ -714,8 +829,10 @@ struct RPWindowsTab: View {
                     .help(L("聊天室資訊（選取後按 i）"))
             }
             Text(r.memory.map(RPData.shortBytes) ?? "—").frame(width: RightPanelLayout.memoryColumnWidth * s, alignment: .trailing)
+                .help(L("記憶體"))
                 .accessibilityIdentifier("rightPanelMemoryValue")
             Text(r.context.map(ContextMonitor.text) ?? "—").frame(width: RightPanelLayout.contextColumnWidth * s, alignment: .trailing)
+                .help(L("上下文"))
                 .accessibilityIdentifier("rightPanelContextValue")
         }
         .font(InterfaceFont.swiftUIFont(size: 10.5 * s)).monospacedDigit().foregroundStyle(Color(nsColor: Theme.secondaryTextColor))
