@@ -21,9 +21,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>00.09.00</string>
+	<string>00.09.09</string>
 	<key>CFBundleVersion</key>
-	<string>00.09.00</string>
+	<string>00.09.09</string>
 	<key>CodenvAgyDefault</key>
 	<true/>
 	<key>CodenvAutoApprove</key>
@@ -37,7 +37,7 @@
 	<key>CodenvSourceDir</key>
 	<string></string>
 	<key>CodenvUpdateRepo</key>
-	<string>olilllioli287/codenv-public</string>
+	<string>olilllioli287/codenv</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>

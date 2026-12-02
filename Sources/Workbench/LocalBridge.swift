@@ -10,11 +10,15 @@ import AppKit
 final class LocalServer {
     static let shared = LocalServer()
     static let python = Edition.localPython ?? "/nonexistent/python"   // 沒設＝這台沒有本機模型的環境（選單不列、不啟動）
+    static let omlxPython = Edition.omlxPython ?? "/nonexistent/omlx-python"
     /// 測試 App 用另一個埠，不跟正式版搶
-    var port: Int { appDefaults === UserDefaults.standard ? 8790 : 8792 }
+    var port: Int { Self.port(isTestMode: appDefaults !== UserDefaults.standard) }
+    static func port(isTestMode: Bool) -> Int { isTestMode ? 8792 : 8790 }
     var base: String { "http://127.0.0.1:\(port)" }
 
     private var process: Process?
+    private var stoppingProcess: Process?
+    private var stoppingPID: pid_t?
     private(set) var model: String?
     private var ready = false
     private var waiters: [(String?) -> Void] = []
@@ -22,6 +26,58 @@ final class LocalServer {
     private var idle: Timer?
     private var logTail = ""
     var isReady: Bool { ready && process?.isRunning == true }
+
+    /// --local-model-orphan-probe 專用：只用隔離 state-dir 下的 fake oMLX Python，啟動同一 launcher 後由考卷 kill -9 測試 App。
+    func startOmlxParentWatchProbe(output: URL) {
+        let args = CommandLine.arguments
+        guard args.contains("--state-dir"), appDefaults !== UserDefaults.standard,
+              let stateIndex = args.firstIndex(of: "--state-dir"), stateIndex + 1 < args.count,
+              let pythonIndex = args.firstIndex(of: "--test-omlx-python"), pythonIndex + 1 < args.count,
+              isTestProbeOutput(output, inside: URL(fileURLWithPath: args[stateIndex + 1], isDirectory: true)),
+              isTestProbeOutput(URL(fileURLWithPath: Self.omlxPython), inside: URL(fileURLWithPath: args[stateIndex + 1], isDirectory: true)),
+              LocalBridge.info("mlx-community/Inkling-2-Mini-oQ3e-mtp").engine == .omlx,
+              LocalBridge.available.contains(where: { $0.id == "mlx-community/Inkling-2-Mini-oQ3e-mtp" }),
+              FileManager.default.isExecutableFile(atPath: Self.omlxPython) else { return }
+
+        let model = "mlx-community/Inkling-2-Mini-oQ3e-mtp"
+        let config = LocalModelDiscovery.omlxLaunchConfiguration(cacheRoot: LocalBridge.hfHubCacheDirectory,
+                                                                 basePath: LocalBridge.omlxBasePath, port: port)
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: Self.omlxPython)
+        child.arguments = ["-c", Self.omlxLauncher] + config.arguments
+        var environment: [String: String] = [:]
+        for entry in Workspace.environment() {
+            if let separator = entry.firstIndex(of: "=") {
+                environment[String(entry[..<separator])] = String(entry[entry.index(after: separator)...])
+            }
+        }
+        for (key, value) in config.environment { environment[key] = value }
+        child.environment = environment
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        child.terminationHandler = { [weak self] terminated in
+            DispatchQueue.main.async {
+                guard let self, self.process === terminated else { return }
+                self.process = nil
+                self.ready = false
+                self.model = nil
+            }
+        }
+        do { try child.run() } catch {
+            EventLog.log("本機模型", "父程序監看探針啟動失敗：\(error.localizedDescription)")
+            return
+        }
+        process = child
+        self.model = model
+        ready = false
+        let payload: [String: Any] = ["appPID": ProcessInfo.processInfo.processIdentifier,
+                                      "omlxPID": child.processIdentifier,
+                                      "port": port,
+                                      "launcherStarted": true]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: output, options: .atomic)
+        }
+    }
 
     private init() {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in self?.stop() }
@@ -45,24 +101,48 @@ final class LocalServer {
         launching = model
         waiters = [done]
         // 埠已經有別的程式在聽（可能是上次沒關掉的、或別的服務）：不開，也不去問它——它只要回 200 就會被當成自己的伺服器，對話就送到它那裡了。
-        // 自己剛 terminate 的上一個伺服器還在收尾，最多等 2.5 秒讓它放掉埠
+        // 自己剛收到 SIGTERM 的上一個伺服器還在收尾，最多等 12 秒讓它放掉埠。
         let port = self.port
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var busy = true
-            for _ in 0..<12 {
+            for _ in 0..<60 {
                 if !Self.portAnswers(port) { busy = false; break }
                 Thread.sleep(forTimeInterval: 0.2)
             }
             DispatchQueue.main.async {
                 guard let self, self.launching == model else { return }
-                self.launching = nil
-                if busy { self.flush(L("本機模型要用的埠 \(port) 已經被別的程式占用了（可能是上次沒關掉的伺服器），先不開，免得對話送到它那裡。把它關掉再試")); return }
-                guard !self.waiters.isEmpty else { return }   // 等的時候被 stop() 取消了
-                let w = self.waiters
-                self.waiters = []      // 交給 launch 的 completion 去叫；不清掉的話 launch 當場失敗（找不到 Python 等）時，之後 stop()／flush 會再叫一次同一批
-                self.launch(model) { err in w.forEach { $0(err) } }
+                if busy, let pid = self.stoppingPID, self.stoppingProcess?.isRunning == true {
+                    _ = kill(pid, SIGKILL)
+                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                        var stillBusy = true
+                        for _ in 0..<10 {
+                            if !Self.portAnswers(port) { stillBusy = false; break }
+                            Thread.sleep(forTimeInterval: 0.2)
+                        }
+                        DispatchQueue.main.async {
+                            guard let self, self.launching == model else { return }
+                            self.finishPortWait(model, port: port, busy: stillBusy)
+                        }
+                    }
+                    return
+                }
+                self.finishPortWait(model, port: port, busy: busy)
             }
         }
+    }
+
+    private func finishPortWait(_ model: String, port: Int, busy: Bool) {
+        guard launching == model else { return }
+        launching = nil
+        if busy {
+            EventLog.log("本機模型", "啟動失敗：本機模型埠仍被占用（\(port)）")
+            flush(L("本機模型要用的埠 \(port) 已經被別的程式占用了（可能是上次沒關掉的伺服器），先不開，免得對話送到它那裡。把它關掉再試"))
+            return
+        }
+        guard !waiters.isEmpty else { return }
+        let waiting = waiters
+        waiters = []
+        launch(model) { error in waiting.forEach { $0(error) } }
     }
 
     private var launching: String?
@@ -93,22 +173,46 @@ final class LocalServer {
     runpy.run_module(mod, run_name="__main__", alter_sys=True)
     """
 
+    /// oMLX 的入口是 CLI main()，沒有可由 runpy 執行的 __main__ 模組。
+    static let omlxLauncher = """
+    import os, sys, threading, time
+    parent = os.getppid()
+    def watch():
+        while True:
+            time.sleep(2)
+            if os.getppid() != parent: os._exit(0)
+    threading.Thread(target=watch, daemon=True).start()
+    from omlx.cli import main
+    sys.argv = ["omlx", *sys.argv[1:]]
+    main()
+    """
+
     private func launch(_ model: String, _ done: @escaping (String?) -> Void) {
-        guard FileManager.default.isExecutableFile(atPath: Self.python) else { done(L("找不到 \(Self.python)（mlx_lm 的 Python 環境）")); return }
+        let info = LocalBridge.info(model)
+        let python = info.engine == .omlx ? Self.omlxPython : Self.python
+        guard FileManager.default.isExecutableFile(atPath: python) else {
+            EventLog.log("本機模型", "啟動失敗：Python 環境不可執行（\(info.engine.rawValue)）")
+            done(L("找不到 \(python)（\(info.engine == .omlx ? "oMLX" : "mlx_lm／mlx_vlm") 的 Python 環境）"))
+            return
+        }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: Self.python)
-        var args = ["-c", Self.launcher]
-        if LocalBridge.info(model)?.vision == true {
+        p.executableURL = URL(fileURLWithPath: python)
+        var args: [String]
+        if info.engine == .omlx {
+            let config = LocalModelDiscovery.omlxLaunchConfiguration(cacheRoot: LocalBridge.hfHubCacheDirectory,
+                                                                     basePath: LocalBridge.omlxBasePath, port: port)
+            args = ["-c", Self.omlxLauncher] + config.arguments
+        } else if info.engine == .mlxVLM {
             // mlx_vlm 預設聽 0.0.0.0（整個網路都連得到），只開給本機
-            args += ["mlx_vlm.server", "--host", "127.0.0.1", "--port", "\(port)", "--model", model]
+            args = ["-c", Self.launcher, "mlx_vlm.server", "--host", "127.0.0.1", "--port", "\(port)", "--model", model]
         } else {
-            args += ["mlx_lm", "server", "--model", model, "--host", "127.0.0.1", "--port", "\(port)", "--max-tokens", "8192"]
-            if let t = LocalBridge.template(model) { args += ["--chat-template", t] }
+            args = ["-c", Self.launcher, "mlx_lm", "server", "--model", model, "--host", "127.0.0.1", "--port", "\(port)", "--max-tokens", "\(max(8192, info.maxTokens ?? 8192))"]
+            if let template = LocalBridge.template(model) { args += ["--chat-template", template] }
         }
         p.arguments = args
         var env: [String: String] = [:]
         for kv in Workspace.environment() { if let i = kv.firstIndex(of: "=") { env[String(kv[..<i])] = String(kv[kv.index(after: i)...]) } }
-        env["HF_HUB_OFFLINE"] = "1"   // 模型已經在快取裡，不用每次問 Hugging Face
+        env["HF_HUB_OFFLINE"] = "1"
         env["HF_HUB_CACHE"] = LocalBridge.hfHubCacheDirectory.path
         p.environment = env
         let err = Pipe()
@@ -122,38 +226,78 @@ final class LocalServer {
         }
         p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
-                guard let self, self.process === proc else { return }
+                guard let self else { return }
+                if self.stoppingProcess === proc {
+                    self.stoppingProcess = nil
+                    self.stoppingPID = nil
+                    return
+                }
+                guard self.process === proc else { return }
                 self.process = nil
                 self.ready = false
-                self.flush(L("本機模型伺服器結束了：") + self.logTail.split(separator: "\n").suffix(3).joined(separator: "\n"))
+                let tail = self.logTail.split(separator: "\n").suffix(3).joined(separator: "\n")
+                EventLog.log("本機模型", "伺服器結束：\(tail)")
+                self.flush(L("本機模型伺服器結束了：") + tail)
             }
         }
-        do { try p.run() } catch { done(L("開不了本機模型伺服器：\(error.localizedDescription)")); return }
+        do { try p.run() } catch {
+            EventLog.log("本機模型", "啟動失敗：\(error.localizedDescription)")
+            done(L("開不了本機模型伺服器：\(error.localizedDescription)"))
+            return
+        }
         process = p
         self.model = model
         ready = false
         waiters = [done]
         logTail = ""
-        wait(p, tries: 0)
+        wait(p, model: model, tries: 0)
     }
 
-    /// 等埠開起來（模型本身第一個請求時才讀進記憶體）
-    private func wait(_ p: Process, tries: Int) {
+    private enum ProbeResult { case retry, ready, missingTarget }
+
+    /// 等埠開起來（模型本身第一個請求時才讀進記憶體）；oMLX 另確認有列目標模型。
+    private func wait(_ p: Process, model: String, tries: Int) {
         guard process === p else { return }
-        probe { [weak self] ok in
+        probe(model) { [weak self] result in
             guard let self, self.process === p else { return }
-            if ok { self.ready = true; self.flush(nil); return }
-            if tries > 120 { self.flush(L("本機模型伺服器 60 秒還沒開好")); self.stop(); return }   // 先叫 completion 再 stop（stop 會把還沒叫的改叫成「被關掉了」，原因就蓋掉了）
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.wait(p, tries: tries + 1) }
+            switch result {
+            case .ready:
+                self.ready = true
+                self.flush(nil)
+            case .missingTarget:
+                let target = LocalModelDiscovery.modelIDForOmlx(model)
+                let tail = self.logTail.split(separator: "\n").suffix(3).joined(separator: "\n")
+                EventLog.log("本機模型", "oMLX 就緒檢查失敗：回傳清單未含目標模型")
+                self.flush(L("oMLX 已啟動，但 /v1/models 沒有目標模型 \(target)") + (tail.isEmpty ? "" : "\n" + tail))
+                self.stop()
+            case .retry:
+                if tries > 120 {
+                    let tail = self.logTail.split(separator: "\n").suffix(3).joined(separator: "\n")
+                    EventLog.log("本機模型", "啟動逾時：伺服器 60 秒仍未就緒")
+                    self.flush(L("本機模型伺服器 60 秒還沒開好") + (tail.isEmpty ? "" : "\n" + tail))
+                    self.stop()
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.wait(p, model: model, tries: tries + 1) }
+            }
         }
     }
 
-    private func probe(_ done: @escaping (Bool) -> Void) {
-        var r = URLRequest(url: URL(string: base + "/v1/models")!)
-        r.timeoutInterval = 1
-        URLSession.shared.dataTask(with: r) { _, resp, _ in
-            let ok = (resp as? HTTPURLResponse)?.statusCode == 200
-            DispatchQueue.main.async { done(ok) }
+    private func probe(_ model: String, _ done: @escaping (ProbeResult) -> Void) {
+        var request = URLRequest(url: URL(string: base + "/v1/models")!)
+        request.timeoutInterval = 1
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            var result: ProbeResult = .retry
+            if (response as? HTTPURLResponse)?.statusCode == 200 {
+                if LocalBridge.info(model).engine == .omlx {
+                    let object = (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any]
+                    let ids = (object?["data"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+                    result = ids.contains(LocalModelDiscovery.modelIDForOmlx(model)) ? .ready : .missingTarget
+                } else {
+                    result = .ready
+                }
+            }
+            DispatchQueue.main.async { done(result) }
         }.resume()
     }
 
@@ -196,7 +340,14 @@ final class LocalServer {
 
     func stop() {
         idle?.invalidate(); idle = nil
-        if let p = process { process = nil; p.terminate() }
+        if let p = process {
+            process = nil
+            if p.isRunning {
+                stoppingProcess = p
+                stoppingPID = p.processIdentifier
+                _ = kill(p.processIdentifier, SIGTERM)
+            }
+        }
         launching = nil
         ready = false
         model = nil
@@ -223,39 +374,120 @@ final class LocalBridge {
             .appendingPathComponent(".cache/huggingface/hub", isDirectory: true)
     }
 
-    /// 怎麼開關思考：lfm＝範本自己補 </think>（template）；qwen＝範本本來就認 enable_thinking（Qwen、Nemotron E4B）；
-    /// harmony＝gpt-oss 的 reasoning_effort；none＝不會思考（面板不給拉桿）
-    enum Think { case lfm, qwen, harmony, none }
+    /// 怎麼開關思考：lfm＝範本自己補 </think>；qwen＝enable_thinking；harmony＝reasoning_effort；none＝不提供拉桿。
+    enum Think: Equatable { case lfm, qwen, harmony, none }
     struct Model {
         let id: String, name: String
-        let gb: Int               // 大約吃多少記憶體（選單提示用）
+        let gb: Int
         let think: Think
-        let temperature: Double   // 各家建議的取樣溫度
-        var tools = true          // 會用工具（讀檔、跑指令）；不會的就當純聊天，不送工具清單（實測小模型不叫、或吐出伺服器看不懂的格式）
-        var vision = false        // 看得懂圖：改用 mlx_vlm 的伺服器（mlx_lm 只吃文字），圖片照 OpenAI 格式送進去
+        let temperature: Double
+        let tools: Bool
+        let vision: Bool
+        let engine: LocalModelDiscovery.Engine
+        let maxTokens: Int?
+
+        init(id: String, name: String, gb: Int, think: Think, temperature: Double,
+             tools: Bool = true, vision: Bool = false, engine: LocalModelDiscovery.Engine? = nil, maxTokens: Int? = nil) {
+            self.id = id
+            self.name = name
+            self.gb = gb
+            self.think = think
+            self.temperature = temperature
+            self.tools = tools
+            self.vision = vision
+            self.engine = engine ?? (vision ? .mlxVLM : .mlxLM)
+            self.maxTokens = maxTokens
+        }
     }
-    /// 選單上的模型：Bolt-E4B 優先；缺席時由其餘快取模型接手。
+
+    /// 已知模型覆寫表。未出現在快取中的 id 不會因此出現在選單。
     static let models: [Model] = [
-        // gemma4 架構的 4-bit；mlx_lm 會把思考段放 reasoning、答案放 content，工具呼叫也可正常解析；沿用 enable_thinking 開關。
-        // 10/30 實測 100 題 87 分、約 33 tok/s、峰值約 7.2 GB；作為本機預設主力模型。
         Model(id: boltModel, name: "Bolt-E4B", gb: 8, think: .qwen, temperature: 1.0),
         Model(id: "LiquidAI/LFM2.5-24B-A2B-MLX-4bit", name: "LFM2.5 24B", gb: 14, think: .lfm, temperature: 0.1),
-        // 下面幾個權重裡都有視覺的部分（vision_tower／multi_modal_projector），走 mlx_vlm 才看得到圖（10/25 實測藍底 42）
         Model(id: "mlx-community/Qwen3-VL-30B-A3B-Instruct-4bit", name: "Qwen3-VL 30B", gb: 17, think: .none, temperature: 0.7, vision: true),
-        // GPT-OSS 20B 不列：mlx_lm 不懂它的 harmony 格式，回答混著 <|channel|> 控制符號、想完就停沒有正式回答（10/24 實測）
-        Model(id: "mlx-community/Qwen3.5-4B-MLX-4bit", name: "Qwen3.5 4B", gb: 3, think: .qwen, temperature: 0.7, vision: true),   // 看得到圖但小，42 讀成 47
+        Model(id: "mlx-community/Qwen3.5-4B-MLX-4bit", name: "Qwen3.5 4B", gb: 3, think: .qwen, temperature: 0.7, vision: true),
         Model(id: "mlx-community/gemma-3-4b-it-qat-4bit", name: "Gemma 3 4B", gb: 3, think: .none, temperature: 1.0, tools: false, vision: true),
         Model(id: "mlx-community/Ministral-3-3B-Instruct-2512-4bit", name: "Ministral 3 3B", gb: 3, think: .none, temperature: 0.15, tools: false, vision: true),
         Model(id: "MXLouis/Llama-Breeze2-3B-Instruct-Text-mlx-8Bit", name: "Breeze2 3B", gb: 4, think: .none, temperature: 0.7, tools: false),
+        Model(id: "mlx-community/Inkling-2-Mini-oQ3e-mtp", name: "Inkling-2-Mini", gb: 13, think: .none,
+              temperature: 1.0, tools: false, engine: .omlx, maxTokens: 8192),
     ]
-    /// 完整存在 HF 快取中的模型；探針可用假 cache 走同一段選取邏輯，不啟動 MLX。
+
+    private static let discovery = LocalModelDiscovery(
+        cacheRoot: hfHubCacheDirectory,
+        mlxPythonPath: LocalServer.python,
+        omlxPythonPath: LocalServer.omlxPython,
+        knownModelIDs: Set(models.map(\.id))
+    )
+
+    static var omlxBasePath: URL {
+        omlxBasePath(isTestMode: appDefaults !== UserDefaults.standard,
+                     supportDirectory: { Edition.support("omlx") },
+                     temporaryDirectory: URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true))
+    }
+    static func omlxBasePath(isTestMode: Bool, supportDirectory: () -> URL, temporaryDirectory: URL) -> URL {
+        if isTestMode { return temporaryDirectory.appendingPathComponent("codenv-test-local/omlx", isDirectory: true) }
+        return supportDirectory()
+    }
+
+    private static var scan: LocalModelDiscovery.Result { discovery.current() }
+
+    static func discoveredModel(_ candidate: LocalModelDiscovery.Candidate) -> Model {
+        Model(id: candidate.id, name: LocalModelDiscovery.displayName(for: candidate.id), gb: candidate.gb,
+              think: .none, temperature: 0.7, tools: true, vision: candidate.vision, engine: candidate.engine ?? .mlxLM)
+    }
+
+    static func defaultInfo(for id: String) -> Model {
+        Model(id: id, name: LocalModelDiscovery.displayName(for: id), gb: 1, think: .none, temperature: 0.7, tools: true)
+    }
+
+    static func info(_ model: String, in candidates: [Model]) -> Model {
+        models.first(where: { $0.id == model })
+            ?? candidates.first(where: { $0.id == model })
+            ?? defaultInfo(for: model)
+    }
+
+    static func levels(_ model: String?, in candidates: [Model]) -> [String] {
+        guard let model else { return [] }
+        switch info(model, in: candidates).think {
+        case .none: return []
+        case .harmony: return ["low", "medium", "high"]
+        default: return ["low", "high"]
+        }
+    }
+
+    /// 快取中已完整、可辨識引擎的模型；保持原七筆覆寫順序，新模型依名稱排序。
     static var cachedModels: [Model] {
-        models.filter { snapshot($0.id).map(complete) ?? false }
+        orderedModels(from: scan.candidates)
     }
+
+    static func orderedModels(from candidatesList: [LocalModelDiscovery.Candidate]) -> [Model] {
+        let candidates = Dictionary(uniqueKeysWithValues: candidatesList.map { ($0.id, $0) })
+        let known = models.compactMap { candidates[$0.id] == nil ? nil : $0 }
+        let knownIDs = Set(models.map(\.id))
+        let discovered = candidatesList.compactMap { candidate -> Model? in
+            guard !knownIDs.contains(candidate.id), candidate.engine != nil else { return nil }
+            return discoveredModel(candidate)
+        }.sorted {
+            let left = $0.name.lowercased(), right = $1.name.lowercased()
+            return left == right ? $0.id < $1.id : left < right
+        }
+        return known + discovered
+    }
+
+    static var hasModelEnvironment: Bool {
+        FileManager.default.isExecutableFile(atPath: LocalServer.python)
+            || FileManager.default.isExecutableFile(atPath: LocalServer.omlxPython)
+    }
+    static var unsupported: [LocalModelDiscovery.Unsupported] {
+        guard hasModelEnvironment else { return [] }
+        return scan.unsupported
+    }
+
     static func defaultModel(in candidates: [Model]) -> Model? {
-        candidates.first { $0.id == defaultModelID } ?? candidates.first
+        let allowed = candidates.filter { $0.engine != .omlx }
+        return allowed.first { $0.id == defaultModelID } ?? allowed.first
     }
-    /// 封存摘要與新本機模型選擇共用 Bolt 優先、否則第一個可用模型的規則。
     static func archiveSummaryModel(in candidates: [Model]) -> Model? { defaultModel(in: candidates) }
     static var defaultAvailableModel: Model? { defaultModel(in: available) }
     static func resolveAvailableModel(_ requested: String) -> Model? {
@@ -263,50 +495,38 @@ final class LocalBridge {
         return candidates.first { $0.id == requested } ?? defaultModel(in: candidates)
     }
     static var available: [Model] {
-        guard FileManager.default.isExecutableFile(atPath: LocalServer.python) else { return [] }
-        return cachedModels.filter { !$0.vision || hasVLM }
+        availableModels(from: cachedModels, canLaunch: canLaunch)
     }
-    /// Python 環境裡裝了 mlx_vlm（pip install mlx-vlm）
-    static var hasVLM: Bool {
-        let lib = URL(fileURLWithPath: LocalServer.python).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib")
-        return ((try? FileManager.default.contentsOfDirectory(atPath: lib.path)) ?? []).contains {
-            FileManager.default.fileExists(atPath: lib.appendingPathComponent("\($0)/site-packages/mlx_vlm").path)
+    static func availableModels(from candidates: [Model], canLaunch: (LocalModelDiscovery.Engine) -> Bool) -> [Model] {
+        candidates.filter { canLaunch($0.engine) }
+    }
+    private static func canLaunch(_ engine: LocalModelDiscovery.Engine) -> Bool {
+        switch engine {
+        case .mlxLM: FileManager.default.isExecutableFile(atPath: LocalServer.python)
+        case .mlxVLM: FileManager.default.isExecutableFile(atPath: LocalServer.python) && hasVLM
+        case .omlx: FileManager.default.isExecutableFile(atPath: LocalServer.omlxPython)
         }
     }
 
-    /// 真的下載完了：權重檔都到齊、沒有下載到一半的檔案。下載時 config.json 這類小檔先到，只看它會把下載中的模型列出來
-    static func complete(_ snap: URL) -> Bool {
-        let fm = FileManager.default
-        let blobs = snap.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("blobs")
-        if ((try? fm.contentsOfDirectory(atPath: blobs.path)) ?? []).contains(where: { $0.hasSuffix(".incomplete") }) { return false }
-        // 單一權重檔在就算（有的模型包同時留著過時的分割清單，例如 gemma-3-4b-it-qat，照清單找會以為沒下載完）
-        if fm.fileExists(atPath: snap.appendingPathComponent("model.safetensors").path) { return true }
-        let index = snap.appendingPathComponent("model.safetensors.index.json")
-        if let d = try? Data(contentsOf: index), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-           let map = o["weight_map"] as? [String: String] {
-            if Set(map.values).allSatisfy({ fm.fileExists(atPath: snap.appendingPathComponent($0).path) }) { return true }
+    /// Python 環境裡裝了 mlx_vlm（pip install mlx-vlm）；不解開 Python 的符號連結。
+    static var hasVLM: Bool {
+        let root = URL(fileURLWithPath: LocalServer.python).deletingLastPathComponent().deletingLastPathComponent()
+        let lib = root.appendingPathComponent("lib", isDirectory: true)
+        return ((try? FileManager.default.contentsOfDirectory(atPath: lib.path)) ?? []).contains { name in
+            name.hasPrefix("python") && FileManager.default.fileExists(atPath: lib.appendingPathComponent("\(name)/site-packages/mlx_vlm").path)
         }
-        // 分割清單也可能是過時的（Qwen3-VL-30B 清單寫 of-00013，實際下載的是 of-00004）：
-        // 改看資料夾裡實際的 model-XXXXX-of-NNNNN.safetensors，某個 N 的 1～N 全在就算完整（mlx_lm 載入時也是直接抓資料夾裡的權重檔）
-        let names = (try? fm.contentsOfDirectory(atPath: snap.path)) ?? []
-        var parts: [Int: Set<Int>] = [:]
-        for n in names where n.hasPrefix("model-") && n.hasSuffix(".safetensors") {
-            let nums = n.dropFirst(6).dropLast(12).components(separatedBy: "-of-").compactMap { Int($0) }
-            if nums.count == 2 { parts[nums[1], default: []].insert(nums[0]) }
-        }
-        return parts.contains { total, have in total > 0 && have == Set(1...total) }
     }
-    static func info(_ model: String) -> Model? { models.first { $0.id == model } }
+
+    static func complete(_ snapshot: URL) -> Bool { LocalModelDiscovery.complete(snapshot) }
+    static func info(_ model: String) -> Model {
+        info(model, in: cachedModels)
+    }
     /// 思考強度：低＝直接回答（LFM 想起來很久還會鬼打牆），高＝先想再答；不會思考的模型沒有拉桿
     static func levels(_ model: String?) -> [String] {
-        switch model.flatMap(info)?.think {
-        case .none?: return []
-        case .harmony?: return ["low", "medium", "high"]
-        default: return ["low", "high"]
-        }
+        levels(model, in: cachedModels)
     }
     static func defaultLevel(_ model: String?) -> String? { levels(model).first }
-    static func name(_ model: String) -> String { info(model)?.name ?? model }
+    static func name(_ model: String) -> String { info(model).name }
 
     /// Hugging Face 快取裡這個模型的資料夾
     static func snapshotsDirectory(_ model: String) -> URL {
@@ -315,14 +535,12 @@ final class LocalBridge {
             .appendingPathComponent("snapshots", isDirectory: true)
     }
     static func snapshot(_ model: String) -> URL? {
-        let dir = snapshotsDirectory(model)
-        let snaps = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        return snaps.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("config.json").path) }
+        scan.candidates.first(where: { $0.id == model })?.snapshot
     }
 
     /// 模型的對話範本，加一個 enable_thinking 開關：關掉時直接補上 </think>（跳過思考）
     static func template(_ model: String) -> String? {
-        guard info(model)?.think == .lfm, let s = snapshot(model), var t = try? String(contentsOf: s.appendingPathComponent("chat_template.jinja"), encoding: .utf8) else { return nil }
+        guard info(model).think == .lfm, let s = snapshot(model), var t = try? String(contentsOf: s.appendingPathComponent("chat_template.jinja"), encoding: .utf8) else { return nil }
         let gen = #"{{- "<|im_start|>assistant\n<think>" -}}"#
         guard t.contains(gen) else { return nil }
         t = t.replacingOccurrences(of: gen, with: gen + #"{%- if enable_thinking is defined and not enable_thinking -%}{{- "</think>" -}}{%- endif -%}"#)
@@ -383,7 +601,7 @@ final class LocalBridge {
         self.directory = directory
         self.model = model
         transcriptURL = Self.transcript(for: session)
-        messages = Self.rebuild(transcriptURL, vision: Self.info(model)?.vision == true)
+        messages = Self.rebuild(transcriptURL, vision: Self.info(model).vision)
     }
 
     // MARK: 送進去
@@ -471,7 +689,7 @@ final class LocalBridge {
         rounds = 0
         LocalServer.shared.begin()
         emit?(["type": "user", "isReplay": true, "uuid": q.uuid, "message": ["role": "user", "content": []]])
-        messages.append(["role": "user", "content": Self.content(q.msg, vision: Self.info(model)?.vision == true)])
+        messages.append(["role": "user", "content": Self.content(q.msg, vision: Self.info(model).vision)])
         ask()
     }
 
@@ -491,7 +709,7 @@ final class LocalBridge {
             let q = queue.remove(at: index)
             record(["type": "user", "message": q.msg])
             emit?(["type": "user", "isReplay": true, "uuid": q.uuid, "message": ["role": "user", "content": []]])
-            messages.append(["role": "user", "content": Self.content(q.msg, vision: Self.info(model)?.vision == true)])
+            messages.append(["role": "user", "content": Self.content(q.msg, vision: Self.info(model).vision)])
             return true
         }
         return false
@@ -584,22 +802,23 @@ final class LocalBridge {
         // 這個模型認得的強度（從別的模型帶來的 xhigh 之類就用它的預設）
         let level = effort.flatMap { Self.levels(model).contains($0) ? $0 : nil } ?? Self.defaultLevel(model)
         var body: [String: Any] = [
-            "model": model, "stream": true, "stream_options": ["include_usage": true], "max_tokens": 8192,
-            "temperature": m?.temperature ?? 0.7,
+            "model": m.engine == .omlx ? LocalModelDiscovery.modelIDForOmlx(model) : model,
+            "stream": true, "stream_options": ["include_usage": true], "max_tokens": max(8192, m.maxTokens ?? 8192),
+            "temperature": m.temperature,
             "messages": [["role": "system", "content": systemPrompt()]] + messages,
         ]
-        switch m?.think {
-        case .lfm?:
+        switch m.think {
+        case .lfm:
             body["top_k"] = 50; body["repetition_penalty"] = 1.05   // LFM2.5 建議的取樣
             body["chat_template_kwargs"] = ["enable_thinking": level == "high"]   // 範本加的開關（template）
-        case .qwen?:
+        case .qwen:
             body["chat_template_kwargs"] = ["enable_thinking": level == "high"]
             // mlx_vlm 的伺服器不看 chat_template_kwargs，要寫在最外層，避免模型忽略關閉思考的設定。
-            if m?.vision == true { body["enable_thinking"] = level == "high" }
-        case .harmony?: body["chat_template_kwargs"] = ["reasoning_effort": level ?? "low"]
+            if m.vision { body["enable_thinking"] = level == "high" }
+        case .harmony: body["chat_template_kwargs"] = ["reasoning_effort": level ?? "low"]
         default: break
         }
-        if m?.tools ?? true { body["tools"] = Self.toolSpecs(plan: mode == "plan") }
+        if m.tools { body["tools"] = Self.toolSpecs(plan: mode == "plan") }
         var r = URLRequest(url: URL(string: LocalServer.shared.base + "/v1/chat/completions")!)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -610,7 +829,7 @@ final class LocalBridge {
         var finishReason: String?
         // LFM 關掉思考時還是常常先講一小段、吐一個 </think> 才正式回答（實測）：開頭先壓著，
         // 看到 </think> 就把前面那段當思考；壓了 200 字還沒看到、或講完了，就當一般回答放出來。其他模型不用壓
-        var held = "", decided = m?.think != .lfm || level == "high"
+        var held = "", decided = m.think != .lfm || level == "high"
         // LFM 放行之後還是可能吐 </think>，而且會被切在兩段之間（"</thi" + "nk>"）：結尾可能是半個標記的先留著，跟下一段接起來再刪
         var carry = ""
         let tag = "</think>"
@@ -622,7 +841,7 @@ final class LocalBridge {
         }
         func content(_ s: String) {
             if decided {
-                guard m?.think == .lfm else { chunk("text", s); return }
+                guard m.think == .lfm else { chunk("text", s); return }
                 let t = (carry + s).replacingOccurrences(of: tag, with: "")
                 let k = (1..<tag.count).reversed().first { t.hasSuffix(String(tag.prefix($0))) } ?? 0
                 carry = String(t.suffix(k))
@@ -644,8 +863,9 @@ final class LocalBridge {
             for c in o["choices"] as? [[String: Any]] ?? [] {
                 if let reason = c["finish_reason"] as? String { finishReason = reason }
                 let d = c["delta"] as? [String: Any] ?? [:]
-                if let s = d["reasoning"] as? String { self.chunk("thinking", s) }
-                if let s = d["content"] as? String { content(s) }
+                let parts = LocalModelDiscovery.streamParts(in: d)
+                for reasoning in parts.reasoning { self.chunk("thinking", reasoning) }
+                if let answer = parts.content { content(answer) }
                 for tc in d["tool_calls"] as? [[String: Any]] ?? [] {
                     release()
                     let i = (tc["index"] as? NSNumber)?.intValue ?? pending.count
@@ -670,7 +890,7 @@ final class LocalBridge {
             let tools = pending.keys.sorted().compactMap { pending[$0] }
             // 想到結束都沒吐 </think>（伺服器整段都當思考送）：沒有正式回答也沒叫工具，不要當成功
             let answered = self.open?.kind == "text" && !(self.open?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if m?.think == .lfm, level == "high", tools.isEmpty, !answered {
+            if m.think == .lfm, level == "high", tools.isEmpty, !answered {
                 self.fail(L("本機模型想完之前就結束了，沒有正式回答，請重試"))
                 return
             }
@@ -815,7 +1035,7 @@ final class LocalBridge {
         今天：\(df.string(from: Date()))
         不確定的事實直接說不確定，不要編造。
         """ + nameLine()
-        if Self.info(model)?.tools ?? true {
+        if Self.info(model).tools {
             s += "\n要看檔案、跑指令、建立或修改檔案時，用提供的工具；路徑用絕對路徑。工具結果回來之前不要假設結果。"
             s += "\n「這個專案」就是工作資料夾；只給檔名沒給路徑時，先自己在工作資料夾裡找，不要反問使用者。"
         } else {

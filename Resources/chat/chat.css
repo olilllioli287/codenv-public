@@ -152,6 +152,9 @@ code, pre, kbd { font-family: var(--mono); }
 .md table { border-collapse: collapse; width: 100%; font-size: 0.93em; line-height: 1.55; }
 .md th, .md td { padding: 6px 12px; border-bottom: 1px solid var(--tab-accent-soft); text-align: left; vertical-align: top; }
 .md th { background: var(--surface); font-weight: 600; border-bottom-color: var(--tab-accent); white-space: nowrap; }
+/* 短格（chat.js 加 nw，16 字以內）整格不換行：800px 下第一欄「2025/12/02（星期三上）」保持單行；
+   長內容照 body 的 overflow-wrap:anywhere 在欄內換行，窄視窗下 nowrap 的格子寬於欄位時在 .tbl 內橫向捲動 */
+.md td.nw, .md th.nw { white-space: nowrap; }
 .md tr:last-child td { border-bottom: 0; }
 .md td + td, .md th + th { border-left: 1px solid var(--tab-accent-soft); }
 

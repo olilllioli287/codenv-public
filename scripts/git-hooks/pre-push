@@ -1,0 +1,13 @@
+#!/bin/bash
+# pre-push 護欄（12/02 改名前置）：這個 repo 是私人版（GitHub repo id 1429950362）。只允許推到「id 是 1429950362 且 PRIVATE」的遠端；
+# 以 id 判斷不看名字。公版（id 1434596559）接手舊名 codenv 之後，還指著舊名的 remote 會被這裡擋下，避免私人歷史（tag／分支）送進公開 repo。
+# 查不到（沒網路、gh 沒登入）一律擋下。緊急略過：CODENV_SKIP_PREPUSH_GUARD=1 git push …（會留下警告）。
+[ "${CODENV_SKIP_PREPUSH_GUARD:-0}" = 1 ] && { echo "pre-push 護欄：已用 CODENV_SKIP_PREPUSH_GUARD=1 略過" >&2; exit 0; }
+url="$2"
+repo=$(printf '%s' "$url" | sed -E 's#^(https?://([^@/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)##; s#\.git$##; s#/$##')
+info=$(gh api "repos/$repo" -q '"\(.id) \(.visibility)"' 2>/dev/null) || { echo "pre-push 護欄：查不到 GitHub repo ${repo}（沒網路或 gh 沒登入），不放行。" >&2; exit 1; }
+if [ "$info" != "1429950362 private" ]; then
+  echo "pre-push 護欄：${repo} 查到「${info}」，不是私人版（id 1429950362、private），已擋下這次 push。" >&2
+  exit 1
+fi
+exit 0

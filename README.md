@@ -43,7 +43,7 @@ The sidebar starts as the classic tree. Go to Settings (⌘ ,) → Appearance (�
 
 ## Installation
 
-1. Download `codenv-<version>.dmg` from [Releases](https://github.com/olilllioli287/codenv-public/releases/latest), then drag codenv into “Applications.”
+1. Download `codenv-<version>.dmg` from [Releases](https://github.com/olilllioli287/codenv/releases/latest), then drag codenv into “Applications.”
 2. The app uses a temporary (ad-hoc) signature and is not signed by an Apple Developer. On macOS 15 and later, right-click → “Open” no longer bypasses Gatekeeper. Try to open it once (it will be blocked), then go to “System Settings → Privacy & Security,” scroll down to codenv and click “Open Anyway”; or run `xattr -cr /Applications/codenv.app` in Terminal.
 3. Because it uses a temporary signature, **macOS treats it as a different app each time you install a new version**. Permissions you’ve granted (such as Full Disk Access) may need to be granted again after updating.
 
@@ -93,7 +93,7 @@ This feature is **on by default**. If codenv finds `agy` installed on your Mac, 
 ## Building from source
 
 ```bash
-git clone https://github.com/olilllioli287/codenv-public.git
+git clone https://github.com/olilllioli287/codenv.git
 cd codenv-public
 ./build.sh                                           # build, ad-hoc sign, install to ~/Applications/codenv.app
 CODENV_SIGN_IDENTITY="My Certificate" ./build.sh   # sign with your own certificate (permissions survive rebuilds)

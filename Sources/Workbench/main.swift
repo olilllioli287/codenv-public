@@ -147,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in Prefs.shared.checkAgyNotice() }
         I18n.startDumpIfAsked()
         installFeedbackTestHooks(args)
+        installToggleFullScreenDump(args)
         // 自動加入正在 tmux／iTerm 裡進行的對話（匯入視窗裡的選項）
         autoImportTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             guard let self, appDefaults.bool(forKey: "autoImportLive") else { return }
@@ -369,13 +370,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let appItem = NSMenuItem(); menu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: L("關於 codenv"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        // 私人版的顯示名稱是「codenv (dev)」（12/02 改名）：選單字串仍用「codenv」當翻譯鍵，再換成 Info.plist 的顯示名稱（公版是 codenv，不變）
+        let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? "codenv"
+        appMenu.addItem(withTitle: L("關於 codenv").replacingOccurrences(of: "codenv", with: appName), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L("設定…"), action: #selector(showSettings), keyEquivalent: ",")
         if Edition.updateRepo != nil { appMenu.addItem(withTitle: L("檢查更新…"), action: #selector(checkForUpdates), keyEquivalent: "") }
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: L("隱藏 codenv"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(withTitle: L("結束 codenv"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L("隱藏 codenv").replacingOccurrences(of: "codenv", with: appName), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: L("結束 codenv").replacingOccurrences(of: "codenv", with: appName), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let fileItem = NSMenuItem(); menu.addItem(fileItem)
@@ -432,6 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         f12.keyEquivalentModifierMask = []
         viewMenu.addItem(withTitle: L("桌寵位置（Ctrl+A b）"), action: #selector(togglePetSlot), keyEquivalent: "")
         viewMenu.addItem(.separator())
+        viewMenu.addItem(FullScreenMenu.makeItem())   // ⌃ ⌘ F：原生全螢幕（主視窗的 .fullScreenPrimary 在 MainWindow.swift）
         viewMenu.addItem(withTitle: L("放大文字"), action: #selector(zoomIn), keyEquivalent: "=")
         viewMenu.addItem(withTitle: L("縮小文字"), action: #selector(zoomOut), keyEquivalent: "-")
         viewMenu.addItem(withTitle: L("文字實際大小"), action: #selector(zoomReset), keyEquivalent: "0")

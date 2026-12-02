@@ -4,13 +4,13 @@
 # 它只會：fetch 官方、git merge、編譯安裝。不會 reset、不會 rebase、不會自動 stash 或 commit，也不會推到任何地方。
 #
 # 測試／進階用的環境變數：
-#   CODENV_UPSTREAM_URL   官方 repo 網址（預設 https://github.com/olilllioli287/codenv-public.git）
+#   CODENV_UPSTREAM_URL   官方 repo 網址（預設 https://github.com/olilllioli287/codenv.git）
 #   CODENV_UPSTREAM_BRANCH 要合的分支（預設 main）
 #   CODENV_BUILD_CMD      編譯安裝的指令（預設 ./build.sh）
 #   APP                   build.sh 安裝到哪（預設 ~/Applications/codenv.app）
 #   CODENV_NO_PAUSE=1     結束時不等按鍵
 
-OFFICIAL_URL="${CODENV_UPSTREAM_URL:-https://github.com/olilllioli287/codenv-public.git}"
+OFFICIAL_URL="${CODENV_UPSTREAM_URL:-https://github.com/olilllioli287/codenv.git}"
 BRANCH="${CODENV_UPSTREAM_BRANCH:-main}"
 BUILD_CMD="${CODENV_BUILD_CMD:-./build.sh}"
 

@@ -55,6 +55,8 @@ final class ChatSession {
     /// 收到一行 JSON：原始文字（直接交給網頁）和解析後的物件
     var onLine: ((String, [String: Any]) -> Void)?
     var onStatus: ((ChatStatus) -> Void)?
+    /// 最近一次 cross-session 往來（收到 <cross-session-message> 或自己呼叫 SendMessage）的時間；閒置回收用它判斷要不要留著程序。
+    private(set) var lastCrossSessionAt: Date?
     /// 程序結束（正常或出錯）；stderr 最後幾行
     var onExit: ((Int32, String) -> Void)?
     /// 主動 terminate()（換模型、關格、停 agy）：舊程序的 terminationHandler 會略過、onExit 不會來，靠這個清它留下的活動紀錄
@@ -1221,9 +1223,24 @@ final class ChatSession {
                 let eventLine = (try? JSONSerialization.data(withJSONObject: event)).flatMap { String(data: $0, encoding: .utf8) } ?? line
                 if swallowRename(event) { track(event); if let n = pendingName, status == .idle, silentRenames == 0 { sendRename(n) }; continue }
                 track(event); onLine?(eventLine, event)
+                if Self.isCrossSessionTraffic(line: line, event: event) { lastCrossSessionAt = Date() }
                 // Claude 做事時改的名字：這一輪結束（變閒置）後補送
                 if let n = pendingName, status == .idle { sendRename(n) }
             }
+        }
+    }
+
+    /// cross-session 往來：別的 Claude 寄來的 <cross-session-message>（user／attachment），或自己呼叫 SendMessage（assistant 的 tool_use）。
+    /// stream_event 是逐片段的串流，不掃字串，直接回 false。
+    static func isCrossSessionTraffic(line: String, event: [String: Any]) -> Bool {
+        guard let type = event["type"] as? String else { return false }
+        switch type {
+        case "user", "attachment": return line.contains("cross-session-message from=")
+        case "assistant":
+            // 用解析後的內容判斷（不依賴 JSON 的空白或鍵序）：有 tool_use 且工具名是 SendMessage
+            guard let blocks = (event["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return false }
+            return blocks.contains { $0["type"] as? String == "tool_use" && $0["name"] as? String == "SendMessage" }
+        default: return false
         }
     }
 

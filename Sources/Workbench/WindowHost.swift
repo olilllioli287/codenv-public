@@ -431,9 +431,15 @@ final class DragHandle: NSView {
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) { Self.moveWindow(e, window) }
     /// 分頁列的空白處（＋ 右邊、分頁之間）也叫這個
+    /// 正在追滑鼠搬視窗（換螢幕後的重提交不能在這時動 frame）
+    nonisolated(unsafe) static var isTrackingWindowMove = false
     static func moveWindow(_ e: NSEvent, _ w: NSWindow?) {
         guard let w else { return }
+        // 全螢幕時不搬視窗、也不 zoom：全螢幕的位置與大小歸系統管，硬設 frame 會把視窗拉出全螢幕
+        guard !w.styleMask.contains(.fullScreen) else { return }
         if e.clickCount == 2 { w.zoom(nil); return }
+        isTrackingWindowMove = true
+        defer { isTrackingWindowMove = false }
         let start = NSEvent.mouseLocation
         let origin = w.frame.origin
         while let ev = w.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {

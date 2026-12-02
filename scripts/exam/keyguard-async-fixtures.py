@@ -22,19 +22,22 @@ def random_hex(length=64):
 
 
 def write_filled(path, target_size, prefix, fill):
+    if not fill:
+        raise ValueError(f"fixture fill is empty: {path.name}")
     path.parent.mkdir(parents=True, exist_ok=True)
+    block = fill * max(1, (256 * 1024) // len(fill))
     with path.open("wb") as output:
         output.write(prefix)
         remaining = target_size - len(prefix)
         if remaining < 0:
             raise ValueError(f"fixture prefix exceeds target size: {path.name}")
         while remaining:
-            chunk = fill[:remaining]
+            chunk = block[:remaining]
             output.write(chunk)
             remaining -= len(chunk)
 
 
-def write_large_html(path, target_size, include_fake_findings=False):
+def write_large_html(path, target_size, include_fake_findings=False, filler_stride=4096):
     tags = b"".join(
         f"<meta name='exam-{i}' content='{random_hex(64)}'>".encode("ascii")
         for i in range(48)
@@ -52,7 +55,9 @@ def write_large_html(path, target_size, include_fake_findings=False):
             "highEntropyCandidateOffset": prefix.find(high_entropy),
         }
     filler = b"<p data-exam='" + random_hex(128).encode("ascii") + b"'>synthetic padding</p>"
-    filler += b"x" * (4096 - len(filler))
+    if filler_stride < len(filler):
+        raise ValueError(f"filler_stride too small: {filler_stride}")
+    filler += b"x" * (filler_stride - len(filler))
     write_filled(path, target_size, prefix, filler)
     return fake_offsets
 
@@ -106,7 +111,10 @@ def make_fixtures(root):
 
     g2 = root / "G2-findings"
     html = g2 / "large-one-line-with-synthetic-findings.html"
-    offsets = write_large_html(html, 20 * MIB, include_fake_findings=True)
+    # G2 在 8 MB 單行內含 key= 前文；每 4 KiB 放 hex 會在 07.11 對拍工具觸發 2,001 次 O(L) 單行重掃（約 250 秒）。
+    # 改為每 256 KiB 放一組 hex，仍涵蓋 5 KB～7.87 MB 全段（共 80 個 hexRun／82 筆 findings），
+    # 07.11 單次同步掃描仍卡頓約 6–9 秒（遠高於 500 ms 紅燈門檻），單跑總耗時降至約 20–30 秒。
+    offsets = write_large_html(html, 20 * MIB, include_fake_findings=True, filler_stride=256 * 1024)
     manifest["cases"]["G2"] = {
         "html": {"path": str(html), "bytes": html.stat().st_size, "lines": 1},
         "generatedFindingOffsets": offsets,

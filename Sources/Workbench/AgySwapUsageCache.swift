@@ -65,6 +65,7 @@ struct AgySwapAccountDisplay: Identifiable, Equatable {
     let ageText: String
     let buckets: [UsageBucket]
     let source: String?
+    let loginInvalid: Bool
 
     init(
         name: String,
@@ -73,7 +74,8 @@ struct AgySwapAccountDisplay: Identifiable, Equatable {
         readAt: Date?,
         ageText: String,
         buckets: [UsageBucket],
-        source: String? = nil
+        source: String? = nil,
+        loginInvalid: Bool = false
     ) {
         self.name = name
         self.isActive = isActive
@@ -82,6 +84,7 @@ struct AgySwapAccountDisplay: Identifiable, Equatable {
         self.ageText = ageText
         self.buckets = buckets
         self.source = source
+        self.loginInvalid = loginInvalid || (state == .invalid)
     }
 }
 
@@ -392,10 +395,10 @@ enum AgySwapUsageCache {
     }
 
     /// 依 status、本輪即時讀取結果（若有）、Syrtis 配對結果與磁碟快取組裝多帳號顯示清單（依帳號名排序）。
-    /// - 失效（`invalid == true`）：只顯示「登入失效」，不混舊百分比（即使磁碟有舊快取）。
+    /// - 失效（`invalid == true`）：若 Syrtis 可讀且配上且有 buckets，照樣顯示 Syrtis 數字並標註 `loginInvalid = true`；若 Syrtis 無可用資料，維持「登入失效」、不混磁碟舊快取。
     /// - `verify_failures == 1` 且 `invalid == false`：不標失效。
-    /// - 現用帳號取值順序：本輪即時值（Mac）→ Syrtis 已配對值（Syrtis 活著且配上，且 `preferSyrtisForActive == true`）→ 磁碟快取（`.cached`）→ `.never`。
-    /// - 非現用帳號取值順序：啟用 Syrtis 時只看 Syrtis 已配對值，否則 `.never`（絕不退回舊快取）；未啟用 Syrtis 時讀磁碟快取或 `.never`。
+    /// - 現用帳號取值順序：本輪即時值（Mac）→ Syrtis 已配對值（Syrtis 可讀且配上，且 `preferSyrtisForActive == true`）→ 磁碟快取（`.cached`）→ `.never`。
+    /// - 非現用帳號取值順序：啟用 Syrtis 時只看 Syrtis 已配對值（即使檔案 mtime > 30 分仍顯示，僅檔不存在或壞檔時清空），否則 `.never`（絕不退回舊快取）；未啟用 Syrtis 時讀磁碟快取或 `.never`。
     /// - 切換後新現用沒有即時資料時，只看新現用自己的 Syrtis／磁碟快取（沒有即「還沒讀過」），絕不拿前一帳號數字。
     static func buildDisplayAccounts(
         status: AgySwapStatus,
@@ -421,6 +424,23 @@ enum AgySwapUsageCache {
         return sorted.map { account in
             let isActive = (account.name == activeName)
             if account.invalid {
+                // 需求 A：agy-swap 標 invalid 時，只認 Syrtis 可用資料（絕不混磁碟 AgySwapUsageCache 舊快取）。
+                if let syrtis = syrtisResult,
+                   syrtis.isReadable,
+                   let matched = syrtis.accountResults[account.name],
+                   !matched.buckets.isEmpty {
+                    let effectiveDate = syrtis.effectiveDataDate(for: matched)
+                    return AgySwapAccountDisplay(
+                        name: account.name,
+                        isActive: isActive,
+                        state: .live,
+                        readAt: matched.latestSampledAt,
+                        ageText: formatAgeText(readAt: effectiveDate, now: now),
+                        buckets: matched.buckets,
+                        source: "syrtis",
+                        loginInvalid: true
+                    )
+                }
                 return AgySwapAccountDisplay(
                     name: account.name,
                     isActive: isActive,
@@ -428,7 +448,8 @@ enum AgySwapUsageCache {
                     readAt: nil,
                     ageText: L("登入失效"),
                     buckets: [],
-                    source: nil
+                    source: nil,
+                    loginInvalid: true
                 )
             }
             if let liveAccount, liveAccount == account.name,
@@ -445,21 +466,23 @@ enum AgySwapUsageCache {
                 )
             }
             if let syrtis = syrtisResult, syrtis.enabled {
-                // 00.08.03 第 2 版：現用帳號無本輪即時值時優先用 Syrtis 配對值（若活著且配上），
-                // 沒配上或 Syrtis 沒活著才退回磁碟快取／.never；非現用帳號維持不退回舊快取（00.08.01 契約）。
+                // 00.08.03 第 2 版＋F12 新鮮度修正：只要 Syrtis 歷史檔可讀（.ok 或 .stale）且配上，就顯示數字，
+                // 僅在讀不到（.missing / .corrupt）或沒配上時清空。非現用帳號絕不退回舊快取。
                 let allowSyrtisForThisAccount = !isActive || preferSyrtisForActive
                 if allowSyrtisForThisAccount,
-                   !syrtis.stale,
+                   syrtis.isReadable,
                    let matched = syrtis.accountResults[account.name],
                    !matched.buckets.isEmpty {
+                    let effectiveDate = syrtis.effectiveDataDate(for: matched)
                     return AgySwapAccountDisplay(
                         name: account.name,
                         isActive: isActive,
                         state: .live,
                         readAt: matched.latestSampledAt,
-                        ageText: formatAgeText(readAt: matched.latestSampledAt, now: now),
+                        ageText: formatAgeText(readAt: effectiveDate, now: now),
                         buckets: matched.buckets,
-                        source: "syrtis"
+                        source: "syrtis",
+                        loginInvalid: false
                     )
                 }
                 if !isActive {

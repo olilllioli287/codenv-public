@@ -12,6 +12,7 @@ final class MainWindowController: NSWindowController {
     private var collabSub: AnyCancellable?
     private var webEditingFocusSub: AnyCancellable?
     private var bag: Set<AnyCancellable> = []
+    private var windowResubmitter: WindowResubmitter?   // 換螢幕後重提交視窗幀（見 WindowResubmit.swift）
     var openSettings: () -> Void = {}
     private var keys: PrefixKeys?
     var lidKeeper: LidKeeper?
@@ -63,6 +64,8 @@ final class MainWindowController: NSWindowController {
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.isRestorable = false
+        // 允許原生全螢幕（⌃ ⌘ F，選單「顯示方式」→「進入全螢幕」）；insert 保留視窗原本的其他 collectionBehavior
+        w.collectionBehavior.insert(.fullScreenPrimary)
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         // 上緣不能拖視窗（系統會在 App 收到之前就接走，分頁就拖不了）；只有分頁列左邊那塊空白能拖（TabBar 的 DragHandle）
@@ -201,6 +204,7 @@ final class MainWindowController: NSWindowController {
             }
         }
         WindowDiag.install(on: w)
+        let resubmitter = WindowResubmitter(window: w); resubmitter.install(); windowResubmitter = resubmitter
 
         host.onCollabPause = { [weak self] p in self?.pauseCollab(p) }
         host.onNewWindow = { [weak self] in self?.newWindow() }
@@ -1257,6 +1261,8 @@ final class MainWindowController: NSWindowController {
     /// 存視窗的原始座標（x y 寬 高，全螢幕座標）
     func saveFrame() {
         guard appDefaults === UserDefaults.standard, let w = window, !w.isMiniaturized else { return }
+        // 全螢幕時 frame 是整個螢幕：不存，免得全螢幕下 ⌘Q、下次啟動變成螢幕大小的一般視窗（退出全螢幕的 didResize 會把正確大小存回來）
+        guard !w.styleMask.contains(.fullScreen) else { return }
         let f = w.frame
         UserDefaults.standard.set("\(f.minX) \(f.minY) \(f.width) \(f.height)", forKey: Self.frameKey)
     }

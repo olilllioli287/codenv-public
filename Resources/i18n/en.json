@@ -685,6 +685,7 @@
  "改目標": "Edit Objective",
  "放大中": "Zoomed",
  "放大文字": "Make Text Bigger",
+ "進入全螢幕": "Enter Full Screen",
  "放大／縮小／實際文字大小": "Zoom In / Zoom Out / Actual Size",
  "放大／還原目前那格": "Zoom/Restore Focused Pane",
  "放大／還原這格": "Zoom/Restore This Pane",
@@ -1928,6 +1929,7 @@
  "凌晨 %@": "%@ AM",
  "早上 %@": "%@ AM",
  "中午 %@": "%@ PM",
- "下午 %@": "%@ PM",
- "晚上 %@": "%@ PM"
+  "下午 %@": "%@ PM",
+  "晚上 %@": "%@ PM",
+  "Syrtis 讀不到": "Syrtis unreadable"
 }

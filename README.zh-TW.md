@@ -43,7 +43,7 @@
 
 ## 安裝
 
-1. 到 [Releases](https://github.com/olilllioli287/codenv-public/releases/latest) 下載 `codenv-<版本>.dmg`，把 codenv 拖進「應用程式」。
+1. 到 [Releases](https://github.com/olilllioli287/codenv/releases/latest) 下載 `codenv-<版本>.dmg`，把 codenv 拖進「應用程式」。
 2. App 用的是臨時（ad-hoc）簽章，沒有 Apple 開發者簽名。macOS 15 以後按右鍵「打開」已經繞不過 Gatekeeper：先試著打開一次（會被擋），再到「系統設定 → 隱私權與安全性」往下找到 codenv，按「強制打開」；或在終端機執行 `xattr -cr /Applications/codenv.app`。
 3. 因為是臨時簽章，**每次換新版，macOS 都會把它當成不同的 App**：你給過的權限（例如完整磁碟取用權限）更新後可能要重新給一次。
 
@@ -93,7 +93,7 @@ Gemini 聊天室、灰字下一句建議、用量查詢、看板讓 Claude 自�
 ## 從原始碼編譯
 
 ```bash
-git clone https://github.com/olilllioli287/codenv-public.git
+git clone https://github.com/olilllioli287/codenv.git
 cd codenv-public
 ./build.sh                                   # 編譯、臨時簽章、裝到 ~/Applications/codenv.app
 CODENV_SIGN_IDENTITY="我的憑證" ./build.sh   # 用自己的憑證簽章（重新編譯後權限不會掉）

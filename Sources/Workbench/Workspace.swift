@@ -283,7 +283,23 @@ final class Workspace {
     /// 安全檢查跟 releaseUnplaced 同一套 canRelease：工作中、等你回答（status）、背景工作、排隊中的訊息（寄件匣）、輸入框草稿、! 指令、程式碼區程式都不收。
     /// 收掉後 wake／SendMessage／使用者點開時再起。
     var idleReleaseSeconds: TimeInterval = 15 * 60
+    /// 近這麼久有 cross-session 往來的聊天室不被閒置收掉（別的 Claude 隨時可能 SendMessage 過來；程序收掉後寄件端會回 not reachable）
+    var crossSessionKeepSeconds: TimeInterval = 2 * 60 * 60
     private var bgIdleSince: [UUID: Date] = [:]
+
+    /// 總指揮與各區區長（各 Session 的 chief）不被閒置計時收掉：它們要隨時能收到別的聊天室的 SendMessage，
+    /// 程序被收掉後 SendMessage 會回 not reachable（11/30 總指揮收不到出版前通知，使用者選「總指揮區長不被關」）。
+    static func excludingChiefs(_ ids: Set<UUID>, sessions: [SessionLayout]) -> Set<UUID> {
+        ids.subtracting(sessions.compactMap { $0.chief })
+    }
+
+    /// 近 keep 秒內有 cross-session 往來（lastAt 有紀錄且夠近）的不算可收；沒有紀錄的照舊可收。
+    static func excludingRecentCrossSession(_ ids: Set<UUID>, lastAt: [UUID: Date], now: Date, keep: TimeInterval) -> Set<UUID> {
+        ids.filter { id in
+            guard let t = lastAt[id] else { return true }
+            return now.timeIntervalSince(t) >= keep
+        }
+    }
 
     func releaseBackgroundIdle(now: Date = Date()) {
         let commander = Prefs.shared.sidebarMode == "commander"
@@ -299,6 +315,9 @@ final class Workspace {
         background.subtract(foreground)
         var candidates = commander ? background : []
         for id in woken where !placed.contains(id) { candidates.insert(id) }
+        candidates = Self.excludingChiefs(candidates, sessions: store.sessions)
+        let crossAt = Dictionary(uniqueKeysWithValues: candidates.compactMap { id in (panes[id] as? ChatPane)?.session.lastCrossSessionAt.map { (id, $0) } })
+        candidates = Self.excludingRecentCrossSession(candidates, lastAt: crossAt, now: now, keep: crossSessionKeepSeconds)
         bgIdleSince = bgIdleSince.filter { candidates.contains($0.key) && panes[$0.key] != nil }
         for id in candidates {
             guard let c = panes[id] as? ChatPane, canRelease(id, c, ignoreWoken: true), c.codeLab?.hasUnsaved != true else { bgIdleSince[id] = nil; continue }

@@ -388,6 +388,13 @@
         for (const row of token.rows) { h += '<tr>'; for (const c of row) h += this.tablecell(c); h += '</tr>'; }
         return h + '</tbody></table></div>';
       },
+      // 儲存格照 marked 預設輸出（<td>／<th>，有對齊就帶 align），16 字以內的短格多加 class nw（CSS 整格不換行）。
+      // 門檻 16 的理由：800px 下 13–16 字的第一欄（例如「2025/12/02（星期三上）」）也要單行，否則會被擠成 2–3 行；
+      // 窄視窗下 nowrap 的格子寬於欄位時，表格在 .tbl 內橫向捲動，不撐出整頁。
+      tablecell(c) {
+        const html = marked.Renderer.prototype.tablecell.call(this, c);
+        return [...(c.text || '').trim()].length <= 16 ? html.replace(/^<(td|th)/, '<$1 class="nw"') : html;
+      },
     },
   });
   md._hl = 'sync';

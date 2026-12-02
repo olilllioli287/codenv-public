@@ -431,6 +431,13 @@ enum WindowDiag {
                             return
                         }
                         recordSnapshot(window: window, state: state, event: "\(event)+2s", allowAnomalyFollowUp: true)
+                        // 補 +5s 取樣（11/30：半透明發生時 AppKit 屬性都正常，多留一個時間點給之後對照 WindowServer 端）
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak window, weak state] in
+                            MainActor.assumeIsolated {
+                                guard let state, states[key] === state, let window else { return }
+                                recordSnapshot(window: window, state: state, event: "\(event)+5s", allowAnomalyFollowUp: true)
+                            }
+                        }
                     }
                 }
                 state.screenBackingFollowUpWork = second

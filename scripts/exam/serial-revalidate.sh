@@ -6,7 +6,8 @@
 # REVALIDATE_IGNORE_SERIAL=0 時照 cases.json 現行 serial 標記跑（驗收新標記用）。
 # 只給重驗用，不是正式考卷；不要外包 heavy-lock（exam.sh 自己會拿）。
 set -u
-cd "$(dirname "$0")/../.."
+HERE="$(cd "$(dirname "$0")" && pwd)"
+cd "$HERE/../.."
 IDS="${1:?用法：serial-revalidate.sh <ids檔> [輪數] [EXAM_JOBS] [輸出資料夾]}"
 ROUNDS="${2:-3}"; JOBS="${3:-4}"; OUT="${4:-/private/tmp/codenv-test/serial-revalidate}"
 : "${EXAM_APP:?要設 EXAM_APP=<測試用 codenv.app>}"
@@ -14,7 +15,7 @@ mkdir -p "$OUT"
 for r in $(seq 1 "$ROUNDS"); do
   start=$(date +%s)
   EXAM_IGNORE_SERIAL="${REVALIDATE_IGNORE_SERIAL:-1}" EXAM_JOBS="$JOBS" EXAM_HISTORY_FILE="$OUT/history-$r.json" \
-    CODENV_TEST_AGY_BIN="${CODENV_TEST_AGY_BIN:-/private/tmp/codenv-test/fake-agy-noop-release}" \
+    CODENV_TEST_AGY_BIN="${CODENV_TEST_AGY_BIN:-$HERE/fake-agy-noop}" \
     scripts/exam.sh --ids "$IDS" --require scripts/exam/release-required.txt > "$OUT/round-$r.log" 2>&1
   echo "round $r exit=$? seconds=$(( $(date +%s) - start ))" | tee -a "$OUT/rounds.txt"
 done

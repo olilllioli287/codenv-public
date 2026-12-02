@@ -2546,6 +2546,49 @@ extension AppDelegate {
                 if pair[0] == "colorScheme", ["dark", "light", "system"].contains(pair[1]) { Prefs.shared.colorScheme = pair[1] }
             }
         }
+        // --local-model-discovery-probe <state-dir 內的 JSON>：回傳假 HF 快取的候選、可啟動與不支援清單；不啟動引擎。
+        if args.contains("--state-dir"),
+           let i = args.firstIndex(of: "--local-model-discovery-probe"), i + 1 < args.count,
+           let cacheIndex = args.firstIndex(of: "--hf-hub-cache-dir"), cacheIndex + 1 < args.count,
+           let stateIndex = args.firstIndex(of: "--state-dir"), stateIndex + 1 < args.count {
+            let stateRoot = URL(fileURLWithPath: args[stateIndex + 1], isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+            let requested = URL(fileURLWithPath: args[i + 1]).standardizedFileURL
+            let output = requested.deletingLastPathComponent().resolvingSymlinksInPath()
+                .appendingPathComponent(requested.lastPathComponent).standardizedFileURL
+            let cache = URL(fileURLWithPath: args[cacheIndex + 1], isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+            guard !args[cacheIndex + 1].isEmpty,
+                  isTestProbeOutput(output, inside: stateRoot), isTestProbeOutput(cache, inside: stateRoot) else { return }
+            let cached = LocalBridge.cachedModels
+            let available = LocalBridge.available
+            let defaultModel = LocalBridge.defaultModel(in: available)
+            let summaryModel = LocalBridge.archiveSummaryModel(in: available)
+            let payload: [String: Any] = [
+                "cachedModels": cached.map { ["id": $0.id, "name": $0.name, "gb": $0.gb, "engine": $0.engine.rawValue] },
+                "availableIDs": available.map(\.id),
+                "unsupported": LocalBridge.unsupported.map { ["id": $0.id, "name": $0.name, "reason": $0.reason] },
+                "defaultModel": defaultModel?.id as Any? ?? NSNull(),
+                "archiveSummaryModel": summaryModel?.id as Any? ?? NSNull(),
+                "unknownInfo": ["tools": LocalBridge.info("example.test/unknown-model").tools,
+                                "levels": LocalBridge.levels("example.test/unknown-model")],
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: output, options: .atomic)
+            }
+        }
+        // --local-model-orphan-probe <state-dir 內 JSON>：啟動 state-dir 內的 fake oMLX，再由 C633 考卷 kill -9 這個測試 App。
+        if args.contains("--state-dir"),
+           let i = args.firstIndex(of: "--local-model-orphan-probe"), i + 1 < args.count,
+           let stateIndex = args.firstIndex(of: "--state-dir"), stateIndex + 1 < args.count,
+           let cacheIndex = args.firstIndex(of: "--hf-hub-cache-dir"), cacheIndex + 1 < args.count {
+            let state = URL(fileURLWithPath: args[stateIndex + 1], isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+            let requested = URL(fileURLWithPath: args[i + 1]).standardizedFileURL
+            let output = requested.deletingLastPathComponent().resolvingSymlinksInPath()
+                .appendingPathComponent(requested.lastPathComponent).standardizedFileURL
+            let cache = URL(fileURLWithPath: args[cacheIndex + 1], isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+            guard !args[cacheIndex + 1].isEmpty,
+                  isTestProbeOutput(output, inside: state), isTestProbeOutput(cache, inside: state) else { return }
+            LocalServer.shared.startOmlxParentWatchProbe(output: output)
+        }
         // --local-model-selection-probe <輸出.json>：讀假 HF 快取的預設／封存摘要選模，不啟動 MLX 或 agy。
         if args.contains("--state-dir"),
            let i = args.firstIndex(of: "--local-model-selection-probe"), i + 1 < args.count,
@@ -2912,6 +2955,7 @@ extension AppDelegate {
         if let i = args.firstIndex(of: "--claude"), i + 1 < args.count { workspace.claudeCommand = args[i + 1] }
         // 背景 Session 閒置回收的門檻縮短（秒），測回收用
         if let i = args.firstIndex(of: "--bg-idle-seconds"), i + 1 < args.count, let sec = Double(args[i + 1]), sec > 0 { workspace.idleReleaseSeconds = sec }
+        if let i = args.firstIndex(of: "--cross-keep-seconds"), i + 1 < args.count, let sec = Double(args[i + 1]), sec > 0 { workspace.crossSessionKeepSeconds = sec }
         // 摘要測試完全不用真的 claude；讀不到假檔就回報失敗，不能退回花額度的路徑。第一則訊息另搭配 --chat-claude 假後端。
         if let i = args.firstIndex(of: "--handoff-fake"), i + 1 < args.count { Handoff.fakeFile = URL(fileURLWithPath: args[i + 1]) }
         // --chat-args "參數 參數"：測試時多給 claude 的參數（例如 --permission-mode default，逼它來問權限）
@@ -2921,6 +2965,88 @@ extension AppDelegate {
         if let i = args.firstIndex(of: "--chat-log"), i + 1 < args.count {
             FileManager.default.createFile(atPath: args[i + 1], contents: nil)
             ChatSession.log = FileHandle(forWritingAtPath: args[i + 1])
+        }
+    }
+
+    /// --toggle-fullscreen-dump <路徑>（只在隔離 --state-dir 的測試實例生效）：啟動後 3 秒開始，對主視窗 toggleFullScreen 兩次，
+    /// 段與段之間用 didEnterFullScreen／didExitFullScreen 通知接續（不用固定 sleep 猜），結果寫成 JSON；從第一次呼叫起 15 秒內沒走完就寫 {"error": …}。
+    func installToggleFullScreenDump(_ args: [String]) {
+        guard Self.isolatedTestRun(args, "全螢幕"),
+              let i = args.firstIndex(of: "--toggle-fullscreen-dump"), i + 1 < args.count else { return }
+        // 輸出檔只能寫在 --state-dir 底下（跟其他探針一樣用 isTestProbeOutput 擋），免得被指到正式檔案
+        guard let j = args.firstIndex(of: "--state-dir"), j + 1 < args.count,
+              isTestProbeOutput(URL(fileURLWithPath: args[i + 1]), inside: URL(fileURLWithPath: args[j + 1], isDirectory: true)) else {
+            EventLog.log("測試", "--toggle-fullscreen-dump 輸出路徑不在 --state-dir 底下，忽略")
+            return
+        }
+        let probe = FullScreenToggleProbe(outPath: args[i + 1])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            probe.start(window: self?.main?.window)
+        }
+    }
+
+    /// 全螢幕探針：toggle 進入 → 等 didEnter → toggle 退出 → 等 didExit → 寫檔。觀察者持有探針，寫完或逾時才移除。
+    private final class FullScreenToggleProbe {
+        private let outPath: String
+        private var result: [String: Any] = [:]
+        private var stage = "等待主視窗"
+        private var tokens: [NSObjectProtocol] = []
+        private var finished = false
+        private weak var window: NSWindow?
+
+        init(outPath: String) { self.outPath = outPath }
+
+        func start(window: NSWindow?) {
+            guard let window else {
+                finish(error: "找不到主視窗")
+                return
+            }
+            self.window = window
+            stage = "進入全螢幕"
+            result["frameBeforeEnter"] = FullScreenToggleProbe.rect(window.frame)
+            result["collectionFullScreenPrimaryBeforeEnter"] = window.collectionBehavior.contains(.fullScreenPrimary)
+            let nc = NotificationCenter.default
+            tokens.append(nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [self] _ in
+                self.didEnter()
+            })
+            tokens.append(nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [self] _ in
+                self.didExit()
+            })
+            window.toggleFullScreen(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [self] in
+                self.finish(error: "逾時 15 秒，停在「\(self.stage)」")
+            }
+        }
+
+        private func didEnter() {
+            guard !finished, let window else { return }
+            result["styleHasFullScreenAfterEnter"] = window.styleMask.contains(.fullScreen)
+            result["collectionFullScreenPrimaryAfterEnter"] = window.collectionBehavior.contains(.fullScreenPrimary)
+            stage = "退出全螢幕"
+            // 進入動畫剛結束就立刻再 toggle 會被系統忽略；等 1 秒再退出
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak window] in window?.toggleFullScreen(nil) }
+        }
+
+        private func didExit() {
+            guard !finished, let window else { return }
+            result["styleHasFullScreenAfterExit"] = window.styleMask.contains(.fullScreen)
+            result["frameAfterExit"] = FullScreenToggleProbe.rect(window.frame)
+            finish(error: nil)
+        }
+
+        private func finish(error: String?) {
+            guard !finished else { return }
+            finished = true
+            tokens.forEach { NotificationCenter.default.removeObserver($0) }
+            tokens = []
+            if let error { result["error"] = error }
+            if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .prettyPrinted]) {
+                try? data.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+            }
+        }
+
+        private static func rect(_ r: NSRect) -> [String: Double] {
+            ["x": Double(r.minX), "y": Double(r.minY), "w": Double(r.width), "h": Double(r.height)]
         }
     }
 

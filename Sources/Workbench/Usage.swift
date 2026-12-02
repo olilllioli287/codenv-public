@@ -2298,7 +2298,7 @@ final class UsageMonitor: ObservableObject {
                         }
                     }
                     let validAccountNames = Set(displays.map(\.name))
-                    for d in displays where d.state == .invalid {
+                    for d in displays where d.state == .invalid || d.loginInvalid {
                         self.agyLiveBucketsByAccount.removeValue(forKey: d.name)
                     }
                     self.agyLiveBucketsByAccount = self.agyLiveBucketsByAccount.filter { validAccountNames.contains($0.key) }
@@ -2450,6 +2450,7 @@ final class UsageMonitor: ObservableObject {
             let totalSummary = AgyTotalSummary.computeTotalSummary(
                 accounts: agySwapAccounts,
                 syrtisStale: syrtisReadResult.stale,
+                syrtisUnreadable: syrtisReadResult.unreadable,
                 planMultipliers: AgyPlanMultipliers.load(from: appDefaults)
             )
             let glanceBuckets: [UsageBucket]
@@ -2538,6 +2539,9 @@ final class UsageMonitor: ObservableObject {
                     "source": account.source ?? NSNull(),
                     "displayed": isDisplayed,
                     "invalidHint": invalidHint,
+                    "loginInvalid": account.loginInvalid,
+                    "cannotAutoSwitchHint": NSNull(),
+                    "syrtisAgeHint": NSNull(),
                     "planMultiplier": multiplier,
                     "syrtisMatched": matched != nil,
                     "syrtisMatchMethod": matched?.method.rawValue ?? NSNull(),
@@ -2546,12 +2550,14 @@ final class UsageMonitor: ObservableObject {
                     "rows": account.buckets.map { [
                         "label": $0.label,
                         "remainingPercent": $0.remaining,
+                        "resetNote": NSNull(),
                     ] as [String: Any] },
                 ]
             }
             totalPayload = AgyTotalSummary.computeTotalSummary(
                 accounts: agySwapAccounts,
                 syrtisStale: syrtisReadResult.stale,
+                syrtisUnreadable: syrtisReadResult.unreadable,
                 planMultipliers: planMultipliers
             )?.dumpPayload() ?? NSNull()
         } else {
@@ -2662,14 +2668,12 @@ final class UsageMonitor: ObservableObject {
             if let summary = AgyTotalSummary.computeTotalSummary(
                 accounts: agySwapAccounts,
                 syrtisStale: syrtisReadResult.stale,
+                syrtisUnreadable: syrtisReadResult.unreadable,
                 planMultipliers: planMultipliers
             ) {
                 lines.append(summary.title)
                 for row in summary.rows {
                     lines.append("\(row.displayLabel) \(row.percent)%")
-                    if let footnote = row.footnoteText() {
-                        lines.append(footnote)
-                    }
                 }
             }
             for account in AgyAccountSectionPresentation.displayedAccounts(agySwapAccounts) {
@@ -2701,11 +2705,17 @@ final class UsageMonitor: ObservableObject {
                     for row in claudeAgyRows { lines.append(contentsOf: Self.rowDisplayLines(row)) }
                 }
             }
+            for account in AgyAccountSectionPresentation.noNumberAccounts(agySwapAccounts) {
+                let planBadge = AgyPlanMultipliers.badgeText(
+                    for: AgyPlanMultipliers.multiplier(for: account.name, defaults: defaults)
+                )
+                lines.append(AgyAccountSectionPresentation.noNumberLine(for: account, planBadge: planBadge))
+            }
             for account in agySwapAccounts where account.state == .invalid {
                 lines.append(L("\(account.name) 登入失效"))
             }
-            if let staleHint = syrtisReadResult.staleHint {
-                lines.append(staleHint)
+            if let unreadableHint = syrtisReadResult.unreadableHint {
+                lines.append(unreadableHint)
             }
             return lines
         }
@@ -2910,6 +2920,7 @@ final class UsageMonitor: ObservableObject {
             ? (AgyTotalSummary.computeTotalSummary(
                 accounts: agySwapAccounts,
                 syrtisStale: syrtisReadResult.stale,
+                syrtisUnreadable: syrtisReadResult.unreadable,
                 planMultipliers: AgyPlanMultipliers.load(from: defaults)
             )?.dumpPayload() ?? NSNull())
             : NSNull()
@@ -4236,6 +4247,11 @@ enum AgyAccountSectionPresentation {
         accounts.filter(hasNumericData)
     }
 
+    /// 沒有數字的帳號（還沒讀過等）：照樣列一行、數字位置顯示「—」；登入失效的帳號已有自己的「登入失效」列，這裡不收。
+    static func noNumberAccounts(_ accounts: [AgySwapAccountDisplay]) -> [AgySwapAccountDisplay] {
+        accounts.filter { !hasNumericData($0) && $0.state != .invalid }
+    }
+
     static func defaultsKey(accountKey: String) -> String {
         "agyUsageAccountCollapsed.\(accountKey)"
     }
@@ -4289,6 +4305,15 @@ enum AgyAccountSectionPresentation {
         let summary = collapsedSummaryPercents(for: account)
         if let f = summary.fiveHour { parts.append(L("5 小時 \(f)%")) }
         if let w = summary.weekly { parts.append(L("每週 \(w)%")) }
+        return parts.joined(separator: " ")
+    }
+
+    /// 無數字帳號的單列文字（供畫面與 dump 一致）：帳號名 [方案] [使用中] —，數字位置固定是「—」。
+    static func noNumberLine(for account: AgySwapAccountDisplay, planBadge: String? = nil) -> String {
+        var parts = [account.name]
+        if let planBadge { parts.append(planBadge) }
+        if account.isActive { parts.append(L("使用中")) }
+        parts.append("—")
         return parts.joined(separator: " ")
     }
 }
@@ -5220,16 +5245,18 @@ struct UsageFullPage: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
     }
 
-    /// 換帳號模式（≥2 帳號）的 Gemini（agy）多帳號卡片：最上方為合計列（有資料才顯示），下方僅顯示有數字的帳號且可收合；登入失效帳號顯示灰字提示；Syrtis 過舊時角落顯示灰字。
+    /// 換帳號模式（≥2 帳號）的 Gemini（agy）多帳號卡片：最上方為合計列（有資料才顯示），下方依序為有數字的帳號（可收合）、無數字帳號的「—」單列、登入失效帳號的灰字提示；Syrtis 讀不到時角落顯示灰字。
     private func agyAccountsCard() -> some View {
         _ = agyPlanRevision
         let planMultipliers = AgyPlanMultipliers.load(from: appDefaults)
         let totalSummary = AgyTotalSummary.computeTotalSummary(
             accounts: m.agySwapAccounts,
             syrtisStale: m.syrtisReadResult.stale,
+            syrtisUnreadable: m.syrtisReadResult.unreadable,
             planMultipliers: planMultipliers
         )
         let displayedAccounts = AgyAccountSectionPresentation.displayedAccounts(m.agySwapAccounts)
+        let noNumberAccounts = AgyAccountSectionPresentation.noNumberAccounts(m.agySwapAccounts)
         let invalidAccounts = m.agySwapAccounts.filter { $0.state == .invalid }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
@@ -5244,7 +5271,7 @@ struct UsageFullPage: View {
             }
             if let totalSummary {
                 agyTotalSection(totalSummary)
-                if !displayedAccounts.isEmpty || !invalidAccounts.isEmpty {
+                if !displayedAccounts.isEmpty || !noNumberAccounts.isEmpty || !invalidAccounts.isEmpty {
                     Divider().opacity(0.35)
                 }
             }
@@ -5254,11 +5281,23 @@ struct UsageFullPage: View {
                 }
                 agySwapAccountSection(account)
             }
-            if !invalidAccounts.isEmpty {
+            if !invalidAccounts.isEmpty || !noNumberAccounts.isEmpty {
                 if !displayedAccounts.isEmpty {
                     Divider().opacity(0.25)
                 }
                 VStack(alignment: .leading, spacing: 4 * s) {
+                    ForEach(noNumberAccounts) { account in
+                        Text(AgyAccountSectionPresentation.noNumberLine(
+                            for: account,
+                            planBadge: AgyPlanMultipliers.badgeText(
+                                for: AgyPlanMultipliers.multiplier(for: account.name, defaults: appDefaults)
+                            )
+                        ))
+                            .font(InterfaceFont.swiftUIFont(size: 11 * s))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .contextMenu { agyPlanContextMenu(for: account.name) }
+                    }
                     ForEach(invalidAccounts) { account in
                         Text(L("\(account.name) 登入失效"))
                             .font(InterfaceFont.swiftUIFont(size: 11 * s))
@@ -5268,10 +5307,10 @@ struct UsageFullPage: View {
                     }
                 }
             }
-            if let staleHint = m.syrtisReadResult.staleHint {
+            if let unreadableHint = m.syrtisReadResult.unreadableHint {
                 HStack {
                     Spacer(minLength: 4)
-                    Text(staleHint)
+                    Text(unreadableHint)
                         .font(InterfaceFont.swiftUIFont(size: 10 * s))
                         .foregroundStyle(.tertiary)
                         .fixedSize()
@@ -5312,12 +5351,6 @@ struct UsageFullPage: View {
                         }
                     }
                     .frame(height: 5)
-                    if let footnote = row.footnoteText() {
-                        Text(footnote)
-                            .font(InterfaceFont.swiftUIFont(size: 10.5 * s))
-                            .foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
             }
         }

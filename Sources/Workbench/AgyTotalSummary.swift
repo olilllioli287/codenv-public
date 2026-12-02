@@ -95,7 +95,7 @@ enum AgyTotalExclusionReason: String, Equatable, CaseIterable {
         case .invalid:
             return L("登入失效")
         case .syrtisStale:
-            return L("Syrtis 沒在更新")
+            return L("Syrtis 讀不到")
         case .unmatched:
             return L("沒配上")
         }
@@ -254,6 +254,7 @@ struct AgyTotalSummary: Equatable {
     static func computeTotalSummary(
         accounts: [AgySwapAccountDisplay],
         syrtisStale: Bool = false,
+        syrtisUnreadable: Bool? = nil,
         planMultipliers: [String: Double] = [:]
     ) -> AgyTotalSummary? {
         let totalCount = accounts.count
@@ -267,6 +268,7 @@ struct AgyTotalSummary: Equatable {
             multipliers: planMultipliers
         )
 
+        let treatAsSyrtisUnavailable = syrtisUnreadable ?? syrtisStale
         let excludedAccounts: [AgyTotalExcludedAccount] = accounts.compactMap { account in
             if account.state == .live && !account.buckets.isEmpty {
                 return nil
@@ -274,7 +276,7 @@ struct AgyTotalSummary: Equatable {
             let reason: AgyTotalExclusionReason
             if account.state == .invalid {
                 reason = .invalid
-            } else if syrtisStale {
+            } else if treatAsSyrtisUnavailable {
                 reason = .syrtisStale
             } else {
                 reason = .unmatched

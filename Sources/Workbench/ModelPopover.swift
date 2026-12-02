@@ -12,6 +12,7 @@ struct ModelRow: Identifiable, Equatable {
     let title: String
     let tip: String
     let checked: Bool
+    var disabled = false
 
     /// 放在哪個分頁：看 id 的前綴（local: 本機；agy: 經 agy，名字有 claude 的歸 Claude，其他歸 Gemini；沒前綴是 Claude Code）
     var tab: ModelTab {
@@ -235,6 +236,7 @@ struct ModelPanel: View {
                             Button(action: { m.onPickModel?(row.id); m.showingModels = false; m.tab = nil; m.onSizeChange?() }) {
                                 HStack(spacing: 6) {
                                     Text(row.shownTitle).font(.system(size: 15))
+                                        .foregroundStyle(row.disabled ? Color.secondary : Color.primary)
                                     if let v = row.via { Text("(\(v))").font(.system(size: 13)).foregroundStyle(.tertiary) }
                                     Spacer()
                                     if row.checked { Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary) }
@@ -243,6 +245,7 @@ struct ModelPanel: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(HoverPlain())
+                            .disabled(row.disabled)
                             .help(row.tip)
                         }
                     }

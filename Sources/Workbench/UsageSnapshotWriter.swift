@@ -871,6 +871,45 @@ final class UsageSnapshotWriter {
         return entry
     }
 
+    /// 將 `monitor.agySwapAccounts` 轉回改動前給 `quota_picker`／`codenv-todo pick` 使用的舊語意：
+    /// 1. `loginInvalid == true` 的帳號即使有 Syrtis 補位數字，在快照中仍降回 `.invalid` 與空 `buckets`（避免 pick 誤當成可自動切換帳號）。
+    /// 2. Syrtis 歷史檔 mtime > 30 分鐘（`syrtisStale == true`）時，所有 `source == "syrtis"` 的帳號清空回 `.never` 與空 `buckets`。
+    ///    差異說明：若現用帳號本輪無 Mac 即時值而由過舊 Syrtis 補位，舊流程曾退回磁碟快取（`.cached`）；
+    ///    Writer 在主執行緒僅讀記憶體狀態、不做額外磁碟快取 I/O，故此情境統一轉為 `.never`（兩者皆非 `.live`，皆不進 `agy-total` 亦不使 pool 變 `ok`）。
+    ///    已知後果（審查第 2 輪確認、接受）：pick 看不到該現用帳號的磁碟快取數字；若沒有其他帳號有 buckets，`agy-accounts` 的 status 會由 `stale` 變 `no_data`（或依 lastAgyOutcome 為 `error`）。
+    static func legacyPickAccounts(
+        from accounts: [AgySwapAccountDisplay],
+        syrtisStale: Bool
+    ) -> [AgySwapAccountDisplay] {
+        accounts.map { account in
+            if account.loginInvalid {
+                return AgySwapAccountDisplay(
+                    name: account.name,
+                    isActive: account.isActive,
+                    state: .invalid,
+                    readAt: nil,
+                    ageText: L("登入失效"),
+                    buckets: [],
+                    source: nil,
+                    loginInvalid: true
+                )
+            }
+            if syrtisStale && account.source == "syrtis" {
+                return AgySwapAccountDisplay(
+                    name: account.name,
+                    isActive: account.isActive,
+                    state: .never,
+                    readAt: nil,
+                    ageText: L("還沒讀過"),
+                    buckets: [],
+                    source: nil,
+                    loginInvalid: false
+                )
+            }
+            return account
+        }
+    }
+
     private static func buildAgyAccountsPool(monitor: UsageMonitor, now: Date) -> [String: Any] {
         // 明確禁止讀取 monitor.magpieAccounts / monitor.magpieQuotaTips（含未遮罩 email）。
         let isSwap = monitor.usesSwapAccountDisplay
@@ -882,7 +921,8 @@ final class UsageSnapshotWriter {
         var hasAnyAccountBuckets = false
 
         if isSwap {
-            for account in monitor.agySwapAccounts {
+            let pickAccounts = legacyPickAccounts(from: monitor.agySwapAccounts, syrtisStale: syrtisStale)
+            for account in pickAccounts {
                 guard AgySwapUsageCache.isValidAccountName(account.name) else { continue }
                 let acctSource: Any
                 if let src = account.source, src == "mac" || src == "syrtis" {
@@ -999,9 +1039,14 @@ final class UsageSnapshotWriter {
         let summary: AgyTotalSummary?
         if monitor.usesSwapAccountDisplay {
             let multipliers = AgyPlanMultipliers.load(from: defaults)
+            let syrtisStale = monitor.syrtisReadResult.stale
+            let pickAccounts = legacyPickAccounts(
+                from: monitor.agySwapAccounts,
+                syrtisStale: syrtisStale
+            )
             summary = AgyTotalSummary.computeTotalSummary(
-                accounts: monitor.agySwapAccounts,
-                syrtisStale: monitor.syrtisReadResult.stale,
+                accounts: pickAccounts,
+                syrtisStale: syrtisStale,
                 planMultipliers: multipliers
             )
         } else {

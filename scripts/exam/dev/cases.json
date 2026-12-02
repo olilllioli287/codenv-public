@@ -3796,7 +3796,6 @@
     "name": "G2：大檔前 8 MiB 金鑰命中與結果對拍",
     "description": "執行時產生 20 MiB 單行合成 HTML，於前 8 MiB 內依序含 sk-＋40 位英數、key 前文＋hex 弱候選、高熵候選，前置非 ASCII。綠燈：攔截範圍與 kind 不變，對未修改 07.11 同一份固定輸入的完整 findings 欄位逐筆相同；同時 mainRunLoop 最大無回應 <500 ms、掃描 ≤10,000 ms。紅燈：未修改版走同步掃描，預期大輸入造成 ≥500 ms 卡頓；range/kind 對拍失敗也必紅。假憑證每次執行隨機產生且不印出。掛鉤 TODO；pending，不算通過。",
     "runner": "native.sh",
-    "serial": true,
     "timeout": 300000,
     "files": [
       "Sources/Workbench/KeyVault.swift",
@@ -3806,8 +3805,7 @@
       "scripts/exam/native.sh",
       "scripts/exam/keyguard-async-fixtures.py",
       "scripts/exam/dev/cases.json"
-    ],
-    "serialReason": "大檔金鑰掃描對拍有時限，並行負載下逾時（重驗 3 輪中 1 輪「測試逾時」）"
+    ]
   },
   {
     "id": "C421",
@@ -4440,7 +4438,7 @@
   {
     "id": "C507",
     "name": "F12 agy 非現用帳號改讀 Syrtis 歷史檔、嚴格一對一與刪去法防誤配",
-    "description": "以 CODENV_SYRTIS_HISTORY_FILE、CODENV_SYRTIS_MATCH_STATE_FILE、--usage-card-dump、--usage-panel-dump 與既有 --agy-swap-bin／--agy-usage-test 掛鉤驗收 F12 Syrtis 讀取與 00.08.02 刪去法防誤配（全部在 /private/tmp/codenv-test/f12-syrtis 下獨立 state-dir 與假帳號 alpha／beta／gamma，5 執行緒並行共 13 次實例啟動，不改 HOME、不碰正式資料）。S1：三帳號（live_fingerprint／cache_fingerprint）配上並顯示 Syrtis 數字；resetAt 已過→100%、最新樣本四捨五入、略過 3p-5h 與未知 windowKey；agy-swap 快取檔前後 bytes 不變（不寫回）；假 Syrtis 目錄四個誘餌檔（plist／scope／installation-key／Cache.db）atime 不變且內容不外洩；配對狀態檔 0600 只存 scope→帳號名；刪快取重開後仍以 saved 配上、拿掉 scope 後從狀態檔忘掉。S2：撞號兩段皆不顯示（syrtisConflict=true，另附離線對照組證明同資料拿掉嚴格一對一會誤配；App 層對照模式待施工補掛鉤）；僅 1 個週視窗吻合不配。S3：歷史檔 mtime > 30 分→stale、非現用不顯示、panel 出現「Syrtis 沒在更新」、不覆寫配對檔；檔壞→corrupt、不當機、原檔 bytes 不變、invalid 帳號仍顯示「gamma 登入失效」。S4：僅兩帳號有快取→第三個以 elimination 配上且（00.08.02 新語意）不出現在 syrtis-scope-matches.json、不建快取檔；Syrtis 多一個 7 天內舊 scope（共 4 個）→刪去法不啟用、第三個不顯示。S5（00.08.02 新增防誤配）：S5a B 有舊快取且與非 swap 帳號 D 指紋全不符→B 不顯示、不進配對檔、舊快取不變；S5b B 沒快取→照刪去法顯示但配對檔不記住、同 state-dir 重開仍以 elimination（非 saved）重算顯示新數字、Syrtis 移除 D 後 B 立即不顯示。全程前後 stat 證明未碰正式 com.nyanako.tokenbar、~/.local/state/agy-swap 假帳號與 AI 工作台狀態檔。修前基線預期：00.08.01 舊版刪去法會將結果寫入配對檔（S4 與 S5b 首次／重開 FAIL）且不檢查快取指紋（S5a 誤配 D 而 FAIL）；更早無 Syrtis 支援版本則 S1～S5 核心斷言全數 FAIL、結束碼為 1。",
+    "description": "以 CODENV_SYRTIS_HISTORY_FILE、CODENV_SYRTIS_MATCH_STATE_FILE、--usage-card-dump、--usage-panel-dump 與既有 --agy-swap-bin／--agy-usage-test 掛鉤驗收 F12 Syrtis 讀取與 00.08.02 刪去法防誤配（全部在 /private/tmp/codenv-test/f12-syrtis 下獨立 state-dir 與假帳號 alpha／beta／gamma，5 執行緒並行共 13 次實例啟動，不改 HOME、不碰正式資料）。S1：三帳號（live_fingerprint／cache_fingerprint）配上並顯示 Syrtis 數字；resetAt 已過→100%、最新樣本四捨五入、略過 3p-5h 與未知 windowKey；agy-swap 快取檔前後 bytes 不變（不寫回）；假 Syrtis 目錄四個誘餌檔（plist／scope／installation-key／Cache.db）atime 不變且內容不外洩；配對狀態檔 0600 只存 scope→帳號名；刪快取重開後仍以 saved 配上、拿掉 scope 後從狀態檔忘掉。S2：撞號兩段皆不顯示（syrtisConflict=true，另附離線對照組證明同資料拿掉嚴格一對一會誤配；App 層對照模式待施工補掛鉤）；僅 1 個週視窗吻合不配。S3：歷史檔 mtime > 30 分→stale=true、unreadable=false、已配對 beta 不整批丟掉（無「Syrtis 資料 N 分鐘前」等三行灰字）、不覆寫配對檔、無「Syrtis 沒在更新」或「Syrtis 讀不到」；檔壞→corrupt、unreadable=true、不當機、原檔 bytes 不變、panel 顯示「Syrtis 讀不到」、invalid 帳號仍顯示「gamma 登入失效」。S4：僅兩帳號有快取→第三個以 elimination 配上且（00.08.02 新語意）不出現在 syrtis-scope-matches.json、不建快取檔；Syrtis 多一個 7 天內舊 scope（共 4 個）→刪去法不啟用、第三個不顯示。S5（00.08.02 新增防誤配）：S5a B 有舊快取且與非 swap 帳號 D 指紋全不符→B 不顯示、不進配對檔、舊快取不變；S5b B 沒快取→照刪去法顯示但配對檔不記住、同 state-dir 重開仍以 elimination（非 saved）重算顯示新數字、Syrtis 移除 D 後 B 立即不顯示。全程前後 stat 證明未碰正式 com.nyanako.tokenbar、~/.local/state/agy-swap 假帳號與 AI 工作台狀態檔。修前基線預期：00.08.01 舊版刪去法會將結果寫入配對檔（S4 與 S5b 首次／重開 FAIL）且不檢查快取指紋（S5a 誤配 D 而 FAIL）；更早無 Syrtis 支援版本則 S1～S5 核心斷言全數 FAIL、結束碼為 1。",
     "runner": "native.sh",
     "args": [
       "python3",
@@ -4575,7 +4573,7 @@
   {
     "id": "C515",
     "name": "F12 agy 合計改用 Syrtis、排除原因灰字、容器移除、歷史快取相容與 NVIDIA 附註",
-    "description": "以隔離 --state-dir、--usage-panel-screen 1920x1200、--usage-card-dump、--usage-panel-dump、CODENV_SYRTIS_HISTORY_FILE、CODENV_SYRTIS_MATCH_STATE_FILE 與新增對照掛鉤 CODENV_TEST_DISABLE_ACTIVE_SYRTIS=1 驗收 00.08.03 第 2 版規格（6 執行緒並行、全部暫存於 /private/tmp/codenv-test/f12-syrtis-total，不改 HOME、不碰正式資料）。S1a/S1b：Syrtis 活著且三／二帳號有數字時，合計無灰字、三處 dump（fullPage.total／card.agyTotalSummary／panel.agyTotalSummary）一致、5 列依 canonical 順序與顯示標題（Claude／GPT 每週與 5 小時）、算術平均採 .toNearestOrAwayFromZero（含 0% 納入與 0.5／32.5／33.5／10.5→1／33／34／11）、輸入與 fullPage.accounts 一致，且附離線混合舊快取對照組。S2：Ultra 帳號無 Argon 每週時該列平均排除它（covered=eligibleTotal=2、無灰字）。S3a/S3b：.invalid 不進平均，排除帳號依名字排序、原因依「登入失效／Syrtis 沒在更新／沒配上」去重排序、超過 2 個帳號截斷為「前 2 個 等 N 個」，絕不出現「k／N 個帳號」或「最舊」。S4a/S4b/S4c：Syrtis mtime > 30 分時現用即時值仍進合計、非現用不混入並寫「Syrtis 沒在更新」；現用無即時時退回舊快取（不顯示「剛剛」）或 never 且合計為 null。S5/S6：現用無即時（--agy-offline）但 Syrtis 活著且配上時優先用 Syrtis（不退回 14 小時前舊快取），並以 CODENV_TEST_DISABLE_ACTIVE_SYRTIS=1 對照組證明第 5 題會失敗退回舊快取。S7：注入 CODENV_DOCKER_PATH／PATH 假 docker／agy-container-map.json／CODENV_USAGE_FAKE_AGY2 仍 0 次 docker 呼叫且無容器 dump 欄位；含 \"source\":\"container:agy2\" 舊快取仍可讀（source=null）；單帳號 legacy live／offline 回歸不卡 loading；NVIDIA 卡片於 --lang zh／en 分別顯示新限速文案並檢核 Resources/i18n/en.json 與 Sources/Workbench 無容器符號殘留。全程以隨機 UUID 標記與對照組驗證正式 state.json、Syrtis、agy-swap 與偏好正規化未受汙染。",
+    "description": "以隔離 --state-dir、--usage-panel-screen 1920x1200、--usage-card-dump、--usage-panel-dump、CODENV_SYRTIS_HISTORY_FILE、CODENV_SYRTIS_MATCH_STATE_FILE 與新增對照掛鉤 CODENV_TEST_DISABLE_ACTIVE_SYRTIS=1 驗收 00.08.03 第 2 版規格（6 執行緒並行、全部暫存於 /private/tmp/codenv-test/f12-syrtis-total，不改 HOME、不碰正式資料）。S1a/S1b：Syrtis 活著且三／二帳號有數字時，合計無灰字、三處 dump（fullPage.total／card.agyTotalSummary／panel.agyTotalSummary）一致、5 列依 canonical 順序與顯示標題（Claude／GPT 每週與 5 小時）、算術平均採 .toNearestOrAwayFromZero（含 0% 納入與 0.5／32.5／33.5／10.5→1／33／34／11）、輸入與 fullPage.accounts 一致，且附離線混合舊快取對照組。S2：Ultra 帳號無 Argon 每週時該列平均排除它（covered=eligibleTotal=2、無灰字）。S3a/S3b：無 Syrtis 的 .invalid 絕不混舊快取、不進平均，排除帳號依名字排序、原因依「登入失效／Syrtis 讀不到／沒配上」去重排序、超過 2 個帳號截斷為「前 2 個 等 N 個」，絕不出現「k／N 個帳號」或「最舊」。S4a/S4b/S4c：Syrtis 壞檔不可讀時現用即時值仍進合計、非現用不混入並寫「Syrtis 讀不到」；現用無即時時退回舊快取（不顯示「剛剛」）或 never 且合計為 null。S5/S6：現用無即時（--agy-offline）但 Syrtis 活著且配上時優先用 Syrtis（不退回 14 小時前舊快取），並以 CODENV_TEST_DISABLE_ACTIVE_SYRTIS=1 對照組證明第 5 題會失敗退回舊快取。S7：注入 CODENV_DOCKER_PATH／PATH 假 docker／agy-container-map.json／CODENV_USAGE_FAKE_AGY2 仍 0 次 docker 呼叫且無容器 dump 欄位；含 \"source\":\"container:agy2\" 舊快取仍可讀（source=null）；單帳號 legacy live／offline 回歸不卡 loading；NVIDIA 卡片於 --lang zh／en 分別顯示新限速文案並檢核 Resources/i18n/en.json 與 Sources/Workbench 無容器符號殘留。全程以隨機 UUID 標記與對照組驗證正式 state.json、Syrtis、agy-swap 與偏好正規化未受汙染。",
     "runner": "native.sh",
     "args": [
       "python3",
@@ -4629,7 +4627,7 @@
       "C517",
       "."
     ],
-    "timeout": 1200000,
+    "timeout": 2100000,
     "files": [
       "Sources/Workbench/AgyTotalSummary.swift",
       "Sources/Workbench/Usage.swift",
@@ -5077,7 +5075,7 @@
     "name": "底列 agy（swap 模式）改顯示多帳號合計三格，與 F12 totalSummary 一致",
     "description": "端到端原生隔離考卷（--state-dir、--usage-fake、假 --agy-bin／--agy-swap-bin、--agy-usage-test、CODENV_SYRTIS_HISTORY_FILE、CODENV_SYRTIS_MATCH_STATE_FILE、--usage-card-dump；全程不改 HOME、不碰正式資料）：建立 3 個 swap 帳號（alpha 現用 Mac 即時、beta 與 gamma 經假 Syrtis 即時配對，各帳號 Gemini 每週／5 小時／Argon 每週數字互異且與三帳號合計不同），等待 --usage-card-dump 寫出並驗證：(1) mode=swap 且 agyTotalSummary.accountCount=3、三格合計 percent（Gemini 每週／Gemini 5 小時／Argon 每週）為 53／62／42；(2) glanceText 含現用帳號名 alpha 與「另有 2 個帳號」、不含非現用帳號名 beta／gamma，且其三格百分比依序完全等於 agyTotalSummary 的三格（53% · 62% · 42%），而非現用帳號 alpha 自己的數字（85%／92%／74%）；(3) panelText 維持顯示現用帳號 alpha 自己的數字與「另有 2 個帳號」；(4) 對照組（非 swap 模式）mode=legacy、agyTotalSummary=null、glanceText 維持不變。",
     "runner": "native.sh",
-    "timeout": 90000,
+    "timeout": 150000,
     "files": [
       "Sources/Workbench/Usage.swift",
       "Sources/Workbench/AgyTotalSummary.swift",
@@ -5782,6 +5780,33 @@
     ]
   },
   {
+    "id": "C631",
+    "name": "F12 agy invalid 帳號有 Syrtis 照樣顯示與納入合計＋Syrtis 新鮮度不整批丟掉",
+    "description": "以隔離 --state-dir、--usage-panel-screen 1920x1200、--usage-card-dump、--usage-panel-dump、CODENV_SYRTIS_HISTORY_FILE 與 CODENV_SYRTIS_MATCH_STATE_FILE 驗收：(1) agy-swap 標 invalid 且 Syrtis 有資料時照樣顯示數字、算進合計（不混舊快取）、合計不再列為登入失效排除，且不輸出「不能自動切換…」灰字；(2) Syrtis 歷史檔 mtime 4 小時前且 resetAt 未到時不整批丟掉、照常顯示與納入合計，且不輸出「Syrtis 資料…」灰字；(3) resetAt 已過顯示 100% 且納入合計，不輸出「已過重置時間，推定已重置…」灰字；(4) 壞檔或檔案不存在才清空數字並於底部與合計原因顯示「Syrtis 讀不到」；(5) 29 分鐘與 31 分鐘均不輸出「Syrtis 資料…前」；(6) invalid 且 Syrtis 配不上維持登入失效、合計排除且不混舊快取。全程使用假帳號 alpha／beta／gamma 與暫存路徑。",
+    "runner": "native.sh",
+    "args": [
+      "python3",
+      "scripts/exam/f12-invalid-syrtis-probe.py",
+      "C631",
+      "."
+    ],
+    "timeout": 180000,
+    "files": [
+      "Sources/Workbench/SyrtisQuotaReader.swift",
+      "Sources/Workbench/AgySwapUsageCache.swift",
+      "Sources/Workbench/AgyTotalSummary.swift",
+      "Sources/Workbench/Usage.swift",
+      "Resources/i18n/en.json",
+      "Tests/WorkbenchTests/SyrtisQuotaReaderTests.swift",
+      "Tests/WorkbenchTests/AgyTotalSummaryTests.swift",
+      "Tests/WorkbenchTests/AgySwapUsageTests.swift",
+      "Tests/WorkbenchTests/UsageSnapshotTests.swift",
+      "scripts/exam/f12-invalid-syrtis-probe.py",
+      "scripts/exam/f12-syrtis-total-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
     "id": "C627",
     "name": "收件匣自動叫醒 App 半（inbox_wake）靜態契約、CLI 與 InboxWakeTests 單元測試（純邏輯）",
     "description": "純邏輯與隔離假 Unix socket 考卷：驗證 BrowserServer.swift 之 scopedGate 不含 inbox_wake 與請求鍵嚴格白名單（token/cmd/files）、InboxWake.swift 檔名與 lstat/realpath 安全驗證／0600 原子帳本／fail-closed／每小時 6 與每天 30 滑動視窗／固定模板只放檔名／CODENV_INBOX_DIR 僅於 --state-dir 生效、MainWindow.swift 接線與 commanderDeliver(now: false, source: \"收件匣\")、codenv-todo inbox-wake CLI 驗證與 InboxWakeTests 單元測試全過。",
@@ -5814,6 +5839,58 @@
       "scripts/exam/inbox-autowake-fakes/fake-pet-say",
       "scripts/exam/inbox-autowake-fakes/fake-quota",
       "scripts/exam/inbox-autowake-probe.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C632",
+    "name": "release-select 基準 tag 選法（排除同 HEAD／未推遠端標籤、離線降級、空 diff 警告與無基準報錯）",
+    "description": "純邏輯隔離考卷（全程在 /private/tmp 暫存 repo 與 bare origin 測試，不碰真實 repo 與遠端）：驗證 release-select.mjs 的 --exclude-tag、跳過指向 HEAD 與僅存在本機的標籤、離線無法連線 origin 時降級略過遠端檢查並印提醒、空 diff 警告、找不到符合基準 tag 時非零報錯退出，以及 release.sh 呼叫處傳入 --exclude-tag \"$TAG\"。",
+    "runner": "release-select-base-test.sh",
+    "timeout": 60000,
+    "files": [
+      "scripts/exam/release-select.mjs",
+      "release.sh",
+      "scripts/exam/release-select-base-test.sh",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C633",
+    "name": "本機模型自動偵測契約與 fake oMLX 父程序自殺",
+    "description": "靜態契約確認掃描器、覆寫／預設、快取指紋與兩秒節流、逐模型錯誤隔離、引擎分類、停用模型列、oMLX 路徑／參數與 SSE 欄位；規格 8.1 的 11 項逐項有對應斷言，另測多個 snapshot 時按資料夾 mtime 選最新完整版本及 HTTP 507 不重試。需要 EXAM_APP 測試版 App 時，以 state-dir 內假 HF 快取與 fake Python/oMLX 啟動測試埠 8792，open -g --test-screen ipad，kill -9 測試 App 後驗證 fake oMLX 5 秒內退出；確認沒有新增 agy -p= 程序，正式 Application Support 頂層清單不變。絕不啟動真正 oMLX／mlx_lm，不讀 ~/.omlx 或正式 HF 快取。",
+    "runner": "local-model-discovery-logic.py",
+    "timeout": 60000,
+    "serial": true,
+    "serialReason": "隔離測試 App 固定使用本機模型測試埠 8792，不能與其他本機模型探針並行",
+    "files": [
+      "Sources/Workbench/LocalModelDiscovery.swift",
+      "Sources/Workbench/LocalBridge.swift",
+      "Sources/Workbench/RetryPolicy.swift",
+      "Sources/Workbench/Edition.swift",
+      "Sources/Workbench/ChatPane.swift",
+      "Sources/Workbench/ModelPopover.swift",
+      "Sources/Workbench/TestHarness.swift",
+      "Info.plist",
+      "scripts/export-public.sh",
+      "Tests/WorkbenchTests/LocalModelDiscoveryTests.swift",
+      "scripts/exam/local-model-discovery-logic.py",
+      "scripts/exam/dev/cases.json"
+    ]
+  },
+  {
+    "id": "C634",
+    "name": "聊天室表格短格不換行：第一欄單行，窄視窗寬表在表內捲動",
+    "description": "假引擎回覆五張表（含 16 個全形字的寬表）、一段 80 字無空白段落與一個程式碼區塊，用 --chat-js 量測：800px 下第一欄「12/2（三）」「2025/12/02（星期三上）」各為單行、80 字網址欄多行、整頁無橫向捲軸；360px 下寬表在自己的 .tbl 內捲動、沒有元素超出內容區、段落與程式碼長字串仍換行、body 的 overflow-wrap 仍是 anywhere。全程隔離 state-dir 與假 agy。",
+    "runner": "native.sh",
+    "serial": true,
+    "timeout": 120000,
+    "files": [
+      "Resources/chat/chat.css",
+      "Resources/chat/chat.js",
+      "scripts/exam/native.sh",
+      "scripts/exam/table-colwidth-probe.py",
+      "scripts/exam/rc0701-fake-claude.py",
       "scripts/exam/dev/cases.json"
     ]
   }

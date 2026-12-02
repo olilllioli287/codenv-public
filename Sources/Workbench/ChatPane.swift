@@ -1608,15 +1608,22 @@ final class ChatPane: NSView, ConversationPane, WKNavigationDelegate {
                 return ModelRow(id: c.value, title: c.name, tip: c.detail, checked: on)
             }
         }.map { keep($0) { ["opus", "sonnet", "haiku"].contains($0.id) } }.filter { !$0.isEmpty }
-        // 本機：自己開 mlx_lm 伺服器的（快取裡有模型才列），再來是設定頁加的 Anthropic 格式伺服器
+        // 本機模型：可啟動的排前面；能辨識但引擎無法執行的對話模型列灰字供辨識，不可選取。
         let mlx = LocalBridge.available.map { m in
-            ModelRow(id: "local:mlx:" + m.id, title: m.name, tip: L("本機 MLX · 約 \(m.gb) GB 記憶體 · 不花額度") + (m.gb >= 15 ? L(" · 跑的時候先關掉其他本機模型") : ""), checked: session.mlxModel == m.id)
+            let engine = m.engine == .omlx ? "oMLX" : "MLX"
+            return ModelRow(id: "local:mlx:" + m.id, title: m.name,
+                            tip: L("本機 \(engine) · 約 \(m.gb) GB 記憶體 · 不花額度") + (m.gb >= 15 ? L(" · 跑的時候先關掉其他本機模型") : ""),
+                            checked: session.mlxModel == m.id)
+        }
+        let unsupported = (LocalBridge.hasModelEnvironment ? LocalBridge.unsupported : []).map { item in
+            ModelRow(id: "local:mlx-unsupported:" + item.id, title: "\(item.name) — 不支援（\(item.reason)）",
+                     tip: L("不支援（\(item.reason)）"), checked: session.mlxModel == item.id, disabled: true)
         }
         // Apple 內建的模型：系統夠新、Apple Intelligence 開著才列
         let apple = AppleBridge.available
             ? [ModelRow(id: "local:apple:" + AppleBridge.model, title: AppleBridge.name(AppleBridge.model), tip: L("macOS 內建 · 不佔額外記憶體 · 上下文約 8K"), checked: session.appleModel != nil)]
             : []
-        let locals = apple + mlx + LocalModel.all.map { l in   // 本機的不花額度，精簡清單也全列
+        let locals = apple + mlx + unsupported + LocalModel.all.map { l in   // 本機的不花額度，精簡清單也全列
             ModelRow(id: "local:" + l.id.uuidString, title: l.name, tip: "\(l.baseURL) · \(l.model)", checked: session.localEndpoint?.id == l.id)
         }
         if !locals.isEmpty { out.append(locals) }

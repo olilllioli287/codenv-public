@@ -16,6 +16,7 @@
   [[OK:文字]]        立刻輸出「文字」並 result 成功。
   [[ERR:文字]]       立刻 result is_error=true（subtype error_during_execution、result 欄位為「文字」），沒有任何 assistant 回答。
   [[INTR]]           立刻吐 [Request interrupted by user] 的 is_error result（模擬使用者按 ESC／stop 後的結果，沒有真的收到 interrupt）。
+  [[CROSS]]          開一輪：先吐一個 assistant 事件（content 含 SendMessage 的 tool_use，模擬這輪寄出跨聊天室訊息），再 result 成功（給閒置回收的 cross-keep 探針用）。
   沒有指令            立刻回「ok」並 result。
 這一輪進行中又收到 user 訊息（steer／補充）：不另開一輪、不多吐 result（視為併入目前這輪），只寫進記錄。
 """
@@ -78,6 +79,19 @@ def interrupted():
     err_result("[Request interrupted by user]")
 
 
+def cross_turn():
+    """[[CROSS]]：一個 assistant 事件，content 含 SendMessage 的 tool_use（格式照 text_turn），再 result 成功。
+    App 讀到這種事件會記成 cross-session 往來（ChatSession.isCrossSessionTraffic）。"""
+    mid = "msg-%d-%d" % (os.getpid(), time.time_ns())
+    tool_input = {"to": "someone", "message": "hi"}
+    emit({"type": "stream_event", "event": {"type": "message_start", "message": {"id": mid, "type": "message", "role": "assistant", "content": []}}, "api_message_id": mid})
+    emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_x", "name": "SendMessage", "input": {}}}, "api_message_id": mid})
+    emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json.dumps(tool_input, ensure_ascii=False)}}, "api_message_id": mid})
+    emit({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "api_message_id": mid})
+    emit({"type": "assistant", "message": {"id": mid, "type": "message", "role": "assistant", "model": "claude-test", "content": [{"type": "tool_use", "id": "toolu_x", "name": "SendMessage", "input": tool_input}], "stop_reason": "tool_use", "usage": {"input_tokens": 1, "output_tokens": 1}}})
+    ok_result("cross")
+
+
 def user_text(req):
     content = (req.get("message") or {}).get("content") or []
     return content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))
@@ -113,6 +127,9 @@ def start_turn(text):
         return
     if "[[INTR]]" in text:
         interrupted()
+        return
+    if "[[CROSS]]" in text:
+        cross_turn()
         return
     text_turn("ok")
     ok_result("ok")

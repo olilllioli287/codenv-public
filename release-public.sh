@@ -5,7 +5,7 @@
 # 3. 最後印出要執行的 gh release create 指令，由你確認後自己跑；這支腳本不 push、不建 repo、不發 Release
 set -euo pipefail
 cd "$(dirname "$0")"
-REPO="${CODENV_RELEASE_REPO:-olilllioli287/codenv-public}"
+REPO="${CODENV_RELEASE_REPO:-olilllioli287/codenv}"
 VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
 TAG="v$VER"
 NOTES="${1:-codenv $VER}"

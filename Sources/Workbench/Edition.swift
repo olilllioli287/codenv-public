@@ -8,7 +8,7 @@ import Foundation
 ///   CodenvUpdateRepo    更新提醒要查的 GitHub repo（owner/name）；沒有這個鍵＝完全不檢查更新
 ///   CodenvAutoApprove   看板「Claude 開的目標自動生效」預設開還是關（公版 false；沒有鍵＝true）
 ///   CodenvFeedbackEmail 「回報問題」寄到哪個信箱（要跟 CodenvUpdateRepo 兩個都有才顯示回報入口；沒有＝沒有這個入口）
-///   CodenvProjectsFolder／CodenvPracticeFolder／CodenvLocalPython／CodenvImageShelf  家目錄底下的個人資料夾（公版沒有，對應功能就用通用的位置或不啟用）
+///   CodenvProjectsFolder／CodenvPracticeFolder／CodenvLocalPython／CodenvOmlxPython／CodenvImageShelf  家目錄底下的個人資料夾（公版沒有，對應功能就用通用的位置或不啟用）
 /// 測試 App（有 --state-dir）可以加 --edition-plist <檔案>，用那份 plist 的鍵蓋過去，在除錯版裡模擬公版。
 enum Edition {
     static let info: [String: Any] = {
@@ -17,7 +17,7 @@ enum Edition {
         if a.contains("--state-dir"), let i = a.firstIndex(of: "--edition-plist"), i + 1 < a.count,
            let extra = NSDictionary(contentsOfFile: a[i + 1]) as? [String: Any] {
             for (k, v) in extra where k.hasPrefix("Codenv") || k == "CFBundleIdentifier" || k == "CFBundleShortVersionString" { d[k] = v }
-            for k in ["CodenvEdition", "CodenvUpdateRepo", "CodenvFeedbackEmail", "CodenvProjectsFolder", "CodenvPracticeFolder", "CodenvLocalPython", "CodenvImageShelf"] where extra[k] == nil { d[k] = nil }
+            for k in ["CodenvEdition", "CodenvUpdateRepo", "CodenvFeedbackEmail", "CodenvProjectsFolder", "CodenvPracticeFolder", "CodenvLocalPython", "CodenvOmlxPython", "CodenvImageShelf"] where extra[k] == nil { d[k] = nil }
         }
         return d
     }()
@@ -51,7 +51,24 @@ enum Edition {
     /// 程式碼學習專區放練習的資料夾
     static var practiceFolder: URL { home.appendingPathComponent(string("CodenvPracticeFolder") ?? "Documents/codenv-practice") }
     /// 本機模型（MLX）的 Python；沒有設＝不提供本機模型
-    static var localPython: String? { string("CodenvLocalPython").map { home.appendingPathComponent($0).path } }
+    private static func testPythonOverride(_ flag: String) -> String? {
+        let args = CommandLine.arguments
+        guard args.contains("--state-dir"), let stateIndex = args.firstIndex(of: "--state-dir"), stateIndex + 1 < args.count,
+              let index = args.firstIndex(of: flag), index + 1 < args.count, !args[index + 1].isEmpty else { return nil }
+        let root = URL(fileURLWithPath: args[stateIndex + 1], isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
+        let candidate = URL(fileURLWithPath: args[index + 1]).resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return candidate.hasPrefix(prefix) ? candidate : nil
+    }
+
+    /// 本機模型（MLX）的 Python；隔離測試可用 state-dir 內的 fake executable。
+    static var localPython: String? {
+        testPythonOverride("--test-local-python") ?? string("CodenvLocalPython").map { home.appendingPathComponent($0).path }
+    }
+    /// oMLX 的 Python；只用 Codenv 自己設定的環境，不沿用 ~/.omlx。
+    static var omlxPython: String? {
+        testPythonOverride("--test-omlx-python") ?? string("CodenvOmlxPython").map { home.appendingPathComponent($0).path }
+    }
     /// 圖片標註編輯器（image-shelf）原始碼的位置；沒有設就只找 Claude 外掛快取
     static var imageShelfSource: String? { string("CodenvImageShelf").map { home.appendingPathComponent($0).path } }
     /// 畫面上顯示用的「~/…」

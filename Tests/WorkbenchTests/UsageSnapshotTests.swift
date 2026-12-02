@@ -539,6 +539,495 @@ final class UsageSnapshotTests: XCTestCase {
         XCTAssertEqual(snapTotalRows.first?["covered"] as? Int, dumpTotalRows.first?["covered"] as? Int)
     }
 
+    func testSyrtisStaleFieldRemainsTrueWhenMtimeOver30Min() throws {
+        let (defaults, _) = makeIsolatedDefaults()
+        let now = Date(timeIntervalSince1970: 1_795_500_000)
+        let fourHoursAgo = now.addingTimeInterval(-4 * 3600)
+        let resetAt = now.addingTimeInterval(86400)
+
+        let monitor = UsageMonitor.makeForUnitTest()
+        monitor.agySwapMode = true
+        monitor.syrtisReadResult = SyrtisReadResult(
+            enabled: true,
+            historyStatus: .stale,
+            matchStateFile: nil,
+            accountResults: [
+                "acct-b": SyrtisMatchedAccount(
+                    accountName: "acct-b",
+                    scope: "scope-b",
+                    method: .saved,
+                    latestSampledAt: fourHoursAgo,
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 30, resets: "", resetAt: resetAt)]
+                ),
+            ],
+            conflictAccounts: [],
+            historyMtime: fourHoursAgo
+        )
+        monitor.agySwapAccounts = [
+            AgySwapAccountDisplay(
+                name: "acct-a", isActive: true, state: .live, readAt: now, ageText: "剛剛",
+                buckets: [UsageBucket(label: "Gemini 每週", used: 20, resets: "", resetAt: resetAt)],
+                source: "mac"
+            ),
+            AgySwapAccountDisplay(
+                name: "acct-b", isActive: false, state: .live, readAt: fourHoursAgo, ageText: "4 小時前",
+                buckets: [UsageBucket(label: "Gemini 每週", used: 30, resets: "", resetAt: resetAt)],
+                source: "syrtis",
+                loginInvalid: true
+            ),
+        ]
+
+        let snap = UsageSnapshotWriter.buildPayload(monitor: monitor, defaults: defaults, appVersion: "00.08.10", now: now)
+        let pools = try XCTUnwrap(snap["pools"] as? [[String: Any]])
+        let agyAccounts = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-accounts" })
+        XCTAssertEqual(agyAccounts["syrtis_stale"] as? Bool, true, "usage-snapshot.json 的 syrtis_stale 欄位語意（檔案 mtime > 30 分鐘）必須維持為 true")
+    }
+
+    func testLegacyPickSnapshotDemotesInvalidAccountWithSyrtisToInvalid() throws {
+        let now = Date(timeIntervalSince1970: 1_795_500_000)
+        let recent = now.addingTimeInterval(-120)
+        let resetAt = now.addingTimeInterval(3600)
+
+        // 子情境 1：混合正常 Mac live 帳號與 invalid+Syrtis 帳號
+        do {
+            let (defaults, _) = makeIsolatedDefaults()
+            let monitor = UsageMonitor.makeForUnitTest()
+            monitor.agySwapMode = true
+            monitor.syrtisReadResult = SyrtisReadResult(
+                enabled: true,
+                historyStatus: .ok,
+                matchStateFile: nil,
+                accountResults: [
+                    "acct-inv": SyrtisMatchedAccount(
+                        accountName: "acct-inv",
+                        scope: "scope-inv",
+                        method: .saved,
+                        latestSampledAt: recent,
+                        buckets: [UsageBucket(label: "Gemini 每週", used: 60, resets: "", resetAt: resetAt)]
+                    ),
+                ],
+                conflictAccounts: [],
+                historyMtime: recent
+            )
+            monitor.agySwapAccounts = [
+                AgySwapAccountDisplay(
+                    name: "acct-a",
+                    isActive: true,
+                    state: .live,
+                    readAt: recent,
+                    ageText: "剛剛",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 20, resets: "", resetAt: resetAt)],
+                    source: "mac"
+                ),
+                AgySwapAccountDisplay(
+                    name: "acct-inv",
+                    isActive: false,
+                    state: .live,
+                    readAt: recent,
+                    ageText: "剛剛",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 60, resets: "", resetAt: resetAt)],
+                    source: "syrtis",
+                    loginInvalid: true
+                ),
+            ]
+            monitor.setReadMetadataForTest(agyReadAt: recent)
+
+            let snap = UsageSnapshotWriter.buildPayload(monitor: monitor, defaults: defaults, appVersion: "00.08.10", now: now)
+            let pools = try XCTUnwrap(snap["pools"] as? [[String: Any]])
+            let agyAccounts = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-accounts" })
+            XCTAssertEqual(agyAccounts["syrtis_stale"] as? Bool, false)
+            XCTAssertEqual(agyAccounts["status"] as? String, "ok")
+
+            let accounts = try XCTUnwrap(agyAccounts["accounts"] as? [[String: Any]])
+            let acctInv = try XCTUnwrap(accounts.first { ($0["name"] as? String) == "acct-inv" })
+            XCTAssertEqual(acctInv["state"] as? String, "invalid")
+            XCTAssertTrue((acctInv["buckets"] as? [[String: Any]])?.isEmpty == true)
+            XCTAssertTrue(acctInv["source"] is NSNull)
+            XCTAssertTrue(acctInv["read_at"] is NSNull)
+
+            let agyTotal = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-total" })
+            XCTAssertEqual(agyTotal["status"] as? String, "ok")
+            let rows = try XCTUnwrap(agyTotal["rows"] as? [[String: Any]])
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertEqual(rows[0]["remaining_pct"] as? Int, 80)
+            XCTAssertEqual(rows[0]["covered"] as? Int, 1)
+            XCTAssertEqual(rows[0]["eligible_total"] as? Int, 2)
+            XCTAssertEqual(rows[0]["total"] as? Int, 2)
+            let excluded = try XCTUnwrap(agyTotal["excluded"] as? [[String: Any]])
+            XCTAssertEqual(excluded.count, 1)
+            XCTAssertEqual(excluded[0]["name"] as? String, "acct-inv")
+            XCTAssertEqual(excluded[0]["reason"] as? String, "invalid")
+        }
+
+        // 子情境 2a：只有 invalid+Syrtis 與 .never 帳號，pool 不得因它變 ok
+        do {
+            let (defaults, _) = makeIsolatedDefaults()
+            let monitor = UsageMonitor.makeForUnitTest()
+            monitor.agySwapMode = true
+            monitor.syrtisReadResult = SyrtisReadResult(
+                enabled: true,
+                historyStatus: .ok,
+                matchStateFile: nil,
+                accountResults: [:],
+                conflictAccounts: [],
+                historyMtime: recent
+            )
+            monitor.agySwapAccounts = [
+                AgySwapAccountDisplay(
+                    name: "acct-inv",
+                    isActive: false,
+                    state: .live,
+                    readAt: recent,
+                    ageText: "剛剛",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 60, resets: "", resetAt: resetAt)],
+                    source: "syrtis",
+                    loginInvalid: true
+                ),
+                AgySwapAccountDisplay(
+                    name: "acct-never",
+                    isActive: false,
+                    state: .never,
+                    readAt: nil,
+                    ageText: "還沒讀過",
+                    buckets: [],
+                    source: nil
+                ),
+            ]
+            monitor.setReadMetadataForTest(agyReadAt: recent)
+
+            let snap = UsageSnapshotWriter.buildPayload(monitor: monitor, defaults: defaults, appVersion: "00.08.10", now: now)
+            let pools = try XCTUnwrap(snap["pools"] as? [[String: Any]])
+            let agyAccounts = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-accounts" })
+            XCTAssertEqual(agyAccounts["status"] as? String, "no_data")
+            let accounts = try XCTUnwrap(agyAccounts["accounts"] as? [[String: Any]])
+            let acctInv = try XCTUnwrap(accounts.first { ($0["name"] as? String) == "acct-inv" })
+            XCTAssertEqual(acctInv["state"] as? String, "invalid")
+            XCTAssertTrue((acctInv["buckets"] as? [[String: Any]])?.isEmpty == true)
+
+            let agyTotal = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-total" })
+            XCTAssertEqual(agyTotal["status"] as? String, "no_data")
+            XCTAssertTrue((agyTotal["rows"] as? [[String: Any]])?.isEmpty == true)
+        }
+
+        // 子情境 2b：.cached Mac 帳號 + invalid+Syrtis 帳號，pool 維持 stale 而非 ok
+        do {
+            let (defaults, _) = makeIsolatedDefaults()
+            let monitor = UsageMonitor.makeForUnitTest()
+            monitor.agySwapMode = true
+            monitor.syrtisReadResult = SyrtisReadResult(
+                enabled: true,
+                historyStatus: .ok,
+                matchStateFile: nil,
+                accountResults: [:],
+                conflictAccounts: [],
+                historyMtime: recent
+            )
+            monitor.agySwapAccounts = [
+                AgySwapAccountDisplay(
+                    name: "acct-cached",
+                    isActive: false,
+                    state: .cached,
+                    readAt: now.addingTimeInterval(-3600),
+                    ageText: "1 小時前",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 40, resets: "", resetAt: nil)],
+                    source: "mac"
+                ),
+                AgySwapAccountDisplay(
+                    name: "acct-inv",
+                    isActive: false,
+                    state: .live,
+                    readAt: recent,
+                    ageText: "剛剛",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 60, resets: "", resetAt: resetAt)],
+                    source: "syrtis",
+                    loginInvalid: true
+                ),
+            ]
+            monitor.setReadMetadataForTest(agyReadAt: recent)
+
+            let snap = UsageSnapshotWriter.buildPayload(monitor: monitor, defaults: defaults, appVersion: "00.08.10", now: now)
+            let pools = try XCTUnwrap(snap["pools"] as? [[String: Any]])
+            let agyAccounts = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-accounts" })
+            XCTAssertEqual(agyAccounts["status"] as? String, "stale")
+
+            let agyTotal = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-total" })
+            XCTAssertEqual(agyTotal["status"] as? String, "no_data")
+            XCTAssertTrue((agyTotal["rows"] as? [[String: Any]])?.isEmpty == true)
+        }
+    }
+
+    func testLegacyPickSnapshotClearsSyrtisAccountsWhenHistoryStale() throws {
+        let now = Date(timeIntervalSince1970: 1_795_500_000)
+        let recent = now.addingTimeInterval(-120)
+        let fourHoursAgo = now.addingTimeInterval(-4 * 3600)
+        let resetAt = now.addingTimeInterval(86400)
+
+        // 子情境 1：stale Syrtis + 正常 Mac live + invalid+Syrtis
+        do {
+            let (defaults, _) = makeIsolatedDefaults()
+            let monitor = UsageMonitor.makeForUnitTest()
+            monitor.agySwapMode = true
+            monitor.syrtisReadResult = SyrtisReadResult(
+                enabled: true,
+                historyStatus: .stale,
+                matchStateFile: nil,
+                accountResults: [
+                    "acct-b": SyrtisMatchedAccount(
+                        accountName: "acct-b",
+                        scope: "scope-b",
+                        method: .saved,
+                        latestSampledAt: fourHoursAgo,
+                        buckets: [UsageBucket(label: "Gemini 每週", used: 50, resets: "", resetAt: resetAt)]
+                    ),
+                    "acct-inv-stale": SyrtisMatchedAccount(
+                        accountName: "acct-inv-stale",
+                        scope: "scope-inv-stale",
+                        method: .saved,
+                        latestSampledAt: fourHoursAgo,
+                        buckets: [UsageBucket(label: "Gemini 每週", used: 70, resets: "", resetAt: resetAt)]
+                    ),
+                ],
+                conflictAccounts: [],
+                historyMtime: fourHoursAgo
+            )
+            monitor.agySwapAccounts = [
+                AgySwapAccountDisplay(
+                    name: "acct-a",
+                    isActive: true,
+                    state: .live,
+                    readAt: recent,
+                    ageText: "剛剛",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 20, resets: "", resetAt: resetAt)],
+                    source: "mac"
+                ),
+                AgySwapAccountDisplay(
+                    name: "acct-b",
+                    isActive: false,
+                    state: .live,
+                    readAt: fourHoursAgo,
+                    ageText: "4 小時前",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 50, resets: "", resetAt: resetAt)],
+                    source: "syrtis",
+                    loginInvalid: false
+                ),
+                AgySwapAccountDisplay(
+                    name: "acct-inv-stale",
+                    isActive: false,
+                    state: .live,
+                    readAt: fourHoursAgo,
+                    ageText: "4 小時前",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 70, resets: "", resetAt: resetAt)],
+                    source: "syrtis",
+                    loginInvalid: true
+                ),
+            ]
+            monitor.setReadMetadataForTest(agyReadAt: recent)
+
+            let snap = UsageSnapshotWriter.buildPayload(monitor: monitor, defaults: defaults, appVersion: "00.08.10", now: now)
+            let pools = try XCTUnwrap(snap["pools"] as? [[String: Any]])
+            let agyAccounts = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-accounts" })
+            XCTAssertEqual(agyAccounts["syrtis_stale"] as? Bool, true)
+            XCTAssertEqual(agyAccounts["status"] as? String, "ok")
+
+            let accounts = try XCTUnwrap(agyAccounts["accounts"] as? [[String: Any]])
+            let acctA = try XCTUnwrap(accounts.first { ($0["name"] as? String) == "acct-a" })
+            XCTAssertEqual(acctA["state"] as? String, "live")
+            XCTAssertEqual(acctA["source"] as? String, "mac")
+            XCTAssertEqual((acctA["buckets"] as? [[String: Any]])?.count, 1)
+
+            let acctB = try XCTUnwrap(accounts.first { ($0["name"] as? String) == "acct-b" })
+            XCTAssertEqual(acctB["state"] as? String, "never")
+            XCTAssertTrue((acctB["buckets"] as? [[String: Any]])?.isEmpty == true)
+            XCTAssertTrue(acctB["source"] is NSNull)
+            XCTAssertTrue(acctB["read_at"] is NSNull)
+
+            let acctInvStale = try XCTUnwrap(accounts.first { ($0["name"] as? String) == "acct-inv-stale" })
+            XCTAssertEqual(acctInvStale["state"] as? String, "invalid")
+            XCTAssertTrue((acctInvStale["buckets"] as? [[String: Any]])?.isEmpty == true)
+            XCTAssertTrue(acctInvStale["source"] is NSNull)
+            XCTAssertTrue(acctInvStale["read_at"] is NSNull)
+
+            let agyTotal = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-total" })
+            XCTAssertEqual(agyTotal["status"] as? String, "ok")
+            let rows = try XCTUnwrap(agyTotal["rows"] as? [[String: Any]])
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertEqual(rows[0]["remaining_pct"] as? Int, 80)
+            XCTAssertEqual(rows[0]["covered"] as? Int, 1)
+            XCTAssertEqual(rows[0]["eligible_total"] as? Int, 3)
+            XCTAssertEqual(rows[0]["total"] as? Int, 3)
+
+            let excluded = try XCTUnwrap(agyTotal["excluded"] as? [[String: Any]])
+            let reasonByName = Dictionary(uniqueKeysWithValues: excluded.compactMap { item -> (String, String)? in
+                guard let name = item["name"] as? String, let reason = item["reason"] as? String else { return nil }
+                return (name, reason)
+            })
+            XCTAssertEqual(reasonByName, ["acct-b": "syrtis_stale", "acct-inv-stale": "invalid"])
+        }
+
+        // 子情境 2：僅有 stale Syrtis 帳號、無 Mac live 帳號
+        do {
+            let (defaults, _) = makeIsolatedDefaults()
+            let monitor = UsageMonitor.makeForUnitTest()
+            monitor.agySwapMode = true
+            monitor.syrtisReadResult = SyrtisReadResult(
+                enabled: true,
+                historyStatus: .stale,
+                matchStateFile: nil,
+                accountResults: [:],
+                conflictAccounts: [],
+                historyMtime: fourHoursAgo
+            )
+            monitor.agySwapAccounts = [
+                AgySwapAccountDisplay(
+                    name: "acct-b",
+                    isActive: false,
+                    state: .live,
+                    readAt: fourHoursAgo,
+                    ageText: "4 小時前",
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 50, resets: "", resetAt: resetAt)],
+                    source: "syrtis",
+                    loginInvalid: false
+                ),
+            ]
+            monitor.setReadMetadataForTest(agyReadAt: recent)
+
+            let snap = UsageSnapshotWriter.buildPayload(monitor: monitor, defaults: defaults, appVersion: "00.08.10", now: now)
+            let pools = try XCTUnwrap(snap["pools"] as? [[String: Any]])
+            let agyAccounts = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-accounts" })
+            XCTAssertEqual(agyAccounts["syrtis_stale"] as? Bool, true)
+            XCTAssertEqual(agyAccounts["status"] as? String, "no_data")
+
+            let accounts = try XCTUnwrap(agyAccounts["accounts"] as? [[String: Any]])
+            let acctB = try XCTUnwrap(accounts.first { ($0["name"] as? String) == "acct-b" })
+            XCTAssertEqual(acctB["state"] as? String, "never")
+            XCTAssertTrue((acctB["buckets"] as? [[String: Any]])?.isEmpty == true)
+            XCTAssertTrue(acctB["source"] is NSNull)
+            XCTAssertTrue(acctB["read_at"] is NSNull)
+
+            let agyTotal = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-total" })
+            XCTAssertEqual(agyTotal["status"] as? String, "no_data")
+            XCTAssertTrue((agyTotal["rows"] as? [[String: Any]])?.isEmpty == true)
+        }
+    }
+
+    func testLegacyPickSnapshotPreservesNormalFreshAccountsUnchanged() throws {
+        let (defaults, _) = makeIsolatedDefaults()
+        let now = Date(timeIntervalSince1970: 1_795_500_000)
+        let recent = now.addingTimeInterval(-120)
+        let cachedAt = now.addingTimeInterval(-3600)
+        let resetAt = now.addingTimeInterval(3600)
+
+        let monitor = UsageMonitor.makeForUnitTest()
+        monitor.agySwapMode = true
+        monitor.syrtisReadResult = SyrtisReadResult(
+            enabled: true,
+            historyStatus: .ok,
+            matchStateFile: nil,
+            accountResults: [
+                "acct-b": SyrtisMatchedAccount(
+                    accountName: "acct-b",
+                    scope: "scope-b",
+                    method: .saved,
+                    latestSampledAt: recent,
+                    buckets: [UsageBucket(label: "Gemini 每週", used: 40, resets: "", resetAt: resetAt)]
+                ),
+            ],
+            conflictAccounts: [],
+            historyMtime: recent
+        )
+        monitor.agySwapAccounts = [
+            AgySwapAccountDisplay(
+                name: "acct-a",
+                isActive: true,
+                state: .live,
+                readAt: recent,
+                ageText: "剛剛",
+                buckets: [UsageBucket(label: "Gemini 每週", used: 20, resets: "", resetAt: resetAt)],
+                source: "mac"
+            ),
+            AgySwapAccountDisplay(
+                name: "acct-b",
+                isActive: false,
+                state: .live,
+                readAt: recent,
+                ageText: "剛剛",
+                buckets: [UsageBucket(label: "Gemini 每週", used: 40, resets: "", resetAt: resetAt)],
+                source: "syrtis"
+            ),
+            AgySwapAccountDisplay(
+                name: "acct-c",
+                isActive: false,
+                state: .cached,
+                readAt: cachedAt,
+                ageText: "1 小時前",
+                buckets: [UsageBucket(label: "Gemini 每週", used: 50, resets: "", resetAt: nil)],
+                source: "mac"
+            ),
+            AgySwapAccountDisplay(
+                name: "acct-d",
+                isActive: false,
+                state: .never,
+                readAt: nil,
+                ageText: "還沒讀過",
+                buckets: [],
+                source: nil
+            ),
+        ]
+        monitor.setReadMetadataForTest(agyReadAt: recent)
+
+        let snap = UsageSnapshotWriter.buildPayload(monitor: monitor, defaults: defaults, appVersion: "00.08.10", now: now)
+        let pools = try XCTUnwrap(snap["pools"] as? [[String: Any]])
+        let agyAccounts = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-accounts" })
+        XCTAssertEqual(agyAccounts["syrtis_stale"] as? Bool, false)
+        XCTAssertEqual(agyAccounts["status"] as? String, "ok")
+
+        let accounts = try XCTUnwrap(agyAccounts["accounts"] as? [[String: Any]])
+        XCTAssertEqual(accounts.count, 4)
+
+        let recentISO = AgySwapUsageCache.formatISO8601UTC(recent)
+        let cachedISO = AgySwapUsageCache.formatISO8601UTC(cachedAt)
+
+        XCTAssertEqual(accounts[0]["name"] as? String, "acct-a")
+        XCTAssertEqual(accounts[0]["state"] as? String, "live")
+        XCTAssertEqual(accounts[0]["source"] as? String, "mac")
+        XCTAssertEqual(accounts[0]["read_at"] as? String, recentISO)
+        XCTAssertEqual((accounts[0]["buckets"] as? [[String: Any]])?.first?["remaining_pct"] as? Int, 80)
+
+        XCTAssertEqual(accounts[1]["name"] as? String, "acct-b")
+        XCTAssertEqual(accounts[1]["state"] as? String, "live")
+        XCTAssertEqual(accounts[1]["source"] as? String, "syrtis")
+        XCTAssertEqual(accounts[1]["read_at"] as? String, recentISO)
+        XCTAssertEqual((accounts[1]["buckets"] as? [[String: Any]])?.first?["remaining_pct"] as? Int, 60)
+
+        XCTAssertEqual(accounts[2]["name"] as? String, "acct-c")
+        XCTAssertEqual(accounts[2]["state"] as? String, "cached")
+        XCTAssertEqual(accounts[2]["source"] as? String, "mac")
+        XCTAssertEqual(accounts[2]["read_at"] as? String, cachedISO)
+        XCTAssertEqual((accounts[2]["buckets"] as? [[String: Any]])?.first?["remaining_pct"] as? Int, 50)
+
+        XCTAssertEqual(accounts[3]["name"] as? String, "acct-d")
+        XCTAssertEqual(accounts[3]["state"] as? String, "never")
+        XCTAssertTrue(accounts[3]["source"] is NSNull)
+        XCTAssertTrue(accounts[3]["read_at"] is NSNull)
+        XCTAssertTrue((accounts[3]["buckets"] as? [[String: Any]])?.isEmpty == true)
+
+        let agyTotal = try XCTUnwrap(pools.first { ($0["id"] as? String) == "agy-total" })
+        XCTAssertEqual(agyTotal["status"] as? String, "ok")
+        let rows = try XCTUnwrap(agyTotal["rows"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0]["remaining_pct"] as? Int, 70)
+        XCTAssertEqual(rows[0]["covered"] as? Int, 2)
+        XCTAssertEqual(rows[0]["eligible_total"] as? Int, 4)
+        XCTAssertEqual(rows[0]["total"] as? Int, 4)
+
+        let excluded = try XCTUnwrap(agyTotal["excluded"] as? [[String: Any]])
+        let reasonByName = Dictionary(uniqueKeysWithValues: excluded.compactMap { item -> (String, String)? in
+            guard let name = item["name"] as? String, let reason = item["reason"] as? String else { return nil }
+            return (name, reason)
+        })
+        XCTAssertEqual(reasonByName, ["acct-c": "unmatched", "acct-d": "unmatched"])
+    }
+
     // MARK: - 3. 邊界條件、壞資料清洗與特殊狀態（§10-6, 9, 10, 11, 12）
 
     func testEdgeCasesAndSanitization() throws {

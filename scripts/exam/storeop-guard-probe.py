@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+FAKE_AGY_REPO = str(__import__("pathlib").Path(__file__).resolve().parent / "fake-agy-noop")   # 放在 repo 裡的假 agy（不放 /private/tmp：重開機或清理後會消失）
 
 
 def assert_true(cond: bool, msg: str) -> None:
@@ -74,7 +75,7 @@ def run_c616(app_bundle: str, tmp_root: str) -> None:
     sym_to_formal.symlink_to(formal_dir)
 
     env = dict(os.environ)
-    env["CODENV_TEST_AGY_BIN"] = os.environ.get("CODENV_TEST_AGY_BIN") or "/private/tmp/codenv-test/fake-agy-noop"
+    env["CODENV_TEST_AGY_BIN"] = os.environ.get("CODENV_TEST_AGY_BIN") or FAKE_AGY_REPO
 
     before_stat = _formal_state_stat()
     # 安全熔斷：一律使用非破壞性 no-op（9999:noop:0:0）並附帶 --quote-selftest 與 --background。
@@ -124,7 +125,7 @@ def run_c617(app_bundle: str, tmp_root: str) -> None:
     dump_out = state / "right-dump.json"
 
     env = dict(os.environ)
-    env["CODENV_TEST_AGY_BIN"] = os.environ.get("CODENV_TEST_AGY_BIN") or "/private/tmp/codenv-test/fake-agy-noop"
+    env["CODENV_TEST_AGY_BIN"] = os.environ.get("CODENV_TEST_AGY_BIN") or FAKE_AGY_REPO
 
     p = subprocess.run(
         [

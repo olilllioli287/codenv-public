@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+FAKE_AGY_REPO = str(__import__("pathlib").Path(__file__).resolve().parent / "fake-agy-noop")   # 放在 repo 裡的假 agy（不放 /private/tmp：重開機或清理後會消失）
 
 
 def assert_true(cond: bool, msg: str) -> None:
@@ -385,7 +386,7 @@ def run_native(case_id: str, app_bundle: str, tmp_root: str) -> None:
     env = dict(os.environ)
     env["CODENV_COLLAB_FILE"] = str(fake_formal / "collab.json")
     env["CODENV_UNATTENDED_FILE"] = str(fake_formal / "unattended.json")
-    env["CODENV_TEST_AGY_BIN"] = os.environ.get("CODENV_TEST_AGY_BIN") or "/private/tmp/codenv-test/fake-agy-noop"
+    env["CODENV_TEST_AGY_BIN"] = os.environ.get("CODENV_TEST_AGY_BIN") or FAKE_AGY_REPO
 
     # 驗證空字串／全空白／'-' 開頭的 --state-dir 在原生 App 入口直接拒絕退出（絕不退回正式資料）
     for bad_sd in ("", "   ", "-bad"):

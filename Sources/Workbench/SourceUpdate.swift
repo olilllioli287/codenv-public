@@ -101,7 +101,7 @@ final class SourceUpdate: ObservableObject {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else { return .failure(.gitMissing) }
         let local = runGit(["-C", root.path, "rev-parse", "HEAD"])
         guard case .success(let localText) = local else { return .failure(.commandFailed("讀取本機 commit 失敗")) }
-        let url = urlOverride ?? ProcessInfo.processInfo.environment["CODENV_UPSTREAM_URL"] ?? "https://github.com/olilllioli287/codenv-public.git"
+        let url = urlOverride ?? ProcessInfo.processInfo.environment["CODENV_UPSTREAM_URL"] ?? "https://github.com/olilllioli287/codenv.git"
         let remote = runGit(["ls-remote", "--", url, "refs/heads/main"])
         guard case .success(let output) = remote else {
             if case .failure(let e) = remote { return .failure(e) }
